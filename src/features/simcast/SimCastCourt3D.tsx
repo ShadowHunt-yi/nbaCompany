@@ -44,9 +44,11 @@ import {
   applyPoseToRig,
   applyTwoBoneArmIK,
   buildArticulatedRig,
+  computeVelocityLockedStrideStep,
   createRigSpringState,
   createSharedRigGeometries,
   createZeroPose,
+  enforceGroundedFootContact,
   evaluateBasketballPose,
   snapRigSpringState,
   stepRigSprings,
@@ -63,6 +65,7 @@ import {
   instantiateHoopStanchion,
   instantiateJumbotronFrame,
   instantiateScorersTable,
+  instantiateShorts,
   instantiateSneaker,
   loadScultaAssets,
 } from './scultaAssetLoader';
@@ -1588,6 +1591,18 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
         });
         ent.rig.leftShoeSlot.add(instantiateSneaker(pack, upperCol, accentCol));
         ent.rig.rightShoeSlot.add(instantiateSneaker(pack, upperCol, accentCol));
+
+        const shortsCol = (ent.teamSide === 'home' ? homePrimaryCol : awayPrimaryCol)
+          .clone()
+          .multiplyScalar(0.62);
+        const shortsTrim = ent.teamSide === 'home' ? homeSecondaryCol : awaySecondaryCol;
+        const sculptedShorts = instantiateShorts(pack, shortsCol, shortsTrim);
+        if (sculptedShorts) {
+          ent.rig.shortsSlot.children.forEach((c) => {
+            c.visible = false;
+          });
+          ent.rig.shortsSlot.add(sculptedShorts);
+        }
       }
 
       // 2b. 场边主裁判同步热替换共享 Sculta 躯干(21x)、头雕(21x)与黑金裁判鞋(22x)！
@@ -2595,9 +2610,13 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
         ent.pos.x = clampCourtX(ent.pos.x + ent.vel.x * dtStep);
         ent.pos.z = clampCourtZ(ent.pos.z + ent.vel.z * dtStep);
 
-        // 脚步节奏相位与朝向平滑插值
+        // 速度锁定步频推进 + 朝向平滑插值（严格消除快慢跑滑步）
         if (curSpeed > 0.65) {
-          ent.stridePhase += curSpeed * dtStep * 2.1;
+          ent.stridePhase += computeVelocityLockedStrideStep(
+            curSpeed,
+            ent.sigProfile.heightScale,
+            dtStep
+          );
           const moveYaw = Math.atan2(ent.vel.x, ent.vel.z);
           let deltaYaw = moveYaw - ent.facingYaw;
           while (deltaYaw > Math.PI) deltaYaw -= Math.PI * 2;
@@ -2657,6 +2676,8 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
         ent.root.position.set(ent.pos.x, 0, ent.pos.z);
         ent.bodyGroup.position.y = ent.jumpY;
         ent.bodyGroup.rotation.set(0, ent.facingYaw, 0);
+        // 接地脚锁贴地校准（Grounded Foot-Contact Lock）：保证落地撑地鞋底零穿地、零悬空！
+        enforceGroundedFootContact(ent.rig, ent.bodyGroup, ent.jumpY);
         ent.root.updateMatrixWorld(true);
 
         // 2K27 Active Takeover 烈焰光环 > 当前主角脉冲光环

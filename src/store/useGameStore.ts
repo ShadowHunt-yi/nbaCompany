@@ -14,6 +14,7 @@ import {
   type TeamStaff,
   type TradeProposal,
   type TradeTeamAssets,
+  addDaysIsoDate,
   executeTrade,
   formatMoney,
   normalizeRotationMinutes,
@@ -383,6 +384,7 @@ interface GameStoreState {
   resetTradeDraft: () => void;
   loadProposalIntoDraft: (proposal: TradeProposal) => void;
   commitCurrentTrade: () => void;
+  togglePlayerTradeBlock: (playerId: string) => void;
 
   // Tactics / Staff / Free Agency / Scouting / Dual Simulation
   updateOffenseScheme: (scheme: OffenseScheme) => void;
@@ -1128,7 +1130,51 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       return;
     }
     if (!check.allAiAccepted) {
-      set({ lastNotice: '❌ 对方球队尚未同意本次报价，无法执行交易。' });
+      if (cur.mode === 'pro') {
+        const rejectingSummaries = check.teamSummaries.filter(
+          (s) => s.teamId !== cur.league.userTeamId && !s.aiAccepted
+        );
+        const nextTeams = { ...cur.league.teams };
+        const messages: string[] = [];
+        let mutated = false;
+        for (const rs of rejectingSummaries) {
+          const tm = nextTeams[rs.teamId];
+          if (!tm) continue;
+          const alreadyCooling = Boolean(
+            tm.tradeCooldownUntil && cur.league.currentDate < tm.tradeCooldownUntil
+          );
+          if (alreadyCooling) {
+            messages.push(`${tm.name}处于谈判冷静期（至 ${tm.tradeCooldownUntil}）`);
+            continue;
+          }
+          const loss = rs.aiScore < 55 ? 35 : rs.aiScore < 72 ? 20 : 12;
+          const nextPatience = Math.max(0, (tm.tradePatience ?? 100) - loss);
+          const cooldownUntil =
+            nextPatience <= 0 ? addDaysIsoDate(cur.league.currentDate, 14) : tm.tradeCooldownUntil;
+          nextTeams[rs.teamId] = {
+            ...tm,
+            tradePatience: nextPatience,
+            tradeCooldownUntil: cooldownUntil,
+          };
+          mutated = true;
+          if (nextPatience <= 0 && cooldownUntil) {
+            messages.push(
+              `${tm.name}总经理对过低报价失去耐心，已挂断电话并进入 14 天谈判冷静期（至 ${cooldownUntil}）！`
+            );
+          } else {
+            messages.push(
+              `${tm.name}婉拒报价（耐心 -${loss} → ${nextPatience}/100）${rs.counterOfferHint ? ` · ${rs.counterOfferHint}` : ''}`
+            );
+          }
+        }
+        set({
+          league: mutated ? { ...cur.league, teams: nextTeams } : cur.league,
+          lastNotice: `❌ ${messages.join('；') || '对方球队尚未同意本次报价。'}`,
+        });
+        if (mutated) get().triggerAutoSave();
+      } else {
+        set({ lastNotice: '❌ 对方球队尚未同意本次报价，无法执行交易。' });
+      }
       return;
     }
 
@@ -1159,6 +1205,29 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       };
     });
     soundEngine.playDealSigned();
+    get().triggerAutoSave();
+  },
+
+  togglePlayerTradeBlock: (playerId) => {
+    const cur = get();
+    const player = cur.league.players[playerId];
+    if (!player || player.teamId !== cur.league.userTeamId) return;
+    const nextOnBlock = !player.onTradeBlock;
+    set((state) => ({
+      league: {
+        ...state.league,
+        players: {
+          ...state.league.players,
+          [playerId]: {
+            ...player,
+            onTradeBlock: nextOnBlock,
+          },
+        },
+      },
+      lastNotice: nextOnBlock
+        ? `已将 ${player.name} 摆上交易货架（Trade Block），可直接使用「AI 寻找报价」询价。`
+        : `已将 ${player.name} 从交易货架撤下。`,
+    }));
     get().triggerAutoSave();
   },
 

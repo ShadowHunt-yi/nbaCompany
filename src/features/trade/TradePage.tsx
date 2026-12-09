@@ -3,23 +3,32 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   CheckCircle2,
+  Clock,
   Download,
+  Lock,
   Plus,
   RotateCcw,
   Scale,
   Search,
   ShieldAlert,
   Sparkles,
+  Tag,
   Trash2,
+  Wand2,
 } from 'lucide-react';
 import { exportPosterPng } from '@/utils/posterExport';
 import {
   evaluatePickValue,
   evaluatePlayerValue,
+  findMakeItWorkPackages,
   findTradeOffers,
   formatMoney,
   getCapTierLabel,
   getGlossaryEntry,
+  getPlayerStockTrend,
+  getTeamGmPersonality,
+  GM_PERSONALITY_META,
+  isPlayerUntouchable,
   validateTrade,
   type PickProtection,
   type Player,
@@ -61,10 +70,13 @@ export const TradePage: React.FC = () => {
   const resetTradeDraft = useGameStore((s) => s.resetTradeDraft);
   const loadProposalIntoDraft = useGameStore((s) => s.loadProposalIntoDraft);
   const commitCurrentTrade = useGameStore((s) => s.commitCurrentTrade);
+  const togglePlayerTradeBlock = useGameStore((s) => s.togglePlayerTradeBlock);
   const openPlayer = useGameStore((s) => s.openPlayer);
 
   const [finderOpen, setFinderOpen] = useState(false);
   const [finderPlayerId, setFinderPlayerId] = useState('');
+  const [makeItWorkOpen, setMakeItWorkOpen] = useState(false);
+  const [miwFallbackTargetId, setMiwFallbackTargetId] = useState('');
 
   const userRoster = useMemo(
     () =>
@@ -124,6 +136,57 @@ export const TradePage: React.FC = () => {
     [finderOpen, activeFinderPackage, league, mode]
   );
 
+  // BBGM 风格「还差什么能成交？」反向求购：优先读取第 2 支交易球队已勾选的目标球员/选秀权，未勾选时允许快选对方任意球员
+  const primaryPartnerSlot = tradeDraft.teams[1];
+  const primaryPartnerTeam = primaryPartnerSlot ? league.teams[primaryPartnerSlot.teamId] : undefined;
+  const primaryPartnerRoster = useMemo(
+    () =>
+      primaryPartnerSlot
+        ? Object.values(league.players)
+            .filter((p) => p.teamId === primaryPartnerSlot.teamId)
+            .sort((a, b) => b.ovr - a.ovr)
+        : [],
+    [league.players, primaryPartnerSlot]
+  );
+  const hasPartnerTargets = Boolean(
+    primaryPartnerSlot &&
+      (primaryPartnerSlot.playersOut.length > 0 || primaryPartnerSlot.picksOut.length > 0)
+  );
+  const effectiveMiwTargetPlayerId =
+    miwFallbackTargetId && primaryPartnerRoster.some((p) => p.id === miwFallbackTargetId)
+      ? miwFallbackTargetId
+      : primaryPartnerRoster[0]?.id ?? '';
+
+  const makeItWorkOptions = useMemo(() => {
+    if (!makeItWorkOpen || !primaryPartnerSlot) return [];
+    const targetPlayerIds = hasPartnerTargets
+      ? primaryPartnerSlot.playersOut
+      : effectiveMiwTargetPlayerId
+        ? [effectiveMiwTargetPlayerId]
+        : [];
+    const targetPicks = hasPartnerTargets ? primaryPartnerSlot.picksOut : [];
+    if (targetPlayerIds.length === 0 && targetPicks.length === 0) return [];
+    return findMakeItWorkPackages(
+      primaryPartnerSlot.teamId,
+      targetPlayerIds,
+      targetPicks,
+      league,
+      mode
+    );
+  }, [
+    makeItWorkOpen,
+    primaryPartnerSlot,
+    hasPartnerTargets,
+    effectiveMiwTargetPlayerId,
+    league,
+    mode,
+  ]);
+
+  const tradeBlockPlayers = useMemo(
+    () => userRoster.filter((p) => p.onTradeBlock),
+    [userRoster]
+  );
+
   const validation = useMemo(
     () => validateTrade(tradeDraft, league, mode),
     [tradeDraft, league, mode]
@@ -133,7 +196,20 @@ export const TradePage: React.FC = () => {
   const blockingViolations = validation.violations.filter((v) => v.severity === 'blocking');
   const warningViolations = validation.violations.filter((v) => v.severity === 'warning');
 
+  const anyPartnerCooling = useMemo(
+    () =>
+      mode === 'pro' &&
+      tradeDraft.teams.some((t, idx) => {
+        if (idx === 0) return false;
+        const tm = league.teams[t.teamId];
+        return Boolean(tm?.tradeCooldownUntil && league.currentDate < tm.tradeCooldownUntil);
+      }),
+    [mode, tradeDraft.teams, league.teams, league.currentDate]
+  );
+
   const canSubmit = validation.valid && validation.allAiAccepted;
+  const canProbeOffer =
+    mode === 'pro' && validation.valid && !validation.allAiAccepted && !anyPartnerCooling;
   const submitDisabledReason = useMemo(() => {
     if (canSubmit) return undefined;
     if (blockingViolations.length > 0) {
@@ -238,14 +314,29 @@ export const TradePage: React.FC = () => {
           )}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <Button
             variant={finderOpen ? 'gold' : 'secondary'}
             size="sm"
-            onClick={() => setFinderOpen((o) => !o)}
+            onClick={() => {
+              setFinderOpen((o) => !o);
+              setMakeItWorkOpen(false);
+            }}
           >
             <Search className="w-3.5 h-3.5" />
             <span>AI 寻找报价</span>
+          </Button>
+          <Button
+            variant={makeItWorkOpen ? 'gold' : 'secondary'}
+            size="sm"
+            onClick={() => {
+              setMakeItWorkOpen((o) => !o);
+              setFinderOpen(false);
+            }}
+            title="选定对方心仪球员后，自动反推选秀权流 / 新星流 / 即战力流 3 套合法成交方案"
+          >
+            <Wand2 className="w-3.5 h-3.5" />
+            <span>还差什么能成交？</span>
           </Button>
           {mode === 'pro' && tradeDraft.teams.length < 4 && (
             <Button variant="secondary" size="sm" onClick={addTradeTeamSlot}>
@@ -258,17 +349,94 @@ export const TradePage: React.FC = () => {
             <span>重置筹码</span>
           </Button>
           <Button
-            variant="gold"
+            variant={canSubmit ? 'gold' : 'secondary'}
             size="sm"
-            disabled={!canSubmit}
-            title={submitDisabledReason}
+            disabled={!canSubmit && !canProbeOffer}
+            title={
+              canProbeOffer
+                ? '方案符合 CBA 但对方暂未同意：点击将正式递交试探报价（低价压价会消耗对方耐心，归零触发 14 天冷静期）'
+                : submitDisabledReason
+            }
             onClick={commitCurrentTrade}
           >
             <ArrowLeftRight className="w-3.5 h-3.5" />
-            <span>提交交易</span>
+            <span>{canProbeOffer ? '试探提交报价' : '提交交易'}</span>
           </Button>
         </div>
       </section>
+
+      {/* BBGM 风格反向求购求解器（Make-It-Work） */}
+      {makeItWorkOpen && primaryPartnerTeam && (
+        <section className="gm-panel p-4 border-[#3FB97A]/45 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="text-sm font-semibold text-[#6EE7A8] flex items-center gap-1.5">
+                <Wand2 className="w-4 h-4" />
+                <span>
+                  反向求购求解器（Make-It-Work · 对阵 {primaryPartnerTeam.city}
+                  {primaryPartnerTeam.name}）
+                </span>
+              </div>
+              <div className="text-xs text-[var(--text-secondary)]">
+                {hasPartnerTargets
+                  ? `正针对你在右侧已勾选的 ${primaryPartnerSlot.playersOut.length} 名目标球员 + ${primaryPartnerSlot.picksOut.length} 枚选秀权，反推本队合法成交组合`
+                  : `在右侧勾选对方心仪球员/选秀权，或从下方快选目标球员，一键生成 3 种流派报价`}
+              </div>
+            </div>
+            {!hasPartnerTargets && primaryPartnerRoster.length > 0 && (
+              <CustomSelect
+                size="sm"
+                value={effectiveMiwTargetPlayerId}
+                options={primaryPartnerRoster.map((p) => ({
+                  value: p.id,
+                  label: `求购 ${p.name} (OVR ${p.ovr} · TV ${evaluatePlayerValue(p, league.capRules.salaryCap)}${isPlayerUntouchable(p) ? ' · 非卖品' : ''})`,
+                }))}
+                onChange={setMiwFallbackTargetId}
+                className="w-72"
+              />
+            )}
+          </div>
+
+          {makeItWorkOptions.length === 0 ? (
+            <div className="rounded-lg bg-black/40 border border-white/8 p-4 text-xs text-[var(--text-muted)] text-center">
+              当前阵容与选秀权池暂无可直接满足 {primaryPartnerTeam.name} 胃口与 CBA 配平的方案（若目标为「非卖品」或触发 NTC / 冷静期，需付出同档基石或切换目标）。
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+              {makeItWorkOptions.map((opt) => (
+                <div
+                  key={opt.id}
+                  className="rounded-xl bg-black/45 border border-[#3FB97A]/30 p-3 flex flex-col justify-between gap-2.5 text-xs"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="px-2 py-0.5 rounded bg-[#3FB97A]/15 text-[#6EE7A8] font-semibold text-[11px]">
+                        {opt.strategyLabel}
+                      </span>
+                      <span className="font-display text-sm font-bold text-[var(--accent-gold)] tabular-nums">
+                        付出 {opt.outgoingValue} ⇄ 得到 {opt.incomingValue}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-[var(--text-primary)] mt-2 leading-relaxed">
+                      本方送出：{opt.summary}
+                    </div>
+                  </div>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      loadProposalIntoDraft(opt.proposal);
+                      setMakeItWorkOpen(false);
+                    }}
+                  >
+                    一键载入此方案 →
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* NBA 2K Trade Finder 报价雷达面板 */}
       {finderOpen && (
@@ -324,6 +492,28 @@ export const TradePage: React.FC = () => {
               </div>
             )}
           </div>
+
+          {tradeBlockPlayers.length > 0 && !hasDraftPackage && (
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] pt-1 border-t border-white/8">
+              <span className="text-[var(--text-muted)] inline-flex items-center gap-1">
+                <Tag className="w-3 h-3 text-[var(--accent-gold)]" /> 交易货架快选：
+              </span>
+              {tradeBlockPlayers.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => setFinderPlayerId(p.id)}
+                  className={`px-2 py-0.5 rounded border cursor-pointer transition-colors ${
+                    effectiveFinderId === p.id
+                      ? 'bg-[var(--accent-gold)] text-[#0B0D11] border-[var(--accent-gold)] font-semibold'
+                      : 'bg-white/[0.04] text-[var(--text-primary)] border-white/15 hover:border-[var(--border-gold)]'
+                  }`}
+                >
+                  {p.name} (OVR {p.ovr})
+                </button>
+              ))}
+            </div>
+          )}
 
           {finderOffers.length === 0 ? (
             <div className="rounded-lg bg-black/40 border border-white/8 p-4 text-xs text-[var(--text-muted)] text-center">
@@ -509,6 +699,14 @@ export const TradePage: React.FC = () => {
           const maxTeamTpe = team.exceptions.tpes
             .filter((t) => t.expiresYear >= league.seasonYear)
             .reduce((m, t) => Math.max(m, t.amount), 0);
+          const gmPersKey = getTeamGmPersonality(team);
+          const gmPersMeta = GM_PERSONALITY_META[gmPersKey];
+          const teamPatience = team.tradePatience ?? 100;
+          const isCoolingDown = Boolean(
+            mode === 'pro' &&
+              team.tradeCooldownUntil &&
+              league.currentDate < team.tradeCooldownUntil
+          );
 
           return (
             <div
@@ -551,7 +749,38 @@ export const TradePage: React.FC = () => {
                   )}
                 </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+                  {!isUser && (
+                    <span
+                      title={gmPersMeta.desc}
+                      className="text-[10px] px-1.5 py-0.5 rounded bg-white/[0.06] text-[var(--text-secondary)] border border-white/12"
+                    >
+                      {gmPersMeta.label}
+                    </span>
+                  )}
+                  {!isUser && mode === 'pro' && (
+                    isCoolingDown ? (
+                      <span
+                        title={`谈判已中止，冷静期至 ${team.tradeCooldownUntil}`}
+                        className="text-[10px] px-1.5 py-0.5 rounded bg-[#EB5E5E]/20 text-[#FCA5A5] border border-[#EB5E5E]/40 inline-flex items-center gap-1"
+                      >
+                        <Clock className="w-3 h-3" /> 冷静期
+                      </span>
+                    ) : (
+                      <span
+                        title="对方总经理当前谈判耐心（连续提交过低报价会消耗耐心，归零触发 14 天冷静期）"
+                        className={`text-[10px] px-1.5 py-0.5 rounded border tabular-nums ${
+                          teamPatience >= 70
+                            ? 'bg-white/[0.04] text-[var(--text-muted)] border-white/10'
+                            : teamPatience >= 35
+                              ? 'bg-[#E0A938]/15 text-[#FDE68A] border-[#E0A938]/35'
+                              : 'bg-[#EB5E5E]/15 text-[#FCA5A5] border-[#EB5E5E]/35'
+                        }`}
+                      >
+                        耐心 {teamPatience}
+                      </span>
+                    )
+                  )}
                   {!isUser && (
                     <span
                       className={`text-[11px] px-2 py-0.5 rounded font-medium border ${
@@ -600,6 +829,42 @@ export const TradePage: React.FC = () => {
                     {summary.valueDelta >= 0 ? `+${summary.valueDelta}` : summary.valueDelta}
                   </span>
                 </div>
+
+                {/* 交易 × 模拟引擎双向耦合：实时 What-If 预计赛季胜场变化 + 战术体系评级变动 */}
+                {summary.expectedWinDelta !== undefined && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] pt-1 border-t border-white/[0.06]">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[var(--text-muted)]">模拟预测胜场 Δ：</span>
+                      <span
+                        className={`font-mono-code font-bold tabular-nums px-1.5 py-0.5 rounded ${
+                          summary.expectedWinDelta > 0.3
+                            ? 'bg-[#3FB97A]/15 text-[#6EE7A8]'
+                            : summary.expectedWinDelta < -0.3
+                              ? 'bg-[#EB5E5E]/15 text-[#FCA5A5]'
+                              : 'bg-white/[0.05] text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        {summary.expectedWinDelta > 0
+                          ? `+${summary.expectedWinDelta.toFixed(1)}`
+                          : summary.expectedWinDelta.toFixed(1)}{' '}
+                        胜
+                      </span>
+                    </div>
+                    {summary.preTacticsGrade && summary.postTacticsGrade && (
+                      <span className="text-[10px] text-[var(--text-secondary)] tabular-nums">
+                        体系评级{' '}
+                        <strong className="text-[var(--text-primary)]">{summary.preTacticsGrade}</strong>
+                        {' → '}
+                        <strong className="text-[var(--accent-gold-hover)]">{summary.postTacticsGrade}</strong>
+                      </span>
+                    )}
+                  </div>
+                )}
+                {summary.usageCongestionWarning && (
+                  <div className="rounded bg-[#EB5E5E]/12 border border-[#EB5E5E]/35 px-2 py-1 text-[10px] text-[#FCA5A5]">
+                    ⚠ {summary.usageCongestionWarning}
+                  </div>
+                )}
 
                 {/* 仅专业模式：实时薪资配平、土豪线档位与现金/TPE 控件 */}
                 {mode === 'pro' && (
@@ -690,11 +955,26 @@ export const TradePage: React.FC = () => {
                 )}
 
                 {!isUser && (
-                  <div
-                    className="text-[11px] text-[var(--text-secondary)] line-clamp-2 leading-relaxed"
-                    title={summary.aiFeedback}
-                  >
-                    对方态度：{summary.aiFeedback}
+                  <div className="space-y-1">
+                    <div
+                      className="text-[11px] text-[var(--text-secondary)] line-clamp-2 leading-relaxed"
+                      title={summary.aiFeedback}
+                    >
+                      对方态度：{summary.aiFeedback}
+                      {mode === 'pro' &&
+                        summary.effectiveIncomingValue !== undefined &&
+                        summary.incomingValue > 0 &&
+                        summary.effectiveIncomingValue !== summary.incomingValue && (
+                          <span className="ml-1.5 text-[10px] text-[var(--text-muted)] tabular-nums">
+                            （防洗劫折算有效分 {summary.effectiveIncomingValue}）
+                          </span>
+                        )}
+                    </div>
+                    {summary.counterOfferHint && (
+                      <div className="rounded bg-[#E0A938]/12 border border-[#E0A938]/35 px-2 py-1 text-[11px] text-[#FDE68A] leading-snug">
+                        💡 反提案提示：{summary.counterOfferHint}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -715,6 +995,7 @@ export const TradePage: React.FC = () => {
                     <TradePlayerRow
                       key={player.id}
                       teamId={team.id}
+                      isUserTeam={isUser}
                       player={player}
                       teamColor={team.colors.primary}
                       salaryCap={league.capRules.salaryCap}
@@ -723,6 +1004,7 @@ export const TradePage: React.FC = () => {
                       destinationId={validDest}
                       otherTeams={otherTeamOptionsByTeamId[team.id] ?? []}
                       onToggle={togglePlayerInTrade}
+                      onToggleTradeBlock={togglePlayerTradeBlock}
                       onInspect={openPlayer}
                       onChangeDest={setPlayerDestination}
                     />
@@ -898,6 +1180,7 @@ export const TradePage: React.FC = () => {
 /* ================= 双模式共用球员筹码卡片 ================= */
 const TradePlayerRow: React.FC<{
   teamId: string;
+  isUserTeam: boolean;
   player: Player;
   teamColor: string;
   salaryCap: number;
@@ -906,10 +1189,12 @@ const TradePlayerRow: React.FC<{
   destinationId: string;
   otherTeams: { id: string; name: string }[];
   onToggle: (teamId: string, playerId: string) => void;
+  onToggleTradeBlock: (playerId: string) => void;
   onInspect: (playerId: string) => void;
   onChangeDest: (teamId: string, playerId: string, destId: string) => void;
 }> = React.memo(({
   teamId,
+  isUserTeam,
   player,
   teamColor,
   salaryCap,
@@ -918,10 +1203,14 @@ const TradePlayerRow: React.FC<{
   destinationId,
   otherTeams,
   onToggle,
+  onToggleTradeBlock,
   onInspect,
   onChangeDest,
 }) => {
   const tradeVal = evaluatePlayerValue(player, salaryCap);
+  const untouchable = isPlayerUntouchable(player);
+  const isOutInjured = Boolean(player.injury && !player.injury.playable);
+  const stockTrend = getPlayerStockTrend(player);
 
   return (
     <div
@@ -1000,6 +1289,63 @@ const TradePlayerRow: React.FC<{
               >
                 <Term id="one-year-bird-consent">1Y鸟</Term>
               </span>
+            )}
+            {untouchable && !isUserTeam && (
+              <span
+                title="建队非卖品：25岁及以下高潜基石或94+超巨，非同档基石互换极难松口"
+                className="text-[10px] px-1 rounded bg-purple-500/20 text-purple-300 border border-purple-400/30 inline-flex items-center gap-0.5 shrink-0"
+              >
+                <Lock className="w-2.5 h-2.5" /> 非卖品
+              </span>
+            )}
+            {isOutInjured && player.injury && (
+              <span
+                title={`当前伤停 ${player.injury.gamesRemaining} 场，交易价值已实时折价`}
+                className="text-[10px] px-1 rounded bg-[#EB5E5E]/20 text-[#FCA5A5] shrink-0"
+              >
+                伤停{player.injury.gamesRemaining}场
+              </span>
+            )}
+            {stockTrend.status === 'hot' && (
+              <span
+                title={stockTrend.label}
+                className="text-[10px] px-1 rounded bg-[#3FB97A]/20 text-[#6EE7A8] shrink-0"
+              >
+                🔥飙升
+              </span>
+            )}
+            {stockTrend.status === 'cold' && (
+              <span
+                title={stockTrend.label}
+                className="text-[10px] px-1 rounded bg-[#5896F7]/20 text-[#93C5FD] shrink-0"
+              >
+                ❄️低迷
+              </span>
+            )}
+            {player.integrationGamesLeft && player.integrationGamesLeft > 0 ? (
+              <span
+                title={`季中交易磨合期剩余 ${player.integrationGamesLeft} 场`}
+                className="text-[10px] px-1 rounded bg-[#E0A938]/15 text-[#FDE68A] shrink-0"
+              >
+                磨合{player.integrationGamesLeft}场
+              </span>
+            ) : null}
+            {isUserTeam && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleTradeBlock(player.id);
+                }}
+                title={player.onTradeBlock ? '点击撤下交易货架' : '点击摆上交易货架（Trade Block）'}
+                className={`text-[10px] px-1.5 py-0.5 rounded border shrink-0 cursor-pointer transition-colors ${
+                  player.onTradeBlock
+                    ? 'bg-[var(--accent-gold)]/20 text-[var(--accent-gold-hover)] border-[var(--border-gold)] font-semibold'
+                    : 'bg-white/[0.03] text-[var(--text-muted)] border-white/10 hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {player.onTradeBlock ? '货架中' : '挂货架'}
+              </button>
             )}
           </div>
 

@@ -1,11 +1,15 @@
-import type { CapTier, DraftPick, GameMode, LeagueState, Player, Position } from './types';
+import type { CapTier, DraftPick, GameMode, LeagueState, Player, Position, Team } from './types';
 import {
   evaluatePickValue,
   evaluatePlayerValue,
   formatMoney,
   getCapTier,
+  getTeamGmPersonality,
   getTeamPayroll,
+  GM_PERSONALITY_META,
+  isPlayerUntouchable,
 } from './tradeValue';
+import { evaluateTeamPower } from '@/engine/tacticsFit';
 
 export interface TradeTeamAssets {
   teamId: string;
@@ -56,6 +60,22 @@ export interface TeamTradeSummary {
   aiAccepted: boolean;
   aiScore: number; // 0-100 接受度
   aiFeedback: string;
+  /** 专业模式防洗劫凹函数折算后的有效筹码价值（保留 incomingValue 为原始透明加总） */
+  effectiveIncomingValue?: number;
+  /** 当报价接近但未过线时的具体加价反提案提示 */
+  counterOfferHint?: string;
+  /** 本方涉事的建队非卖品名单 */
+  untouchablePlayers?: string[];
+  /** 球队 AI 总经理性格标签 */
+  gmPersonalityLabel?: string;
+  /** 交易×模拟耦合：What-If 预计本赛季胜场净变化（正值提升战力，负值削弱/错配） */
+  expectedWinDelta?: number;
+  /** 交易前战术体系总评（S ~ D） */
+  preTacticsGrade?: string;
+  /** 交易后战术体系总评（S ~ D） */
+  postTacticsGrade?: string;
+  /** 若交易后引发球权拥堵加剧则输出提示 */
+  usageCongestionWarning?: string;
 }
 
 export interface TradeValidation {
@@ -69,10 +89,118 @@ const MATCHING_CUSHION = 100_000;
 const MODERN_CAP_BASELINE = 164_961_000;
 const STANDARD_MATCHING_RATIO = 1.25;
 const MAX_SALARY_CAP_RATIO = 0.35; // 顶薪上限保护
+const AGGREGATION_HOLD_DAYS = 60; // NBA CBA 交易后 60 天聚合锁定期
 
 function getScaledMatchingCushion(salaryCap: number): number {
   const scale = Math.max(0.02, salaryCap / MODERN_CAP_BASELINE);
   return Math.max(10_000, Math.round(MATCHING_CUSHION * scale));
+}
+
+/**
+ * 2023 NBA CBA 帽上球队三档阶梯薪资配平上限（按年代工资帽等比缩放，适配 1980–2035 全时代）：
+ * - 第一档（送出 ≤ $7.25M）：200% + $250K
+ * - 第二档（$7.25M < 送出 ≤ $29.0M）：送出薪资 + $7.5M
+ * - 第三档（送出 > $29.0M）：125% + $250K
+ */
+export function getOverCapMaxIncoming(
+  outgoingSalary: number,
+  salaryCap = MODERN_CAP_BASELINE
+): { maxIncoming: number; tierLabel: string } {
+  if (outgoingSalary <= 0) return { maxIncoming: 0, tierLabel: '无送出薪资' };
+  const capScale = Math.max(0.02, salaryCap / MODERN_CAP_BASELINE);
+  const tier1Limit = Math.round(7_250_000 * capScale);
+  const tier2Limit = Math.round(29_000_000 * capScale);
+  const tier2Flat = Math.round(7_500_000 * capScale);
+  const tierCushion = Math.max(25_000, Math.round(250_000 * capScale));
+
+  if (outgoingSalary <= tier1Limit) {
+    return {
+      maxIncoming: Math.round(outgoingSalary * 2.0 + tierCushion),
+      tierLabel: `第一档 200% + ${formatMoney(tierCushion)}`,
+    };
+  }
+  if (outgoingSalary <= tier2Limit) {
+    return {
+      maxIncoming: Math.round(outgoingSalary + tier2Flat),
+      tierLabel: `第二档 +${formatMoney(tier2Flat)}`,
+    };
+  }
+  return {
+    maxIncoming: Math.round(outgoingSalary * STANDARD_MATCHING_RATIO + tierCushion),
+    tierLabel: `第三档 125% + ${formatMoney(tierCushion)}`,
+  };
+}
+
+/** 计算两个 YYYY-MM-DD 日期之间的自然日差（dateB - dateA） */
+export function daysBetweenIsoDates(dateA: string, dateB: string): number {
+  const pa = Date.parse(`${dateA}T00:00:00Z`);
+  const pb = Date.parse(`${dateB}T00:00:00Z`);
+  if (!Number.isFinite(pa) || !Number.isFinite(pb)) return 999;
+  return Math.floor((pb - pa) / 86_400_000);
+}
+
+/** 生成距今 +days 天的 YYYY-MM-DD 日期字符串 */
+export function addDaysIsoDate(baseDate: string, days: number): string {
+  const ts = Date.parse(`${baseDate}T00:00:00Z`);
+  if (!Number.isFinite(ts)) return baseDate;
+  const d = new Date(ts + days * 86_400_000);
+  return d.toISOString().slice(0, 10);
+}
+
+/** 凹函数资产汇聚折现（防 N 换 1 垃圾拼盘洗劫，同时保证公平 2 换 2 / 3 换 3 对称无偏） */
+function computeConcaveAssetSum(values: number[], decay = 0.84): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => b - a);
+  let total = 0;
+  for (let i = 0; i < sorted.length; i++) {
+    total += sorted[i] * Math.pow(decay, i);
+  }
+  return total;
+}
+
+/** 构造交易后假设球队对象（自动将新援排入最优首发五虎与 240 分钟轮换，用于 What-If evaluateTeamPower 精确评估） */
+function buildHypotheticalTeamForEval(team: Team, postRoster: Player[]): Team {
+  const sorted = [...postRoster].sort((a, b) => b.ovr - a.ovr);
+  const healthy = sorted.filter((p) => !p.injury || p.injury.playable);
+  const pool = healthy.length >= 5 ? healthy : sorted;
+  const rosterIds = new Set(postRoster.map((p) => p.id));
+  const positions: Position[] = ['PG', 'SG', 'SF', 'PF', 'C'];
+  const nextLineup: Record<Position, string> = { ...team.tactics.startingLineup };
+  const used = new Set<string>();
+
+  // 优先保留未离队的核心首发，若新援在同位置明显更强则自动顶上首发
+  for (const pos of positions) {
+    const curId = nextLineup[pos];
+    const curPlayer = curId && rosterIds.has(curId) ? postRoster.find((p) => p.id === curId) : undefined;
+    const bestAtPos =
+      pool.find((p) => !used.has(p.id) && p.position === pos) ??
+      pool.find((p) => !used.has(p.id) && p.secondaryPosition === pos);
+    if (curPlayer && (!curPlayer.injury || curPlayer.injury.playable) && (!bestAtPos || curPlayer.ovr >= bestAtPos.ovr - 2)) {
+      nextLineup[pos] = curPlayer.id;
+      used.add(curPlayer.id);
+    } else if (bestAtPos) {
+      nextLineup[pos] = bestAtPos.id;
+      used.add(bestAtPos.id);
+    } else {
+      nextLineup[pos] = '';
+    }
+  }
+  for (const pos of positions) {
+    if (nextLineup[pos]) continue;
+    const fallback = pool.find((p) => !used.has(p.id));
+    if (fallback) {
+      nextLineup[pos] = fallback.id;
+      used.add(fallback.id);
+    }
+  }
+
+  return {
+    ...team,
+    tactics: {
+      ...team.tactics,
+      startingLineup: nextLineup,
+    },
+  };
 }
 
 /**
@@ -445,6 +573,15 @@ export function validateTrade(
     }
   }
 
+  const activeTeamIdSet = new Set(teamIds);
+  const rosterByActiveTeam: Record<string, Player[]> = {};
+  for (const tid of teamIds) rosterByActiveTeam[tid] = [];
+  for (const p of Object.values(league.players)) {
+    if (activeTeamIdSet.has(p.teamId)) {
+      rosterByActiveTeam[p.teamId].push(p);
+    }
+  }
+
   const teamSummaries: TeamTradeSummary[] = activeTeams.map((teamAsset) => {
     const team = league.teams[teamAsset.teamId];
     const outgoingPlayers = outgoingPlayersMap[teamAsset.teamId];
@@ -478,20 +615,21 @@ export function validateTrade(
         ? outgoingSalary - incomingMatchingSalary
         : 0;
 
-    // 计算该队专业模式下允许的最大接收薪资（与阻断判定口径 100% 对齐）
+    // 计算该队专业模式下允许的最大接收薪资（2023 CBA 三档阶梯配平，与阻断判定口径 100% 对齐）
     let maxAllowedIncoming: number;
     const apronConstrained =
       preTradeTier === 'first-apron' ||
       preTradeTier === 'second-apron' ||
       postTradeTier === 'first-apron' ||
       postTradeTier === 'second-apron';
+    const overCapMatch = getOverCapMaxIncoming(outgoingSalary, league.capRules.salaryCap);
     if (postTradePayroll <= league.capRules.salaryCap) {
       maxAllowedIncoming = Math.max(0, league.capRules.salaryCap - (currentPayroll - outgoingSalary));
     } else if (apronConstrained) {
       maxAllowedIncoming = outgoingSalary;
     } else if (outgoingPlayers.length > 0) {
-      // CBA 铁律：TPE 不可与送出球员薪资叠加配平
-      maxAllowedIncoming = Math.round(outgoingSalary * STANDARD_MATCHING_RATIO + scaledCushion);
+      // CBA 铁律：TPE 不可与送出球员薪资叠加配平；帽上采用 2023 CBA 三档阶梯配平
+      maxAllowedIncoming = overCapMatch.maxIncoming;
     } else if (tpeUsed > 0) {
       maxAllowedIncoming = tpeUsed + scaledCushion;
     } else {
@@ -518,8 +656,9 @@ export function validateTrade(
     const valueDelta = incomingValue - outgoingValue;
 
     // 全局双模式共享：大名单人数硬边界（8–18 人，彻底封堵简易模式 1 换 5 撑爆名单或裁穿 8 人！）
+    const currentTeamRoster = rosterByActiveTeam[team.id] ?? [];
     if (hasAnyAsset) {
-      const currentRosterCount = Object.values(league.players).filter((p) => p.teamId === team.id).length;
+      const currentRosterCount = currentTeamRoster.length;
       const postRosterCount = currentRosterCount - outgoingPlayers.length + incomingPlayers.length;
       if (postRosterCount < 8) {
         violations.push({
@@ -588,10 +727,10 @@ export function validateTrade(
             });
           }
         } else {
-          // 常规帽上 125% + 时代缩放缓冲配平（若使用 TPE 须单独吸收，严禁与送出球员薪资叠加）
+          // 2023 NBA CBA 帽上三档阶梯配平（若使用 TPE 须单独吸收，严禁与送出球员薪资叠加）
           const allowed =
             outgoingPlayers.length > 0
-              ? Math.round(outgoingSalary * STANDARD_MATCHING_RATIO + scaledCushion)
+              ? overCapMatch.maxIncoming
               : tpeUsed > 0
                 ? tpeUsed + scaledCushion
                 : Math.max(0, league.capRules.salaryCap - currentPayroll);
@@ -601,7 +740,43 @@ export function validateTrade(
               ruleId: 'salary-matching',
               teamId: team.id,
               severity: 'blocking',
-              message: `${team.name}未满足薪资配平（125% + ${formatMoney(scaledCushion)}）：接收 ${formatMoney(incomingMatchingSalary)}，上限 ${formatMoney(allowed)}，还需再送出或消化 ${formatMoney(shortfall)}。`,
+              message: `${team.name}未满足 2023 CBA 薪资配平（${outgoingPlayers.length > 0 ? overCapMatch.tierLabel : 'TPE/空间吸收'}）：接收 ${formatMoney(incomingMatchingSalary)}，上限 ${formatMoney(allowed)}，还需再送出或消化 ${formatMoney(shortfall)}。`,
+            });
+          }
+        }
+      }
+
+      // 3.2 交易后 60 天聚合锁定期（NBA CBA：通过交易获得的球员 60 天内可单独再交易，但严禁与其他球员打包聚合配平）
+      if (outgoingPlayers.length > 1) {
+        for (const p of outgoingPlayers) {
+          if (p.contract.acquiredViaTradeDate) {
+            const elapsed = daysBetweenIsoDates(p.contract.acquiredViaTradeDate, league.currentDate);
+            if (elapsed >= 0 && elapsed < AGGREGATION_HOLD_DAYS) {
+              violations.push({
+                ruleId: 'salary-matching',
+                teamId: team.id,
+                severity: 'blocking',
+                message: `${p.name}于 ${p.contract.acquiredViaTradeDate} 通过交易加盟（距今 ${elapsed} 天 < 60 天聚合锁定期），可单独再次交易，但严禁与其他球员薪资打包聚合！`,
+              });
+            }
+          }
+        }
+      }
+
+      // 3.3 第二土豪线 7 年后自有首轮签冻结规则（CBA 2023：超第二土豪线球队禁止交易第 7 年自有首轮签）
+      if (preTradeTier === 'second-apron') {
+        for (const pk of outgoingPicks) {
+          if (
+            pk.round === 1 &&
+            !pk.isSwap &&
+            pk.originalTeamId === team.id &&
+            pk.year >= league.seasonYear + 6
+          ) {
+            violations.push({
+              ruleId: 'second-apron',
+              teamId: team.id,
+              severity: 'blocking',
+              message: `${team.name}处于第二土豪线以上，依据 2023 CBA 规定其 ${pk.year} 年远期自有首轮签已被冻结，严禁交易。`,
             });
           }
         }
@@ -784,62 +959,183 @@ export function validateTrade(
       }
     }
 
+    // 交易 × 模拟双向耦合：对每支涉及球员流动的球队运行 What-If evaluateTeamPower（< 0.03ms）
+    let expectedWinDelta: number | undefined;
+    let preTacticsGrade: string | undefined;
+    let postTacticsGrade: string | undefined;
+    let usageCongestionWarning: string | undefined;
+
+    if (outgoingPlayers.length > 0 || incomingPlayers.length > 0) {
+      const outIdSetAll = new Set(outgoingPlayers.map((p) => p.id));
+      const curRoster = currentTeamRoster;
+      const postRoster = [
+        ...curRoster.filter((p) => !outIdSetAll.has(p.id)),
+        ...incomingPlayers,
+      ];
+      const prePower = evaluateTeamPower(team, curRoster);
+      const postTeamHyp = buildHypotheticalTeamForEval(team, postRoster);
+      const postPower = evaluateTeamPower(postTeamHyp, postRoster);
+      expectedWinDelta = Number((postPower.expectedWins - prePower.expectedWins).toFixed(1));
+      preTacticsGrade = prePower.tactics.overallGrade;
+      postTacticsGrade = postPower.tactics.overallGrade;
+      if (postPower.usageCongestionPenalty > prePower.usageCongestionPenalty + 0.006) {
+        usageCongestionWarning = `首发球权需求飙升至 ${Math.round(postPower.usageSum * 100)}%，触发球权拥堵惩罚 (-${(postPower.usageCongestionPenalty * 100).toFixed(1)}%)`;
+      }
+    }
+
     // 计算 AI 接受度（用户球队固定 accepted）
     const isUser = team.id === league.userTeamId;
+    const gmPersonality = getTeamGmPersonality(team);
+    const gmPersonalityLabel = GM_PERSONALITY_META[gmPersonality].label;
+    const untouchables = outgoingPlayers.filter((p) => isPlayerUntouchable(p));
+    const untouchablePlayers = untouchables.map((p) => p.name);
     let aiAccepted = true;
     let aiScore = 100;
     let aiFeedback = '你的球队方案';
+    let effectiveIncomingValue = incomingValue;
+    let counterOfferHint: string | undefined;
 
     if (!isUser) {
+      const inCooldown =
+        mode === 'pro' &&
+        Boolean(team.tradeCooldownUntil && league.currentDate < team.tradeCooldownUntil);
+
       if (outgoingValue === 0 && incomingValue === 0) {
         aiAccepted = false;
         aiScore = 50;
         aiFeedback = '请先添加筹码';
+      } else if (inCooldown) {
+        aiAccepted = false;
+        aiScore = 0;
+        aiFeedback = `${team.name}总经理因前期低价压价已中断谈判，冷静期至 ${team.tradeCooldownUntil} 恢复沟通`;
       } else if (outgoingValue === 0 && incomingValue > 0) {
         aiAccepted = true;
         aiScore = 100;
         aiFeedback = '白送资产，对方立刻同意';
       } else {
-        const ratio = incomingValue / Math.max(1, outgoingValue);
+        const maxOutOvr = outgoingPlayers.reduce((m, p) => Math.max(m, p.ovr), 0);
+        const maxInOvr = incomingPlayers.reduce((m, p) => Math.max(m, p.ovr), 0);
+
         if (mode === 'simple') {
-          // 简易模式：只看客观球员/选秀权价值，阈值宽松（0.92 即接受）
+          // 简易模式：客观价值为主，仅对极端「3+杂鱼拼盘强抢 90+ 超巨」启用轻度递减保护
+          const totalInAssets = incomingPlayers.length + incomingPicks.length;
+          let evalIn = incomingValue;
+          if (totalInAssets >= 3 && maxOutOvr >= 90 && maxInOvr < 84) {
+            const rawAssets = [
+              ...incomingPlayers.map((p) => evaluatePlayerValue(p, league.capRules.salaryCap)),
+              ...incomingPicks.map((pk) => evaluatePickValue(pk, league.seasonYear)),
+            ];
+            evalIn = Math.round(computeConcaveAssetSum(rawAssets, 0.9));
+            effectiveIncomingValue = evalIn;
+          }
+          const ratio = evalIn / Math.max(1, outgoingValue);
           aiScore = Math.round(Math.max(0, Math.min(100, (ratio / 1.05) * 100)));
           aiAccepted = ratio >= 0.92;
           aiFeedback = aiAccepted
             ? '价值对等，对方总经理愿意推进'
-            : `筹码略显不足（还差约 ${Math.round(outgoingValue * 0.92 - incomingValue)} 价值分）`;
+            : `筹码略显不足（还差约 ${Math.round(outgoingValue * 0.92 - evalIn)} 价值分）`;
         } else {
-          // 专业模式：价值 + 位置冗余 0.85 折 + 建队方向匹配 + 薪资压力 + 更严门槛
+          // 专业模式：防 N 换 1 凹函数递减 + 净名额税 + 巨星整合溢价 + 非卖品锁 + 伤病拒盘 + GM性格 + 反提案建议
           const outIdSet = new Set(outgoingPlayers.map((p) => p.id));
-          const remainingRoster = Object.values(league.players).filter(
-            (p) => p.teamId === team.id && !outIdSet.has(p.id)
-          );
-          let redundantNames: string[] = [];
-          const adjustedIncomingPlayerVal = incomingPlayers.reduce((sum, p) => {
-            const baseVal = evaluatePlayerValue(p, league.capRules.salaryCap);
-            // 仅当本队同位置已有实力不逊于来援（ovr >= 84 且 r.ovr >= p.ovr - 2）的核心时，才认定为位置冗余打 85 折；
-            // 绝不把 97 OVR 超巨升级 84 OVR 同位置主力误杀成冗余！
+          const remainingRoster = currentTeamRoster.filter((p) => !outIdSet.has(p.id));
+          const redundantNames: string[] = [];
+          const injuredRejectNames: string[] = [];
+
+          const weightedIncomingAssets: number[] = [];
+          for (const p of incomingPlayers) {
+            let val = evaluatePlayerValue(p, league.capRules.salaryCap);
+            // 同位置冗余 0.85 折（绝不误杀 97 OVR 超巨升级 84 OVR 同位置主力）
             const hasEliteSamePos = remainingRoster.some(
               (r) => r.position === p.position && r.ovr >= 84 && r.ovr >= p.ovr - 2
             );
             if (hasEliteSamePos && p.ovr >= 78) {
               redundantNames.push(`${p.name}(${p.position})`);
-              return sum + baseVal * 0.85;
+              val *= 0.85;
             }
-            return sum + baseVal;
-          }, 0);
-          const effectiveIncomingVal =
-            adjustedIncomingPlayerVal +
-            incomingPicks.reduce((sum, pk) => sum + evaluatePickValue(pk, league.seasonYear), 0) +
-            cashValIn;
-          const effRatio = effectiveIncomingVal / Math.max(1, outgoingValue);
+            // 争冠队拒绝高价接盘长期伤停球星
+            if (
+              (team.direction === 'contender' || gmPersonality === 'win-now') &&
+              p.injury &&
+              !p.injury.playable &&
+              p.injury.gamesRemaining >= 5
+            ) {
+              injuredRejectNames.push(`${p.name}(伤停${p.injury.gamesRemaining}场)`);
+              val *= 0.85;
+            }
+            // GM 性格资产偏好加权
+            if (gmPersonality === 'win-now') {
+              if (p.ovr >= 84 && (!p.injury || p.injury.playable)) val *= 1.07;
+              else if (p.age <= 22 && p.ovr < 78) val *= 0.9;
+            } else if (gmPersonality === 'asset-hoarder') {
+              if (p.age <= 23 && p.pot >= 83) val *= 1.1;
+              else if (p.age >= 31) val *= 0.86;
+            } else if (gmPersonality === 'star-hunter') {
+              if (p.ovr >= 88) val *= 1.1;
+              else if (p.ovr < 80) val *= 0.92;
+            }
+            weightedIncomingAssets.push(val);
+          }
+
+          for (const pk of incomingPicks) {
+            let pkVal = evaluatePickValue(pk, league.seasonYear);
+            if (gmPersonality === 'asset-hoarder') {
+              pkVal *= pk.round === 1 ? 1.12 : 1.05;
+            } else if (gmPersonality === 'win-now') {
+              pkVal *= pk.year >= league.seasonYear + 2 ? 0.88 : 0.95;
+            } else if (gmPersonality === 'star-hunter') {
+              pkVal *= 0.96;
+            }
+            weightedIncomingAssets.push(pkVal);
+          }
+
+          const rawOutgoingAssets = [
+            ...outgoingPlayers.map((p) => evaluatePlayerValue(p, league.capRules.salaryCap)),
+            ...outgoingPicks.map((pk) => evaluatePickValue(pk, league.seasonYear)),
+          ];
+
+          // 凹函数汇聚：对等 2 换 2 / 3 换 3 保持公平，但 N 换 1 垃圾拼盘触发陡峭递减 + 净名额税（每多吃 1 名球员扣 55 TV）
+          const netPlayerSlotDelta = Math.max(0, incomingPlayers.length - outgoingPlayers.length);
+          const slotTax = netPlayerSlotDelta * 55;
+          const concaveIn = computeConcaveAssetSum(weightedIncomingAssets, 0.85) + cashValIn - slotTax;
+          const concaveOut = Math.max(1, computeConcaveAssetSum(rawOutgoingAssets, 0.85) + cashValOut);
+          const effectiveIncomingVal = Math.max(0, Math.round(concaveIn));
+          effectiveIncomingValue = effectiveIncomingVal;
+          const effRatio = effectiveIncomingVal / concaveOut;
 
           let modifier = 1.02;
           const reasons: string[] = [];
+          if (netPlayerSlotDelta >= 2) {
+            reasons.push(`多换少名额挤压税 -${slotTax} 分`);
+          }
           if (redundantNames.length > 0) {
             reasons.push(`同位置已有核心，对 ${redundantNames[0]} 按 85 折估值`);
           }
-          // 重建队看重年轻潜力与首轮签
+          if (injuredRejectNames.length > 0) {
+            reasons.push(`争冠窗口拒绝接盘长期伤号 ${injuredRejectNames[0]}`);
+          }
+
+          // 1. 建队非卖品保护锁（如年轻基石 / 94+ 门面超巨，除非换回同档基石否则极难松口）
+          if (untouchables.length > 0) {
+            const topUntouchable = [...untouchables].sort((a, b) => b.ovr - a.ovr)[0];
+            const hasComparableCornerstone = incomingPlayers.some(
+              (p) => p.ovr >= topUntouchable.ovr - 2 || (p.age <= 24 && p.pot >= 91)
+            );
+            if (!hasComparableCornerstone) {
+              modifier += 0.42;
+              reasons.unshift(`${topUntouchable.name}属建队非卖品，缺同档基石不考虑出让`);
+            }
+          }
+
+          // 2. 巨星整合溢价（防止 3 换 1 轮换凑单洗劫 90+ 超巨；重建队若收到 ≥2 枚首轮签适度松动）
+          if (maxOutOvr >= 90 && maxInOvr < 87) {
+            const inFirstCount = incomingPicks.filter((pk) => pk.round === 1).length;
+            const starTax =
+              team.direction === 'rebuild' && inFirstCount >= 2 ? 0.14 : 0.26;
+            modifier += starTax;
+            reasons.push('出让 90+ 超级巨星需支付巨星整合溢价');
+          }
+
+          // 3. 重建队方向偏好
           if (team.direction === 'rebuild') {
             const avgInAge =
               incomingPlayers.length > 0
@@ -851,20 +1147,37 @@ export function validateTrade(
             }
             if (incomingPicks.some((p) => p.round === 1)) modifier -= 0.04;
           }
-          // 争冠队看重即战力，不愿降级核心换纯远期签
+          // 4. 争冠队方向偏好
           if (team.direction === 'contender') {
-            const maxOutOvr = outgoingPlayers.reduce((m, p) => Math.max(m, p.ovr), 0);
-            const maxInOvr = incomingPlayers.reduce((m, p) => Math.max(m, p.ovr), 0);
             if (maxOutOvr >= 86 && maxInOvr < maxOutOvr - 4) {
               modifier += 0.12;
               reasons.push('争冠队拒绝核心战力降级');
             }
           }
-          // 越过第二土豪线惩罚
+          // 5. 越过第二土豪线惩罚
           if (postTradeTier === 'second-apron' && preTradeTier !== 'second-apron') {
             modifier += 0.08;
             reasons.push('触发第二土豪线惩罚');
           }
+          // 6. 耐心值偏低时对方心理防线小幅抬升
+          const patience = team.tradePatience ?? 100;
+          if (patience < 60) {
+            modifier += 0.05;
+            reasons.push(`对方谈判耐心偏低(${patience}/100)`);
+          }
+          // 7. 交易 × 模拟引擎 What-If 战术胜场耦合（空间/护框/错位/球权拥堵直接影响 AI 门槛！）
+          if (expectedWinDelta !== undefined) {
+            const fitWeight =
+              team.direction === 'contender' ? 0.02 : team.direction === 'playoff' ? 0.013 : 0.004;
+            const tacticsMod = Math.max(-0.1, Math.min(0.14, -expectedWinDelta * fitWeight));
+            modifier += tacticsMod;
+            if (usageCongestionWarning) {
+              reasons.push('新援与现有持球核球权拥堵');
+            } else if (expectedWinDelta <= -2.2 && team.direction !== 'rebuild') {
+              reasons.push(`战术错配预计削弱 ${Math.abs(expectedWinDelta).toFixed(1)} 胜`);
+            }
+          }
+
           const requiredRatio = modifier;
           aiScore = Math.round(Math.max(0, Math.min(100, (effRatio / requiredRatio) * 85)));
           const teamBlocked = violations.some(
@@ -874,10 +1187,22 @@ export function validateTrade(
           if (teamBlocked) {
             aiFeedback = '方案触犯 CBA 合规红线，无法提交';
           } else if (aiAccepted) {
-            aiFeedback = `契合${team.name}建队方向与薪资规划，对方同意成交`;
+            aiFeedback = `契合${team.name}（${gmPersonalityLabel}）建队规划，对方同意成交`;
           } else {
-            const gap = Math.round(outgoingValue * requiredRatio - effectiveIncomingVal);
-            aiFeedback = `对方要价更严（还差约 ${gap} 价值分${reasons.length > 0 ? ` · ${reasons[0]}` : ''}）`;
+            const gap = Math.max(1, Math.round(concaveOut * requiredRatio - effectiveIncomingVal));
+            aiFeedback = `对方要价更严（还差约 ${gap} 有效价值分${reasons.length > 0 ? ` · ${reasons[0]}` : ''}）`;
+            if (effRatio >= requiredRatio * 0.78) {
+              if (gap <= 70) {
+                counterOfferHint = `非常接近成交！再补 1 枚次轮签或小额现金（约 +${gap} 价值分）即可拍板。`;
+              } else if (gap <= 165) {
+                counterOfferHint =
+                  gmPersonality === 'asset-hoarder'
+                    ? `对方偏好选秀权：再补 1 枚受保护首轮签或 22 岁以下新星（约 +${gap} 分）大概率同意。`
+                    : `距离成交仅差一步：建议追加 1 枚首轮签或升级一名轮换即战力（约 +${gap} 分）。`;
+              } else {
+                counterOfferHint = `仍差约 ${gap} 有效分：可补强高顺位首轮签/84+ 主力，或点击「还差什么能成交？」自动配包。`;
+              }
+            }
           }
         }
       }
@@ -907,6 +1232,14 @@ export function validateTrade(
       aiAccepted,
       aiScore,
       aiFeedback,
+      effectiveIncomingValue,
+      counterOfferHint,
+      untouchablePlayers: untouchablePlayers.length > 0 ? untouchablePlayers : undefined,
+      gmPersonalityLabel,
+      expectedWinDelta,
+      preTacticsGrade,
+      postTacticsGrade,
+      usageCongestionWarning,
     };
   });
 
@@ -973,6 +1306,9 @@ export function executeTrade(
       nextPlayers[pid] = {
         ...player,
         teamId: destTeamId,
+        onTradeBlock: false,
+        // 季中交易新援磨合期：前 10 场体系熟练度由 86% 线性回升至 100%
+        integrationGamesLeft: 10,
         dynamicDuoWith:
           player.dynamicDuoWith && nextPlayers[player.dynamicDuoWith]?.teamId === destTeamId
             ? player.dynamicDuoWith
@@ -987,6 +1323,8 @@ export function executeTrade(
           annualSalaries: nextAnnual,
           // 仅在专业模式实际结算交易保证金后才消耗，杜绝简易模式白洗保证金！
           tradeKickerPct: mode === 'pro' ? 0 : player.contract.tradeKickerPct,
+          // 记录交易加盟日期以落实 NBA CBA 60 天聚合锁定期
+          acquiredViaTradeDate: league.currentDate,
         },
       };
     }
@@ -1131,6 +1469,7 @@ export function executeTrade(
     nextTeams[tid] = {
       ...team,
       chemistry: moved > 0 ? Math.max(25, team.chemistry - drop) : team.chemistry,
+      tradePatience: tid !== league.userTeamId ? Math.min(100, (team.tradePatience ?? 100) + 15) : team.tradePatience,
       cashAvailable: nextCash,
       exceptions: {
         ...team.exceptions,
@@ -1148,6 +1487,47 @@ export function executeTrade(
       },
     };
   }
+
+  // 交易成交后立即基于最新 30 队「战绩 + TeamPower 预期胜率」重算未锁定选秀权 projectedSlot，彻底封堵「先抽星再按旧顺位偷首轮」跨交易套利！
+  const playersByTeamAfter: Record<string, Player[]> = {};
+  for (const p of Object.values(nextPlayers)) {
+    (playersByTeamAfter[p.teamId] ??= []).push(p);
+  }
+  const teamCompositeRankList = Object.values(nextTeams)
+    .map((tm) => {
+      const roster = playersByTeamAfter[tm.id] ?? [];
+      const power = evaluateTeamPower(tm, roster);
+      const gp = tm.wins + tm.losses;
+      const actualPct = gp > 0 ? tm.wins / gp : power.expectedWinPct;
+      const seasonProgress = Math.min(1, gp / 82);
+      // 赛季初更看重 TeamPower，赛季末更多锁定实际战绩（防抽星后仍维持虚高顺位）
+      const blendedWinPct =
+        actualPct * (seasonProgress * 0.6) + power.expectedWinPct * (1 - seasonProgress * 0.6);
+      return { teamId: tm.id, score: blendedWinPct };
+    })
+    .sort((a, b) => a.score - b.score || a.teamId.localeCompare(b.teamId));
+
+  const projectedRankByTeam = new Map<string, number>();
+  teamCompositeRankList.forEach((entry, idx) => {
+    projectedRankByTeam.set(entry.teamId, idx + 1); // 1 = 联盟最差（状元热门）, 30 = 联盟最强
+  });
+
+  const lockedDraftYear =
+    nextDraftRoom && !nextDraftRoom.completed ? nextDraftRoom.seasonYear : -1;
+  nextPicks = nextPicks.map((pk) => {
+    if (pk.year < league.seasonYear || pk.year === lockedDraftYear) return pk;
+    const rank = projectedRankByTeam.get(pk.originalTeamId);
+    if (!rank) return pk;
+    // 远期选秀权向联盟中游（15 顺位）温和均值回归，近期高度锚定当前实力排名
+    const yearsOut = Math.max(0, pk.year - league.seasonYear);
+    const meanRevert = Math.min(0.45, yearsOut * 0.12);
+    const blendedRank = Math.max(
+      1,
+      Math.min(30, Math.round(rank * (1 - meanRevert) + 15.5 * meanRevert))
+    );
+    const newSlot = pk.round === 1 ? blendedRank : 30 + blendedRank;
+    return pk.projectedSlot === newSlot ? pk : { ...pk, projectedSlot: newSlot };
+  });
 
   return {
     ...league,
@@ -1375,4 +1755,242 @@ export function findTradeOffers(
   }
 
   return offers.sort((a, b) => b.incomingValue - a.incomingValue).slice(0, 6);
+}
+
+export interface MakeItWorkOption {
+  id: string;
+  strategy: 'picks' | 'youth' | 'win-now';
+  strategyLabel: string;
+  userPlayers: Player[];
+  userPicks: DraftPick[];
+  cashOut: number;
+  outgoingValue: number;
+  incomingValue: number;
+  proposal: TradeProposal;
+  summary: string;
+}
+
+/**
+ * BBGM 风格反向求购求解器（"还差什么能成交？" / Make-It-Work）：
+ * 当用户圈定对方球队心仪的球员/选秀权后，自动从己方阵容与选秀权池中反推最多 3 套不同建队流派的
+ * 100% 合法且对方 AI 立刻同意的报价方案（选秀权流 / 潜力新星流 / 即战力互换流）。
+ */
+export function findMakeItWorkPackages(
+  partnerTeamId: string,
+  targetPlayerIds: string[],
+  targetPicks: DraftPick[],
+  league: LeagueState,
+  mode: GameMode,
+  userTeamId = league.userTeamId
+): MakeItWorkOption[] {
+  const partner = league.teams[partnerTeamId];
+  const userTeam = league.teams[userTeamId];
+  if (!partner || !userTeam || partnerTeamId === userTeamId) return [];
+
+  const targetPlayers = targetPlayerIds
+    .map((id) => league.players[id])
+    .filter((p): p is Player => Boolean(p && p.teamId === partnerTeamId));
+  const validTargetPicks = targetPicks.filter((pk) =>
+    league.picks.some((r) => r.id === pk.id && r.ownerTeamId === partnerTeamId)
+  );
+  if (targetPlayers.length === 0 && validTargetPicks.length === 0) return [];
+
+  const eraCap = league.capRules.salaryCap;
+  const targetSal = targetPlayers.reduce((s, p) => s + p.contract.currentSalary, 0);
+  const targetVal =
+    targetPlayers.reduce((s, p) => s + evaluatePlayerValue(p, eraCap), 0) +
+    validTargetPicks.reduce((s, pk) => s + evaluatePickValue(pk, league.seasonYear), 0);
+
+  const userRoster = Object.values(league.players).filter(
+    (p) =>
+      p.teamId === userTeamId &&
+      !p.contract.signedRecently &&
+      !p.contract.isOneYearBirdConsent &&
+      (!p.contract.noTradeClause || (partner.direction === 'contender' && p.morale < 92))
+  );
+  const userPicks = league.picks
+    .filter((pk) => pk.ownerTeamId === userTeamId && pk.year >= league.seasonYear)
+    .sort((a, b) => evaluatePickValue(b, league.seasonYear) - evaluatePickValue(a, league.seasonYear));
+
+  // 按不同流派排序己方筹码池
+  const bySalProximity = [...userRoster].sort(
+    (a, b) =>
+      Math.abs(a.contract.currentSalary - targetSal) -
+      Math.abs(b.contract.currentSalary - targetSal)
+  );
+  const byYouth = [...userRoster].sort(
+    (a, b) =>
+      (b.age <= 24 ? 120 : 0) + b.pot * 2 + b.ovr - ((a.age <= 24 ? 120 : 0) + a.pot * 2 + a.ovr)
+  );
+  const byOvrDesc = [...userRoster].sort((a, b) => b.ovr - a.ovr);
+  const byValDesc = [...userRoster].sort(
+    (a, b) => evaluatePlayerValue(b, eraCap) - evaluatePlayerValue(a, eraCap)
+  );
+
+  // 收集满足 Stepien 规则的安全选秀权前缀组合（0 / 1 / 2 / 3 枚）
+  const pickBundles: DraftPick[][] = [[]];
+  for (let i = 0; i < Math.min(5, userPicks.length); i++) {
+    pickBundles.push([userPicks[i]]);
+  }
+  for (let i = 0; i < Math.min(4, userPicks.length); i++) {
+    for (let j = i + 1; j < Math.min(6, userPicks.length); j++) {
+      // 尽量避免同两年连续首轮硬碰 Stepien
+      if (
+        userPicks[i].round === 1 &&
+        userPicks[j].round === 1 &&
+        Math.abs(userPicks[i].year - userPicks[j].year) <= 1
+      ) {
+        continue;
+      }
+      pickBundles.push([userPicks[i], userPicks[j]]);
+    }
+  }
+  if (userPicks.length >= 3) {
+    const safe3: DraftPick[] = [];
+    for (const pk of userPicks) {
+      if (safe3.length >= 3) break;
+      const clashesFirst =
+        pk.round === 1 &&
+        safe3.some((s) => s.round === 1 && Math.abs(s.year - pk.year) <= 1);
+      if (!clashesFirst) safe3.push(pk);
+    }
+    if (safe3.length === 3) pickBundles.push(safe3);
+  }
+
+  const bestByStrategy: Partial<Record<'picks' | 'youth' | 'win-now', MakeItWorkOption>> = {};
+  const globalSeen = new Set<string>();
+
+  const testCandidate = (
+    strategy: 'picks' | 'youth' | 'win-now',
+    strategyLabel: string,
+    players: Player[],
+    picks: DraftPick[]
+  ) => {
+    const sig = `${players
+      .map((p) => p.id)
+      .sort()
+      .join(',')}|${picks
+      .map((pk) => pk.id)
+      .sort()
+      .join(',')}`;
+    if (globalSeen.has(sig)) return;
+
+    const proposal: TradeProposal = {
+      teams: [
+        {
+          teamId: userTeamId,
+          playersOut: players.map((p) => p.id),
+          picksOut: picks,
+          cashOut: 0,
+          tpeUsed: 0,
+          playerDestinations: {},
+          pickDestinations: {},
+        },
+        {
+          teamId: partnerTeamId,
+          playersOut: targetPlayers.map((p) => p.id),
+          picksOut: validTargetPicks,
+          cashOut: 0,
+          tpeUsed: 0,
+          playerDestinations: {},
+          pickDestinations: {},
+        },
+      ],
+    };
+
+    const check = validateTrade(proposal, league, mode);
+    if (!check.valid || !check.allAiAccepted) return;
+
+    const userSummary = check.teamSummaries.find((s) => s.teamId === userTeamId);
+    if (!userSummary) return;
+
+    const currentBest = bestByStrategy[strategy];
+    // 同一流派内优先挑选让用户付出总价值最低（最划算）的合法成交包
+    if (!currentBest || userSummary.outgoingValue < currentBest.outgoingValue) {
+      globalSeen.add(sig);
+      const playerNames = players.map((p) => p.name).join(' + ');
+      const pickNames = picks
+        .map((pk) => `${pk.year}${pk.round === 1 ? '首轮' : '次轮'}`)
+        .join(' + ');
+      const parts = [playerNames, pickNames].filter(Boolean);
+      bestByStrategy[strategy] = {
+        id: `miw-${strategy}-${sig}`,
+        strategy,
+        strategyLabel,
+        userPlayers: players,
+        userPicks: picks,
+        cashOut: 0,
+        outgoingValue: userSummary.outgoingValue,
+        incomingValue: userSummary.incomingValue,
+        proposal,
+        summary: parts.join(' + '),
+      };
+    }
+  };
+
+  // 流派 1：选秀权流（低价值/匹配薪资的球员 + 选秀权补齐价值）
+  const salMatchers: Player[][] = [];
+  if (targetSal <= eraCap * 0.08) salMatchers.push([]);
+  for (const p of bySalProximity.slice(0, 5)) {
+    salMatchers.push([p]);
+  }
+  for (let i = 0; i < Math.min(4, bySalProximity.length); i++) {
+    for (let j = i + 1; j < Math.min(6, bySalProximity.length); j++) {
+      const pairSal =
+        bySalProximity[i].contract.currentSalary + bySalProximity[j].contract.currentSalary;
+      if (pairSal >= targetSal * 0.65 && pairSal <= Math.max(targetSal * 1.45, eraCap * 0.35)) {
+        salMatchers.push([bySalProximity[i], bySalProximity[j]]);
+      }
+    }
+  }
+  for (const ps of salMatchers.slice(0, 12)) {
+    for (const pks of pickBundles) {
+      if (ps.length === 0 && pks.length === 0) continue;
+      if (pks.length > 0) {
+        testCandidate('picks', '选秀权主导流', ps, pks);
+      }
+    }
+  }
+
+  // 流派 2：潜力新星流（24岁以下高潜核心 + 配平薪资/少量选秀权）
+  const youthCore = byYouth.slice(0, 4);
+  for (const yp of youthCore) {
+    for (const pks of pickBundles.slice(0, 8)) {
+      testCandidate('youth', '年轻新星流', [yp], pks);
+    }
+    for (const filler of bySalProximity.slice(0, 4)) {
+      if (filler.id === yp.id) continue;
+      for (const pks of pickBundles.slice(0, 5)) {
+        testCandidate('youth', '年轻新星流', [yp, filler], pks);
+      }
+    }
+  }
+
+  // 流派 3：即战力互换流（高 OVR 核心单换或双星互换，尽量少贴选秀权）
+  const starPool = [...byOvrDesc.slice(0, 5), ...byValDesc.slice(0, 3)];
+  const uniqueStars = starPool.filter((p, idx, arr) => arr.findIndex((x) => x.id === p.id) === idx);
+  for (const star of uniqueStars) {
+    for (const pks of pickBundles.slice(0, 6)) {
+      testCandidate('win-now', '即战力互换流', [star], pks);
+    }
+    if (targetVal >= 380 || targetPlayers.length >= 2) {
+      for (const second of bySalProximity.slice(0, 4)) {
+        if (second.id === star.id) continue;
+        for (const pks of pickBundles.slice(0, 4)) {
+          testCandidate('win-now', '即战力互换流', [star, second], pks);
+        }
+      }
+    }
+  }
+
+  const ordered: MakeItWorkOption[] = [];
+  const seenSummaries = new Set<string>();
+  for (const key of ['picks', 'youth', 'win-now'] as const) {
+    const opt = bestByStrategy[key];
+    if (opt && !seenSummaries.has(opt.summary)) {
+      seenSummaries.add(opt.summary);
+      ordered.push(opt);
+    }
+  }
+  return ordered;
 }

@@ -18,6 +18,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 export interface ScultaAssetPack {
   sneakerTemplate: THREE.Group;
   torsoGeometry: THREE.BufferGeometry;
+  shortsTemplate?: THREE.Group;
   headTemplate: THREE.Group;
   hoopStanchionTemplate: THREE.Group;
   benchChairTemplate: THREE.Group;
@@ -31,6 +32,7 @@ const ASSET_BASE = (import.meta.env?.BASE_URL ?? '/').replace(/\/?$/, '/');
 const MODEL_PATHS = {
   sneaker: `${ASSET_BASE}assets/models/sneaker.glb`,
   torso: `${ASSET_BASE}assets/models/athlete-torso.glb`,
+  shorts: `${ASSET_BASE}assets/models/athlete-shorts.glb`,
   head: `${ASSET_BASE}assets/models/athlete-head.glb`,
   hoop: `${ASSET_BASE}assets/models/hoop-stanchion.glb`,
   chair: `${ASSET_BASE}assets/models/arena-bench-chair.glb`,
@@ -127,6 +129,7 @@ export function loadScultaAssets(): Promise<ScultaAssetPack | null> {
   cachedPackPromise = Promise.all([
     loadGlb(loader, MODEL_PATHS.sneaker),
     loadGlb(loader, MODEL_PATHS.torso),
+    loadGlb(loader, MODEL_PATHS.shorts),
     loadGlb(loader, MODEL_PATHS.head),
     loadGlb(loader, MODEL_PATHS.hoop),
     loadGlb(loader, MODEL_PATHS.chair),
@@ -138,6 +141,7 @@ export function loadScultaAssets(): Promise<ScultaAssetPack | null> {
       ([
         sneakerTemplate,
         torsoScene,
+        shortsTemplate,
         headTemplate,
         hoopStanchionTemplate,
         benchChairTemplate,
@@ -157,6 +161,7 @@ export function loadScultaAssets(): Promise<ScultaAssetPack | null> {
         return {
           sneakerTemplate,
           torsoGeometry,
+          shortsTemplate,
           headTemplate,
           hoopStanchionTemplate,
           benchChairTemplate,
@@ -212,8 +217,36 @@ export function instantiateSneaker(
 }
 
 /**
- * 克隆可复用场边折叠皮椅（共享几何缓冲，靠背染上主客队配色）
+ * 克隆可复用雕琢篮球短裤节点（共享 GPU 几何缓冲，动态染上主客队底色与侧边撞色腰带/嵌条）
  */
+export function instantiateShorts(
+  pack: ScultaAssetPack,
+  shortsColor: THREE.Color,
+  trimColor: THREE.Color
+): THREE.Group | null {
+  if (!pack.shortsTemplate) return null;
+  const clone = pack.shortsTemplate.clone(true);
+  clone.rotation.y = Math.PI;
+  clone.traverse((obj) => {
+    const m = obj as THREE.Mesh;
+    if (!m.isMesh) return;
+    const matName = (m.material as THREE.Material | undefined)?.name ?? '';
+    if (matName.includes('trim')) {
+      m.material = new THREE.MeshStandardMaterial({
+        color: trimColor,
+        roughness: 0.44,
+        metalness: 0.16,
+      });
+    } else {
+      m.material = new THREE.MeshStandardMaterial({
+        color: shortsColor,
+        roughness: 0.5,
+        metalness: 0.1,
+      });
+    }
+  });
+  return clone;
+}
 export function instantiateBenchChair(
   pack: ScultaAssetPack,
   teamColorHex: string

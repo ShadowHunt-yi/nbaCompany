@@ -243,6 +243,7 @@ export interface ArticulatedRig {
   rightKneePivot: THREE.Group;
   torsoMesh: THREE.Mesh;
   hipShortsMesh: THREE.Mesh;
+  shortsSlot: THREE.Group;
   headSlot: THREE.Group;
   leftShoeSlot: THREE.Group;
   rightShoeSlot: THREE.Group;
@@ -268,9 +269,9 @@ export const CALF_LEN = 0.36;
  * 共享静态几何体缓存（10 名球员复用同一份骨骼网格缓冲，大幅降低 WebGL 显存与构建开销）
  */
 export interface SharedRigGeometries {
-  thigh: THREE.CylinderGeometry;
+  thigh: THREE.BufferGeometry;
   kneeCap: THREE.SphereGeometry;
-  calf: THREE.CylinderGeometry;
+  calf: THREE.BufferGeometry;
   sock: THREE.CylinderGeometry;
   shoe: THREE.BoxGeometry;
   sole: THREE.BoxGeometry;
@@ -282,32 +283,101 @@ export interface SharedRigGeometries {
   hairCap: THREE.SphereGeometry;
   headband: THREE.TorusGeometry;
   shoulderBall: THREE.SphereGeometry;
-  upperArm: THREE.CylinderGeometry;
+  upperArm: THREE.BufferGeometry;
   elbowBall: THREE.SphereGeometry;
-  foreArm: THREE.CylinderGeometry;
-  hand: THREE.SphereGeometry;
+  foreArm: THREE.BufferGeometry;
+  hand: THREE.BufferGeometry;
+}
+
+/**
+ * 构建带解剖学肌群起伏的平滑旋转体肢体（LatheGeometry），替代僵硬八角柱体并重叠覆盖关节球窝，弯曲零露缝！
+ */
+function createAnatomicalLimbGeo(
+  profile: Array<[number, number]>,
+  length: number,
+  segments = 12
+): THREE.LatheGeometry {
+  const pts = profile.map(([t, r]) => new THREE.Vector2(Math.max(0.002, r), (t - 0.5) * length));
+  const geo = new THREE.LatheGeometry(pts, segments);
+  geo.computeVertexNormals();
+  return geo;
 }
 
 export function createSharedRigGeometries(): SharedRigGeometries {
   return {
-    thigh: new THREE.CylinderGeometry(0.106, 0.084, THIGH_LEN, 8),
-    kneeCap: new THREE.SphereGeometry(0.072, 8, 8),
-    calf: new THREE.CylinderGeometry(0.068, 0.054, 0.23, 8),
-    sock: new THREE.CylinderGeometry(0.058, 0.056, 0.13, 8),
+    // 股四头肌大腿轮廓（顶部球裤口略蓬松，向下自然收窄衔接到护膝/膝盖）
+    thigh: createAnatomicalLimbGeo(
+      [
+        [0.0, 0.082],
+        [0.14, 0.088],
+        [0.42, 0.102],
+        [0.72, 0.114],
+        [0.92, 0.116],
+        [1.0, 0.102],
+      ],
+      THIGH_LEN + 0.04,
+      12
+    ),
+    kneeCap: new THREE.SphereGeometry(0.080, 10, 10),
+    // 腓肠肌小腿轮廓（上段微隆、跟腱处平滑收细衔接球袜）
+    calf: createAnatomicalLimbGeo(
+      [
+        [0.0, 0.052],
+        [0.24, 0.056],
+        [0.58, 0.074],
+        [0.82, 0.076],
+        [1.0, 0.068],
+      ],
+      0.25,
+      12
+    ),
+    sock: new THREE.CylinderGeometry(0.057, 0.053, 0.14, 10),
     shoe: new THREE.BoxGeometry(0.13, 0.09, 0.26),
     sole: new THREE.BoxGeometry(0.138, 0.028, 0.27),
-    hipShorts: new THREE.CylinderGeometry(0.235, 0.255, 0.24, 12),
+    hipShorts: new THREE.CylinderGeometry(0.235, 0.255, 0.24, 14),
     torso: new THREE.CylinderGeometry(0.268, 0.228, 0.64, 14),
     collar: new THREE.TorusGeometry(0.17, 0.025, 8, 18),
-    neck: new THREE.CylinderGeometry(0.074, 0.084, 0.12, 8),
+    neck: new THREE.CylinderGeometry(0.074, 0.086, 0.13, 10),
     head: new THREE.SphereGeometry(0.185, 14, 14),
     hairCap: new THREE.SphereGeometry(0.193, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.52),
     headband: new THREE.TorusGeometry(0.185, 0.024, 6, 18),
-    shoulderBall: new THREE.SphereGeometry(0.082, 8, 8),
-    upperArm: new THREE.CylinderGeometry(0.064, 0.055, UPPER_ARM_LEN, 8),
-    elbowBall: new THREE.SphereGeometry(0.054, 8, 8),
-    foreArm: new THREE.CylinderGeometry(0.053, 0.044, FORE_ARM_LEN, 8),
-    hand: new THREE.SphereGeometry(0.056, 8, 8),
+    // 加厚三角肌肩帽与肘关节桥接球，任意扣篮/背后运球均无关节裂缝
+    shoulderBall: new THREE.SphereGeometry(0.092, 10, 10),
+    upperArm: createAnatomicalLimbGeo(
+      [
+        [0.0, 0.054],
+        [0.25, 0.062],
+        [0.58, 0.070],
+        [0.85, 0.072],
+        [1.0, 0.064],
+      ],
+      UPPER_ARM_LEN + 0.03,
+      12
+    ),
+    elbowBall: new THREE.SphereGeometry(0.060, 10, 10),
+    foreArm: createAnatomicalLimbGeo(
+      [
+        [0.0, 0.041],
+        [0.25, 0.046],
+        [0.62, 0.056],
+        [0.88, 0.059],
+        [1.0, 0.054],
+      ],
+      FORE_ARM_LEN + 0.03,
+      12
+    ),
+    // 略扁的手掌造型（更贴合握球与封盖轮廓）
+    hand: createAnatomicalLimbGeo(
+      [
+        [0.0, 0.022],
+        [0.25, 0.048],
+        [0.62, 0.058],
+        [0.88, 0.048],
+        [1.0, 0.036],
+      ],
+      0.115,
+      10
+    ),
   };
 }
 
@@ -344,10 +414,12 @@ export function buildArticulatedRig(
     roughness: 0.48,
   });
 
-  // 骨盆球裤
+  // 骨盆球裤槽位（默认程序化圆柱短裤，Sculta athlete-shorts.glb 就绪后全场 20x 无缝热替换！）
+  const shortsSlot = new THREE.Group();
+  shortsSlot.position.y = -0.02;
   const hipShorts = new THREE.Mesh(geos.hipShorts, shortsMat);
-  hipShorts.position.y = -0.02;
-  pelvisPivot.add(hipShorts);
+  shortsSlot.add(hipShorts);
+  pelvisPivot.add(shortsSlot);
 
   // 二段可屈膝双腿（髋 -> 大腿 -> 膝关节 -> 小腿/球袜/高帮球鞋）
   const buildLeg = (xOff: number) => {
@@ -485,6 +557,7 @@ export function buildArticulatedRig(
     rightKneePivot: rightLeg.kneePivot,
     torsoMesh: torso,
     hipShortsMesh: hipShorts,
+    shortsSlot,
     headSlot,
     leftShoeSlot: leftLeg.shoeSlot,
     rightShoeSlot: rightLeg.shoeSlot,
@@ -523,7 +596,10 @@ export function applyAthleteBuild(
 
   const depthFactor = 0.88 + safeWidth * 0.12;
   rig.torsoMesh.scale.set(safeWidth, 1, depthFactor);
-  rig.hipShortsMesh.scale.set(0.9 + safeWidth * 0.1, 1, 0.92 + safeWidth * 0.08);
+  rig.shortsSlot.scale.set(0.9 + safeWidth * 0.1, 1, 0.92 + safeWidth * 0.08);
+  // 反向微补偿头颅与手掌比例（遵循 3D 建模规范：175cm–224cm 极端身高差下防止头手等比畸变！）
+  const headAntiDistort = THREE.MathUtils.clamp(1 / (0.68 + safeHeight * 0.32), 0.86, 1.12);
+  rig.headPivot.scale.setScalar(headAntiDistort);
 
   const shoulderX = 0.325 * (0.55 + safeWidth * 0.45);
   rig.leftShoulderPivot.position.x = -shoulderX;
@@ -655,6 +731,105 @@ export function applyTwoBoneArmIK(
   elbowPivot.rotation.x = THREE.MathUtils.lerp(elbowPivot.rotation.x, elbowBend, w);
 }
 
+// 预分配腿部与脚部贴地 IK 临时向量（零每帧 GC！）
+const legHipWorld = new THREE.Vector3();
+const legLocalTarget = new THREE.Vector3();
+const legInvQuat = new THREE.Quaternion();
+const legParentScale = new THREE.Vector3();
+const footWorldL = new THREE.Vector3();
+const footWorldR = new THREE.Vector3();
+
+/**
+ * 速度锁定步频步进器（Stride-Speed Frequency Locking）：
+ * 按球员真实身高与生物力学步幅（strideLen = 1.62 * heightScale）严格推进步态相位，从根源消除快慢跑滑步！
+ */
+export function computeVelocityLockedStrideStep(
+  speed: number,
+  heightScale: number,
+  dt: number
+): number {
+  if (speed < 0.08 || dt <= 0) return 0;
+  const safeHeight = THREE.MathUtils.clamp(heightScale, 0.84, 1.24);
+  const strideLen = 1.62 * safeHeight;
+  return (speed / strideLen) * Math.PI * 2 * dt;
+}
+
+/**
+ * 解析式二骨腿部 IK（Analytic 2-Bone Leg IK — 闭合余弦解，强制膝关节前屈 kneeX >= 0 防反屈）
+ */
+export function applyTwoBoneLegIK(
+  rig: ArticulatedRig,
+  side: 'left' | 'right',
+  worldTarget: THREE.Vector3,
+  blend: number
+): void {
+  if (blend <= 0.01) return;
+  const hipPivot = side === 'left' ? rig.leftHipPivot : rig.rightHipPivot;
+  const kneePivot = side === 'left' ? rig.leftKneePivot : rig.rightKneePivot;
+
+  rig.pelvisPivot.updateWorldMatrix(true, false);
+  hipPivot.getWorldPosition(legHipWorld);
+  rig.pelvisPivot.getWorldQuaternion(legInvQuat).invert();
+  rig.pelvisPivot.getWorldScale(legParentScale);
+
+  legLocalTarget.subVectors(worldTarget, legHipWorld).applyQuaternion(legInvQuat);
+  const scaleAvg = Math.max(0.5, (legParentScale.x + legParentScale.y + legParentScale.z) / 3);
+  legLocalTarget.divideScalar(scaleAvg);
+
+  const l1 = THIGH_LEN;
+  const l2 = CALF_LEN + 0.022;
+  const maxReach = (l1 + l2) * 0.99;
+  const minReach = Math.abs(l1 - l2) + 0.08;
+  const dist = THREE.MathUtils.clamp(legLocalTarget.length(), minReach, maxReach);
+
+  const cosKnee = THREE.MathUtils.clamp((l1 * l1 + l2 * l2 - dist * dist) / (2 * l1 * l2), -1, 1);
+  const kneeBend = Math.max(0, Math.PI - Math.acos(cosKnee)); // 正 X 旋转向后屈膝
+
+  const cosHipOff = THREE.MathUtils.clamp(
+    (l1 * l1 + dist * dist - l2 * l2) / (2 * l1 * dist),
+    -1,
+    1
+  );
+  const hipOff = Math.acos(cosHipOff);
+
+  const horizYZ = Math.hypot(legLocalTarget.z, -legLocalTarget.y);
+  const basePitchX = -Math.atan2(legLocalTarget.z, -legLocalTarget.y);
+  const targetHipX = basePitchX - hipOff;
+  const targetHipZ = THREE.MathUtils.clamp(
+    Math.atan2(legLocalTarget.x, Math.max(0.14, horizYZ)),
+    -0.65,
+    0.65
+  );
+
+  const w = THREE.MathUtils.clamp(blend, 0, 1);
+  hipPivot.rotation.x = THREE.MathUtils.lerp(hipPivot.rotation.x, targetHipX, w);
+  hipPivot.rotation.z = THREE.MathUtils.lerp(hipPivot.rotation.z, targetHipZ, w);
+  kneePivot.rotation.x = Math.max(0, THREE.MathUtils.lerp(kneePivot.rotation.x, kneeBend, w));
+}
+
+/**
+ * 接地脚锁贴地校准（Grounded Foot-Contact Lock）：
+ * 当球员位于地面（jumpY <= 0.04）时，实时检测左右鞋底真实世界高度，动态补偿骨盆高度，
+ * 确保支撑脚鞋底严丝合缝贴合木地板 y=0，彻底杜绝穿地或悬空滑步！
+ */
+export function enforceGroundedFootContact(
+  rig: ArticulatedRig,
+  bodyGroup: THREE.Object3D,
+  jumpY: number
+): void {
+  if (jumpY > 0.04) return;
+  bodyGroup.updateMatrixWorld(true);
+  rig.leftShoeSlot.getWorldPosition(footWorldL);
+  rig.rightShoeSlot.getWorldPosition(footWorldR);
+  const lowestFootY = Math.min(footWorldL.y, footWorldR.y);
+  const scaleY = Math.max(0.5, bodyGroup.scale.y);
+  // 容忍微小鞋底厚度偏差（0.008m），超出时在局部骨盆空间平滑校正
+  const errLocal = (0.004 - lowestFootY) / scaleY;
+  if (Math.abs(errLocal) > 0.004) {
+    rig.pelvisPivot.position.y += THREE.MathUtils.clamp(errLocal, -0.22, 0.26);
+  }
+}
+
 export interface ActionEvalInput {
   action: BasketballAction;
   /** 当前动作内部进度 0..1（供暴扣/上篮/盖帽/抢板/投篮多拍关键帧使用） */
@@ -681,17 +856,19 @@ export function evaluateBasketballPose(inp: ActionEvalInput, out: RigPose): void
   const { action, phase, speed, stridePhase, nowSec, dribblePhase, jumpY, slotIndex } = inp;
   const t = THREE.MathUtils.clamp(phase, 0, 1);
 
-  // 基础奔跑双腿与双臂摆动辅助（仅在地面有速度时叠加）
+  // 上下半身解耦·下半身步幅扭曲与重心起伏（Stride Warping & Double-Support CoM Dip — 消除滑步！）
   const applyGroundRunLegs = (intensity = 1.0, crouch = 0) => {
-    const spFactor = Math.min(1, speed / 7.5) * intensity;
+    const spFactor = Math.min(1, speed / 7.2) * intensity;
+    const strideWarp = THREE.MathUtils.clamp(0.32 + spFactor * 0.68, 0.25, 1.0);
     const s = Math.sin(stridePhase);
     const c = Math.cos(stridePhase);
-    out.lHipX = -s * 0.85 * spFactor - crouch * 0.45;
-    out.rHipX = s * 0.85 * spFactor - crouch * 0.45;
-    // 真实跑动屈膝：前摆抬腿微屈，后蹬收小腿大屈膝！
-    out.lKneeX = Math.max(0.08, (c > 0 ? c * 1.12 : -c * 0.35) * spFactor + crouch);
-    out.rKneeX = Math.max(0.08, (c < 0 ? -c * 1.12 : c * 0.35) * spFactor + crouch);
-    out.pelvisY = -crouch * 0.14 + Math.abs(s) * 0.045 * spFactor;
+    out.lHipX = -s * 0.82 * strideWarp * intensity - crouch * 0.44;
+    out.rHipX = s * 0.82 * strideWarp * intensity - crouch * 0.44;
+    // 生物力学双相屈膝：摆动期提膝高抬，支撑期缓冲微屈，落地瞬时重心下沉
+    out.lKneeX = Math.max(0.08, (c > 0 ? c * 1.08 : -c * 0.28) * strideWarp * intensity + crouch);
+    out.rKneeX = Math.max(0.08, (c < 0 ? -c * 1.08 : c * 0.28) * strideWarp * intensity + crouch);
+    out.pelvisY = -crouch * 0.14 - Math.cos(stridePhase * 2) * 0.032 * spFactor;
+    out.pelvisRoll = -s * 0.055 * spFactor;
     out.spinePitch = 0.08 + spFactor * 0.16 + crouch * 0.25;
     out.pelvisYaw = s * 0.12 * spFactor;
     out.spineYaw = -s * 0.14 * spFactor;
@@ -736,19 +913,22 @@ export function evaluateBasketballPose(inp: ActionEvalInput, out: RigPose): void
     }
 
     case 'defense-slide': {
-      // 低重心蟹步滑防：宽站距深屈膝 + 张开双臂干扰传球视野
-      const slide = Math.sin(nowSec * 9.5 + slotIndex);
-      out.pelvisY = -0.16 + Math.abs(slide) * 0.025;
+      // 速度锁定低重心蟹步滑防：移动速度驱动真实脚步开合，静止时保持沉稳防守戒备架势（零原地滑步！）
+      const slideAmp = Math.min(1, speed / 4.2);
+      const slide = Math.sin(stridePhase * 1.25) * slideAmp;
+      const handWave = Math.sin(nowSec * 5.2 + slotIndex) * 0.12;
+      out.pelvisY = -0.17 + Math.abs(slide) * 0.028;
+      out.pelvisRoll = slide * 0.07;
       out.spinePitch = 0.28;
       out.headPitch = -0.18;
-      out.lHipX = -0.52 + slide * 0.18;
-      out.rHipX = -0.52 - slide * 0.18;
-      out.lHipZ = -0.28;
-      out.rHipZ = 0.28;
-      out.lKneeX = 0.92;
-      out.rKneeX = 0.92;
-      out.lShoulderX = -0.85 + slide * 0.16;
-      out.rShoulderX = -0.85 - slide * 0.16;
+      out.lHipX = -0.52 + slide * 0.24;
+      out.rHipX = -0.52 - slide * 0.24;
+      out.lHipZ = -0.26 - Math.max(0, slide) * 0.18;
+      out.rHipZ = 0.26 + Math.max(0, -slide) * 0.18;
+      out.lKneeX = 0.92 + Math.abs(slide) * 0.14;
+      out.rKneeX = 0.92 + Math.abs(slide) * 0.14;
+      out.lShoulderX = -0.85 + handWave;
+      out.rShoulderX = -0.85 - handWave;
       out.lShoulderZ = -0.68;
       out.rShoulderZ = 0.68;
       out.lElbowX = -0.62;

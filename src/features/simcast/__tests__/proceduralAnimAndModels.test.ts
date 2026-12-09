@@ -5,10 +5,13 @@ import {
   applyAthleteBuild,
   applyPoseToRig,
   applyTwoBoneArmIK,
+  applyTwoBoneLegIK,
   buildArticulatedRig,
+  computeVelocityLockedStrideStep,
   createRigSpringState,
   createSharedRigGeometries,
   createZeroPose,
+  enforceGroundedFootContact,
   evaluateBasketballPose,
   stepCriticalSpring,
   stepRigSprings,
@@ -21,6 +24,7 @@ import {
   instantiateHead,
   instantiateHoopStanchion,
   instantiateScorersTable,
+  instantiateShorts,
   instantiateSneaker,
   type ScultaAssetPack,
 } from '../scultaAssetLoader';
@@ -431,5 +435,96 @@ describe('Procedural 17-Joint Basketball Animation Engine & Sculta Modular Asset
       expect(lgCard.ratings).toEqual(lg.ratings);
       expect(lgCard.topBadges.length).toBeGreaterThan(0);
     }
+  });
+
+  it('locks stride frequency to velocity, grounds feet via 2-Bone Leg IK / Foot-Contact, prevents head distortion, and reuses Sculta shorts', () => {
+    // 1. 步频与场上实移速度锁死（静止为 0，加速递增，大个步幅更长则同速步频略慢）
+    expect(computeVelocityLockedStrideStep(0.05, 1.0, 1 / 60)).toBe(0);
+    const slowStep = computeVelocityLockedStrideStep(3.0, 1.0, 1 / 60);
+    const fastStep = computeVelocityLockedStrideStep(7.5, 1.0, 1 / 60);
+    const tallStep = computeVelocityLockedStrideStep(7.5, 1.18, 1 / 60);
+    expect(fastStep).toBeGreaterThan(slowStep * 2.0);
+    expect(tallStep).toBeLessThan(fastStep);
+
+    // 2. 闭式双骨腿部 IK & 触地鞋底约束（防悬空与穿地板，零膝盖反弯）
+    const geos = createSharedRigGeometries();
+    const rig = buildArticulatedRig(
+      geos,
+      'home',
+      1,
+      new THREE.Color('#552583'),
+      new THREE.Color('#FDB927'),
+      0xc6946b
+    );
+    const bodyGroup = new THREE.Group();
+    bodyGroup.add(rig.pelvisPivot);
+
+    // 2.24m 体型缩放验证头部均匀防畸变补偿（保持球体等比且收紧极端大头比例）
+    applyAthleteBuild(rig, bodyGroup, 1.18, 0.88, 1.24);
+    expect(rig.headPivot.scale.y).toBeLessThan(1.0);
+    expect(rig.headPivot.scale.y).toBeGreaterThanOrEqual(0.86);
+    expect(rig.headPivot.scale.x).toBeCloseTo(rig.headPivot.scale.y, 4);
+
+    const sprintPose = createZeroPose();
+    evaluateBasketballPose(
+      {
+        action: 'run',
+        phase: 0.4,
+        speed: 7.2,
+        stridePhase: 1.85,
+        nowSec: 4.0,
+        dribblePhase: 2.0,
+        jumpY: 0,
+        slotIndex: 1,
+      },
+      sprintPose
+    );
+    applyPoseToRig(rig, sprintPose);
+    bodyGroup.updateMatrixWorld(true);
+    enforceGroundedFootContact(rig, bodyGroup, 0);
+    bodyGroup.updateMatrixWorld(true);
+
+    const lFoot = new THREE.Vector3();
+    const rFoot = new THREE.Vector3();
+    rig.leftShoeSlot.getWorldPosition(lFoot);
+    rig.rightShoeSlot.getWorldPosition(rFoot);
+    // 支撑脚鞋槽（鞋底原点）必须精准贴地（y ≈ 0.004m）：零穿模 (< 0) 且零悬空 (> 0.03m)
+    const lowestFootY = Math.min(lFoot.y, rFoot.y);
+    expect(lowestFootY).toBeGreaterThanOrEqual(0);
+    expect(lowestFootY).toBeLessThanOrEqual(0.03);
+
+    // 单独检验 applyTwoBoneLegIK 无 NaN 且膝盖不反弯
+    applyTwoBoneLegIK(rig, 'left', new THREE.Vector3(-0.14, 0.1, 0.22), 1.0);
+    expect(Number.isFinite(rig.leftHipPivot.rotation.x)).toBe(true);
+    expect(Number.isFinite(rig.leftKneePivot.rotation.x)).toBe(true);
+    expect(rig.leftKneePivot.rotation.x).toBeGreaterThanOrEqual(0);
+
+    // 3. 第 9 套 Sculta 球裤模块共享 Geometry 复用验证
+    const sharedShortsGeo = new THREE.BoxGeometry(0.4, 0.32, 0.28);
+    sharedShortsGeo.userData.scultaShared = true;
+    const shortsTemplate = new THREE.Group();
+    shortsTemplate.add(
+      new THREE.Mesh(sharedShortsGeo, new THREE.MeshStandardMaterial({ name: 'shorts_fabric' }))
+    );
+    const mockPack: ScultaAssetPack = {
+      sneakerTemplate: new THREE.Group(),
+      torsoGeometry: sharedShortsGeo,
+      shortsTemplate,
+      headTemplate: new THREE.Group(),
+      hoopStanchionTemplate: new THREE.Group(),
+      benchChairTemplate: new THREE.Group(),
+      jumbotronTemplate: new THREE.Group(),
+      scorersTableTemplate: new THREE.Group(),
+      cameraRigTemplate: new THREE.Group(),
+    };
+    const shortsHome = instantiateShorts(mockPack, new THREE.Color('#552583'), new THREE.Color('#FDB927'));
+    const shortsAway = instantiateShorts(mockPack, new THREE.Color('#007A33'), new THREE.Color('#BA9653'));
+    expect(shortsHome).not.toBeNull();
+    expect(shortsAway).not.toBeNull();
+    expect((shortsHome!.children[0] as THREE.Mesh).geometry).toBe(sharedShortsGeo);
+    expect((shortsAway!.children[0] as THREE.Mesh).geometry).toBe(sharedShortsGeo);
+    expect((shortsHome!.children[0] as THREE.Mesh).material).not.toBe(
+      (shortsAway!.children[0] as THREE.Mesh).material
+    );
   });
 });

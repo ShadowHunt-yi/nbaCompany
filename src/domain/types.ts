@@ -95,6 +95,7 @@ export interface PlayerContract {
   isOneYearBirdConsent?: boolean; // 一年伯德条款隐性否决权
   signedRecently?: boolean;     // 新签约交易冷冻期内
   signedDate?: string;          // 签约日期（用于 30 天交易冷冻期解冻）
+  acquiredViaTradeDate?: string; // 交易获得日期（CBA 60 天聚合锁：60 天内仅可单人转卖，禁打包聚合）
   isExtension?: boolean;        // 提前续约标记（休赛期续约跨季仍正常推进已打完的本季合同，区别于新签自由球员）
   capHold?: number;             // 自由球员占位金额
 }
@@ -174,6 +175,10 @@ export interface Player {
   allStarAppearances?: number;
   allNbaSelections?: number;
   rings?: number;
+  /** 交易货架标记（挂牌后可接收多队竞价，且对自家非卖品解锁可交易） */
+  onTradeBlock?: boolean;
+  /** 季中交易新加盟磨合倒计时（10 → 0 场，期间体系熟练度由 86% 线性爬坡回 100%） */
+  integrationGamesLeft?: number;
 }
 
 export interface PlayerCareerSeason {
@@ -278,6 +283,8 @@ export interface TeamColors {
   softTint: string;             // 半透明柔光底色
 }
 
+export type GmPersonality = 'win-now' | 'asset-hoarder' | 'star-hunter' | 'balanced';
+
 export interface Team {
   id: string;                   // 如 'LAL', 'BOS'
   abbr: string;
@@ -295,6 +302,12 @@ export interface Team {
   chemistry: number;            // 0-100
   gmTrust: number;              // 0-100
   direction: TeamDirection;
+  /** AI 总经理性格原型（梭哈争冠 / 囤签重建 / 追星豪门 / 稳健均衡） */
+  gmPersonality?: GmPersonality;
+  /** 谈判耐心值（0–100，持续发垃圾报价会消耗耐心并触发冷静期） */
+  tradePatience?: number;
+  /** 谈判拉黑冷静期截止日期（YYYY-MM-DD） */
+  tradeCooldownUntil?: string;
   hardCappedAtFirstApron: boolean;
   cashAvailable: number;        // 本季可用于交易的现金上限（如 $7,500,000）
   capHoldsTotal: number;

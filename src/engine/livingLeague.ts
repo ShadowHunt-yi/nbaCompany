@@ -804,6 +804,29 @@ export function advanceLeagueByTargetDate(
         }
       : state.lastWeekRecap;
 
+  // 随赛程推进自然恢复各 AI 球队的交易谈判耐心，并在冷静期满后自动解除锁止
+  const elapsedCalDays = Math.max(0, daysBetweenDates(startDate, newDate));
+  if (elapsedCalDays > 0) {
+    const patienceRecover = elapsedCalDays * 4;
+    let teamsChanged = false;
+    const recoveredTeams = { ...state.teams };
+    for (const [tid, tm] of Object.entries(recoveredTeams)) {
+      const curPat = tm.tradePatience ?? 100;
+      const cooldownExpired = Boolean(tm.tradeCooldownUntil && newDate >= tm.tradeCooldownUntil);
+      if (curPat < 100 || cooldownExpired) {
+        recoveredTeams[tid] = {
+          ...tm,
+          tradePatience: cooldownExpired ? Math.max(60, Math.min(100, curPat + patienceRecover)) : Math.min(100, curPat + patienceRecover),
+          tradeCooldownUntil: cooldownExpired ? undefined : tm.tradeCooldownUntil,
+        };
+        teamsChanged = true;
+      }
+    }
+    if (teamsChanged) {
+      state = { ...state, teams: recoveredTeams };
+    }
+  }
+
   state = { ...state, lastWeekRecap };
 
   return {

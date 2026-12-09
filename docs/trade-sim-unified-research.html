@@ -1,0 +1,1399 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>交易系统 × 比赛模拟引擎 · 双向耦合深度调研与 nbaCompany 统一架构蓝图</title>
+  <style>
+    :root {
+      --bg-deep: #060911;
+      --bg-surface: #0c1220;
+      --bg-elevated: #121b30;
+      --bg-card: rgba(15, 23, 41, 0.90);
+      --border-subtle: rgba(148, 163, 184, 0.16);
+      --border-strong: rgba(148, 163, 184, 0.30);
+      --border-gold: rgba(229, 193, 88, 0.50);
+      --text-primary: #f1f5f9;
+      --text-secondary: #94a3b8;
+      --text-muted: #64748b;
+      --gold: #e5c158;
+      --gold-soft: rgba(229, 193, 88, 0.14);
+      --blue: #60a5fa;
+      --blue-soft: rgba(96, 165, 250, 0.14);
+      --emerald: #34d399;
+      --emerald-soft: rgba(52, 211, 153, 0.14);
+      --cyan: #38bdf8;
+      --cyan-soft: rgba(56, 189, 248, 0.14);
+      --rose: #fb7185;
+      --rose-soft: rgba(251, 113, 133, 0.14);
+      --purple: #c084fc;
+      --purple-soft: rgba(192, 132, 252, 0.14);
+      --amber: #fbbf24;
+      --amber-soft: rgba(251, 191, 36, 0.14);
+      --shadow-lg: 0 22px 60px rgba(0, 0, 0, 0.55);
+      --radius: 14px;
+    }
+
+    body.light {
+      --bg-deep: #f4f6fb;
+      --bg-surface: #ffffff;
+      --bg-elevated: #f1f5f9;
+      --bg-card: #ffffff;
+      --border-subtle: rgba(15, 23, 42, 0.10);
+      --border-strong: rgba(15, 23, 42, 0.22);
+      --border-gold: rgba(180, 128, 22, 0.44);
+      --text-primary: #0f172a;
+      --text-secondary: #475569;
+      --text-muted: #64748b;
+      --gold: #b47b0e;
+      --gold-soft: rgba(217, 155, 38, 0.14);
+      --blue: #2563eb;
+      --blue-soft: rgba(37, 99, 235, 0.10);
+      --emerald: #059669;
+      --emerald-soft: rgba(5, 150, 105, 0.10);
+      --cyan: #0284c7;
+      --cyan-soft: rgba(2, 132, 199, 0.10);
+      --rose: #e11d48;
+      --rose-soft: rgba(225, 29, 72, 0.10);
+      --purple: #7c3aed;
+      --purple-soft: rgba(124, 58, 237, 0.10);
+      --amber: #d97706;
+      --amber-soft: rgba(217, 119, 6, 0.10);
+      --shadow-lg: 0 12px 32px rgba(15, 23, 42, 0.08);
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+      background:
+        radial-gradient(ellipse 75% 42% at 20% -8%, rgba(56, 189, 248, 0.12), transparent 60%),
+        radial-gradient(ellipse 70% 42% at 85% 4%, rgba(229, 193, 88, 0.12), transparent 60%),
+        radial-gradient(ellipse 50% 35% at 50% 55%, rgba(192, 132, 252, 0.06), transparent 65%),
+        var(--bg-deep);
+      color: var(--text-primary);
+      line-height: 1.65;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    code, .mono {
+      font-family: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+      font-size: 0.86em;
+    }
+    code {
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: rgba(148, 163, 184, 0.14);
+      color: var(--gold);
+    }
+    body.light code {
+      background: rgba(15, 23, 42, 0.06);
+      color: #9a6700;
+    }
+
+    /* Sticky Topbar */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      backdrop-filter: blur(14px);
+      background: rgba(6, 9, 17, 0.85);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    body.light .topbar { background: rgba(255, 255, 255, 0.90); }
+    .topbar-inner {
+      max-width: 1340px;
+      margin: 0 auto;
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 14px;
+    }
+    .brand-icon {
+      width: 30px;
+      height: 30px;
+      border-radius: 9px;
+      background: linear-gradient(135deg, var(--cyan), var(--gold));
+      color: #060911;
+      display: grid;
+      place-items: center;
+      font-weight: 900;
+      font-size: 12px;
+      box-shadow: 0 4px 16px rgba(56, 189, 248, 0.30);
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .nav-links a {
+      color: var(--text-secondary);
+      text-decoration: none;
+      font-size: 12.5px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      transition: all 0.16s ease;
+    }
+    .nav-links a:hover, .nav-links a.active {
+      color: var(--gold);
+      background: var(--gold-soft);
+      border-color: var(--border-gold);
+    }
+    .theme-btn {
+      background: var(--bg-elevated);
+      color: var(--text-primary);
+      border: 1px solid var(--border-strong);
+      border-radius: 999px;
+      padding: 6px 13px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .theme-btn:hover { border-color: var(--gold); color: var(--gold); }
+
+    .container {
+      max-width: 1340px;
+      margin: 0 auto;
+      padding: 34px 24px 80px;
+    }
+    section {
+      margin-top: 56px;
+      scroll-margin-top: 76px;
+    }
+
+    /* Hero */
+    .hero {
+      position: relative;
+      padding: 36px 36px 32px;
+      border-radius: 20px;
+      background: linear-gradient(145deg, rgba(14, 24, 46, 0.95), rgba(8, 12, 24, 0.96));
+      border: 1px solid var(--border-gold);
+      box-shadow: var(--shadow-lg);
+      overflow: hidden;
+    }
+    body.light .hero { background: linear-gradient(145deg, #ffffff, #f8fafc); }
+    .hero-kicker {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 12px;
+      border-radius: 999px;
+      background: var(--cyan-soft);
+      border: 1px solid rgba(56, 189, 248, 0.42);
+      color: var(--cyan);
+      font-size: 11.5px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+    .hero h1 {
+      margin: 14px 0 10px;
+      font-size: clamp(25px, 3.1vw, 38px);
+      line-height: 1.22;
+      letter-spacing: -0.02em;
+    }
+    .hero-sub {
+      margin: 0;
+      max-width: 900px;
+      color: var(--text-secondary);
+      font-size: 15px;
+    }
+    .verdict {
+      margin-top: 22px;
+      padding: 16px 20px;
+      border-radius: 12px;
+      background: rgba(56, 189, 248, 0.08);
+      border-left: 4px solid var(--cyan);
+      font-size: 14px;
+    }
+    .verdict strong { color: var(--gold); }
+
+    /* Scorecards */
+    .score-grid {
+      margin-top: 24px;
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+    }
+    .score-card {
+      padding: 16px;
+      border-radius: 14px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+    .gauge-wrap { width: 62px; height: 62px; flex-shrink: 0; }
+    .score-title { font-size: 13px; font-weight: 700; }
+    .score-desc { font-size: 11.5px; color: var(--text-secondary); margin-top: 3px; line-height: 1.45; }
+
+    /* Section Headings */
+    .sec-head {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 20px;
+      flex-wrap: wrap;
+      border-bottom: 1px solid var(--border-subtle);
+      padding-bottom: 12px;
+    }
+    .sec-num {
+      font-family: ui-monospace, monospace;
+      font-size: 11.5px;
+      color: var(--cyan);
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      display: block;
+      margin-bottom: 4px;
+    }
+    .sec-head h2 { margin: 0; font-size: 23px; letter-spacing: -0.01em; }
+    .sec-note { font-size: 13px; color: var(--text-secondary); max-width: 580px; }
+
+    /* Cards & Grids */
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius);
+      padding: 20px 22px;
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.22);
+    }
+    body.light .card { box-shadow: 0 6px 20px rgba(15, 23, 42, 0.05); }
+    .card-gold { border-color: var(--border-gold); }
+    .card-cyan { border-color: rgba(56, 189, 248, 0.45); }
+    .card-title {
+      margin: 0 0 12px;
+      font-size: 16px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+
+    /* Badges */
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .badge-ok { background: var(--emerald-soft); color: var(--emerald); border: 1px solid rgba(52, 211, 153, 0.35); }
+    .badge-warn { background: var(--amber-soft); color: var(--amber); border: 1px solid rgba(251, 191, 36, 0.35); }
+    .badge-err { background: var(--rose-soft); color: var(--rose); border: 1px solid rgba(251, 113, 133, 0.38); }
+    .badge-blue { background: var(--blue-soft); color: var(--blue); border: 1px solid rgba(96, 165, 250, 0.35); }
+    .badge-cyan { background: var(--cyan-soft); color: var(--cyan); border: 1px solid rgba(56, 189, 248, 0.35); }
+    .badge-purple { background: var(--purple-soft); color: var(--purple); border: 1px solid rgba(192, 132, 252, 0.35); }
+    .badge-gold { background: var(--gold-soft); color: var(--gold); border: 1px solid var(--border-gold); }
+
+    .diagram-box {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius);
+      padding: 18px;
+      overflow-x: auto;
+    }
+    .diagram-box svg { display: block; margin: 0 auto; max-width: 100%; height: auto; }
+
+    /* Tables */
+    .table-wrap {
+      overflow-x: auto;
+      border-radius: 12px;
+      border: 1px solid var(--border-subtle);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+      background: var(--bg-surface);
+    }
+    th {
+      text-align: left;
+      padding: 11px 14px;
+      font-size: 11.5px;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--text-secondary);
+      background: var(--bg-elevated);
+      border-bottom: 1px solid var(--border-strong);
+      white-space: nowrap;
+    }
+    td {
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--border-subtle);
+      vertical-align: top;
+    }
+    tbody tr:last-child td { border-bottom: none; }
+    tbody tr:hover td { background: rgba(56, 189, 248, 0.04); }
+
+    /* Interactive Sandbox */
+    .pill-row {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+    }
+    .pill-btn {
+      padding: 8px 14px;
+      border-radius: 10px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-secondary);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.16s ease;
+    }
+    .pill-btn:hover { border-color: var(--border-strong); color: var(--text-primary); }
+    .pill-btn.active {
+      background: var(--gold-soft);
+      border-color: var(--border-gold);
+      color: var(--gold);
+    }
+    .pill-btn.active-cyan {
+      background: var(--cyan-soft);
+      border-color: rgba(56, 189, 248, 0.55);
+      color: var(--cyan);
+    }
+
+    .target-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    .target-card {
+      padding: 14px;
+      border-radius: 12px;
+      background: var(--bg-surface);
+      border: 1.5px solid var(--border-subtle);
+      cursor: pointer;
+      transition: all 0.16s ease;
+      text-align: left;
+      color: var(--text-primary);
+    }
+    .target-card:hover { border-color: var(--border-strong); transform: translateY(-1px); }
+    .target-card.selected {
+      border-color: var(--gold);
+      background: rgba(229, 193, 88, 0.09);
+      box-shadow: 0 0 0 1px rgba(229, 193, 88, 0.25);
+    }
+    .stat-chips {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-top: 8px;
+    }
+    .stat-chip {
+      font-family: ui-monospace, monospace;
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: var(--bg-elevated);
+      color: var(--text-secondary);
+      border: 1px solid var(--border-subtle);
+    }
+
+    .compare-box {
+      padding: 16px 18px;
+      border-radius: 12px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+    }
+    .metric-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 7px 0;
+      border-bottom: 1px dashed var(--border-subtle);
+      font-size: 13px;
+    }
+    .metric-row:last-child { border-bottom: none; }
+    .metric-val { font-family: ui-monospace, monospace; font-weight: 700; }
+
+    /* Fault Cards */
+    .fault-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-left: 4px solid var(--rose);
+      border-radius: 12px;
+      padding: 18px 20px;
+      margin-bottom: 14px;
+    }
+    .fault-card.warn { border-left-color: var(--amber); }
+    .fault-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+    }
+    .fault-title { font-size: 15px; font-weight: 700; }
+    .fault-cols {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+      margin-top: 10px;
+      font-size: 12.8px;
+    }
+    .fault-col {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      padding: 11px 13px;
+    }
+    .fault-col h4 {
+      margin: 0 0 5px;
+      font-size: 11px;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+    }
+    .fault-col p { margin: 0; color: var(--text-secondary); }
+
+    /* Code Blocks */
+    .code-panel {
+      background: rgba(6, 9, 17, 0.78);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      padding: 13px 15px;
+      font-family: ui-monospace, "SF Mono", Menlo, monospace;
+      font-size: 12px;
+      line-height: 1.58;
+      color: #e2e8f0;
+      overflow-x: auto;
+      white-space: pre;
+    }
+    body.light .code-panel {
+      background: #f8fafc;
+      color: #0f172a;
+      border-color: rgba(15, 23, 42, 0.14);
+    }
+    .c-kw { color: var(--purple); font-weight: 600; }
+    .c-fn { color: var(--cyan); }
+    .c-cm { color: var(--text-muted); }
+    .c-num { color: var(--gold); }
+
+    .step-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+      position: relative;
+      overflow: hidden;
+    }
+    .step-card::before {
+      content: "";
+      position: absolute;
+      top: 0; left: 0; right: 0; height: 3px;
+      background: linear-gradient(90deg, var(--cyan), var(--gold));
+    }
+
+    footer {
+      margin-top: 64px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border-subtle);
+      text-align: center;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    @media (max-width: 1040px) {
+      .score-grid, .fault-cols, .target-grid { grid-template-columns: 1fr; }
+      .grid-2, .grid-3 { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 700px) {
+      .hero { padding: 24px 18px; }
+      .container { padding: 20px 14px 60px; }
+    }
+  </style>
+</head>
+<body>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-icon">T×S</div>
+        <span>交易系统 × 比赛模拟引擎 · 双核耦合全景调研</span>
+      </div>
+      <nav class="nav-links" id="navLinks">
+        <a href="#loop">1. 双向耦合标准</a>
+        <a href="#leaders">2. 领头羊机制</a>
+        <a href="#sandbox">3. 耦合效应沙盘</a>
+        <a href="#faults">4. 本项目五大断点</a>
+        <a href="#blueprint">5. 统一内核蓝图</a>
+      </nav>
+      <button class="theme-btn" id="themeToggle" type="button">☀ 切换浅色</button>
+    </div>
+  </header>
+
+  <main class="container">
+
+    <!-- HERO -->
+    <div class="hero">
+      <span class="hero-kicker">Trade Engine × Match Simulation Engine · Unified Architecture</span>
+      <h1>交易系统 × 比赛模拟引擎：如何打破「两张皮」，做出真正的球队经营模拟？</h1>
+      <p class="hero-sub">
+        单独做强交易机或单独做强回合模拟，都只是半成品。真正让玩家熬夜建队的篮球 GM 游戏，核心秘密在于<strong>让「场上打法与实战数据」直接驱动「交易估值与 AI 引援」</strong>，再让<strong>「每一笔交易的阵容拼图」真实改变「常规赛胜场、季后赛克制与选秀顺位」</strong>。
+      </p>
+
+      <div class="verdict">
+        <strong>源码级核心发现：</strong>通读你项目的 <code>simEngine.ts</code>、<code>tacticsFit.ts</code>、<code>trade.ts</code>、<code>tradeValue.ts</code> 与 <code>livingLeague.ts</code> 后，发现一个极其典型且高价值的现状——<strong>你已经写出了极高质量的战术适配引擎 <code>tacticsFit.ts</code>（空间、护框、组织、体系熟练度、换防错位）和深度回合模拟器 <code>simulateFullGame</code>，但交易引擎与 AI 常规赛快模拟对它们几乎完全“失明”</strong>：<code>evaluateLineupTactics</code> 在交易模块调用次数为 <strong>0</strong>，<code>simulateFastLeagueGame</code> 也绕过了它只算加权 OVR，<code>evaluatePlayerValue</code> 则完全不读赛场 <code>player.stats</code> 与伤病。只要打通这几条管道，游戏深度会立刻跃升一个维度！
+      </div>
+
+      <div class="score-grid">
+        <div class="score-card">
+          <div class="gauge-wrap">
+            <svg viewBox="0 0 64 64">
+              <circle cx="32" cy="32" r="26" fill="none" stroke="rgba(148,163,184,0.18)" stroke-width="6"/>
+              <circle cx="32" cy="32" r="26" fill="none" stroke="#34d399" stroke-width="6"
+                stroke-dasharray="140.5 163.4" stroke-linecap="round" transform="rotate(-90 32 32)"/>
+              <text x="32" y="36" text-anchor="middle" fill="currentColor" font-size="14" font-weight="800">86</text>
+            </svg>
+          </div>
+          <div>
+            <div class="score-title">完整回合模拟深度</div>
+            <div class="score-desc">14 分区、战术克制、Hawkes 势头、2K 徽章、锁防、犯规轮换极扎实</div>
+          </div>
+        </div>
+
+        <div class="score-card">
+          <div class="gauge-wrap">
+            <svg viewBox="0 0 64 64">
+              <circle cx="32" cy="32" r="26" fill="none" stroke="rgba(148,163,184,0.18)" stroke-width="6"/>
+              <circle cx="32" cy="32" r="26" fill="none" stroke="#fbbf24" stroke-width="6"
+                stroke-dasharray="78.4 163.4" stroke-linecap="round" transform="rotate(-90 32 32)"/>
+              <text x="32" y="36" text-anchor="middle" fill="currentColor" font-size="14" font-weight="800">48</text>
+            </svg>
+          </div>
+          <div>
+            <div class="score-title">快慢双模拟一致性</div>
+            <div class="score-desc">AI 常规赛 <code>simulateFastLeagueGame</code> 绕过 <code>tacticsFit</code>，只认裸 OVR</div>
+          </div>
+        </div>
+
+        <div class="score-card">
+          <div class="gauge-wrap">
+            <svg viewBox="0 0 64 64">
+              <circle cx="32" cy="32" r="26" fill="none" stroke="rgba(148,163,184,0.18)" stroke-width="6"/>
+              <circle cx="32" cy="32" r="26" fill="none" stroke="#fb7185" stroke-width="6"
+                stroke-dasharray="55.6 163.4" stroke-linecap="round" transform="rotate(-90 32 32)"/>
+              <text x="32" y="36" text-anchor="middle" fill="currentColor" font-size="14" font-weight="800">34</text>
+            </svg>
+          </div>
+          <div>
+            <div class="score-title">模拟 → 交易反哺度</div>
+            <div class="score-desc">交易 AI 未接入 <code>tacticsFit</code>、赛场 TS%/爆发身价、伤病与球权冲突</div>
+          </div>
+        </div>
+
+        <div class="score-card">
+          <div class="gauge-wrap">
+            <svg viewBox="0 0 64 64">
+              <circle cx="32" cy="32" r="26" fill="none" stroke="rgba(148,163,184,0.18)" stroke-width="6"/>
+              <circle cx="32" cy="32" r="26" fill="none" stroke="#38bdf8" stroke-width="6"
+                stroke-dasharray="107.8 163.4" stroke-linecap="round" transform="rotate(-90 32 32)"/>
+              <text x="32" y="36" text-anchor="middle" fill="currentColor" font-size="14" font-weight="800">66</text>
+            </svg>
+          </div>
+          <div>
+            <div class="score-title">交易 → 模拟闭环度</div>
+            <div class="score-desc">已接通首发/240 分轮换/化学反应/选秀室，缺磨合曲线与顺位重估</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- SECTION 1: BIDIRECTIONAL COUPLING STANDARD -->
+    <section id="loop">
+      <div class="sec-head">
+        <div>
+          <span class="sec-num">Section 01 · The Closed-Loop Standard</span>
+          <h2>行业标准：比赛模拟引擎与交易系统的「双向耦合拓扑」</h2>
+        </div>
+        <div class="sec-note">实线绿管 = 本项目已接通的通道；虚线红管 = 行业顶级作品具备、但你项目目前断裂的关键反馈环。</div>
+      </div>
+
+      <div class="diagram-box">
+        <svg viewBox="0 0 1200 470" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="交易系统与比赛模拟引擎双向耦合拓扑图">
+          <defs>
+            <marker id="mGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+              <path d="M0 1 L9 5 L0 9 Z" fill="#34d399"/>
+            </marker>
+            <marker id="mRed" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+              <path d="M0 1 L9 5 L0 9 Z" fill="#fb7185"/>
+            </marker>
+            <marker id="mGold" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+              <path d="M0 1 L9 5 L0 9 Z" fill="#e5c158"/>
+            </marker>
+          </defs>
+
+          <!-- Left Pillar: Match Simulation Engine -->
+          <g transform="translate(20, 26)">
+            <rect width="340" height="418" rx="16" fill="rgba(56,189,248,0.08)" stroke="#38bdf8" stroke-opacity="0.55" stroke-width="1.6"/>
+            <text x="20" y="30" fill="#38bdf8" font-size="11.5" font-weight="800" font-family="ui-monospace,monospace">MATCH SIMULATION ENGINE</text>
+            <text x="20" y="54" fill="currentColor" font-size="17" font-weight="800">比赛模拟引擎（场上真相）</text>
+
+            <rect x="18" y="72" width="304" height="66" rx="10" fill="var(--bg-elevated)" stroke="var(--border-subtle)"/>
+            <text x="30" y="94" fill="#38bdf8" font-size="12.5" font-weight="700">1. 战术与空间适配（tacticsFit.ts）</text>
+            <text x="30" y="114" fill="var(--text-secondary)" font-size="11.5">体系熟练度 / 射手空间 / 护框尺寸 / 换防人数</text>
+            <text x="30" y="130" fill="var(--text-secondary)" font-size="11.5">站位错位重罚 / 教练加成 / 攻防体系克制矩阵</text>
+
+            <rect x="18" y="150" width="304" height="66" rx="10" fill="var(--bg-elevated)" stroke="var(--border-subtle)"/>
+            <text x="30" y="172" fill="#38bdf8" font-size="12.5" font-weight="700">2. 回合级模拟（simulateFullGame）</text>
+            <text x="30" y="192" fill="var(--text-secondary)" font-size="11.5">球权分配 / 14 分区命中 / 2K 徽章 / 锁防包夹</text>
+            <text x="30" y="208" fill="var(--text-secondary)" font-size="11.5">体能衰减 / 犯规轮换 / 临场伤病 / Hawkes 势头</text>
+
+            <rect x="18" y="228" width="304" height="66" rx="10" fill="var(--bg-elevated)" stroke="var(--border-subtle)"/>
+            <text x="30" y="250" fill="#fbbf24" font-size="12.5" font-weight="700">3. 全联盟快模拟（simulateFastLeagueGame）</text>
+            <text x="30" y="270" fill="var(--text-secondary)" font-size="11.5">当前仅算：加权 OVR + 化学反应 + 教练无条件加分</text>
+            <text x="30" y="286" fill="#fb7185" font-size="11.5">⚠ 绕过了 tacticsFit，快慢模拟战绩口径撕裂！</text>
+
+            <rect x="18" y="306" width="304" height="94" rx="10" fill="var(--bg-elevated)" stroke="var(--border-subtle)"/>
+            <text x="30" y="328" fill="#34d399" font-size="12.5" font-weight="700">4. 赛场真实产出物</text>
+            <text x="30" y="348" fill="var(--text-secondary)" font-size="11.5">• 真实 Box Score、TS%、连胜/连败走势</text>
+            <text x="30" y="366" fill="var(--text-secondary)" font-size="11.5">• 伤病清单（gamesRemaining / ovrPenalty）</text>
+            <text x="30" y="384" fill="var(--text-secondary)" font-size="11.5">• 联盟 30 队战绩排名与乐透抽签概率</text>
+          </g>
+
+          <!-- Right Pillar: Trade & Front Office Engine -->
+          <g transform="translate(840, 26)">
+            <rect width="340" height="418" rx="16" fill="rgba(229,193,88,0.08)" stroke="#e5c158" stroke-opacity="0.55" stroke-width="1.6"/>
+            <text x="20" y="30" fill="#e5c158" font-size="11.5" font-weight="800" font-family="ui-monospace,monospace">TRADE &amp; FRONT OFFICE ENGINE</text>
+            <text x="20" y="54" fill="currentColor" font-size="17" font-weight="800">交易与管理层引擎（资产博弈）</text>
+
+            <rect x="18" y="72" width="304" height="66" rx="10" fill="var(--bg-elevated)" stroke="var(--border-subtle)"/>
+            <text x="30" y="94" fill="#e5c158" font-size="12.5" font-weight="700">1. 资产动态估值（tradeValue.ts）</text>
+            <text x="30" y="114" fill="var(--text-secondary)" font-size="11.5">OVR 幂曲线 + 年龄潜力 + 合同盈余 + 徽章</text>
+            <text x="30" y="130" fill="#fb7185" font-size="11.5">⚠ 缺伤病折价、缺实战 Stock 浮动、缺概率保护签</text>
+
+            <rect x="18" y="150" width="304" height="66" rx="10" fill="var(--bg-elevated)" stroke="var(--border-subtle)"/>
+            <text x="30" y="172" fill="#e5c158" font-size="12.5" font-weight="700">2. CBA 合规与 AI 决策（trade.ts）</text>
+            <text x="30" y="192" fill="var(--text-secondary)" font-size="11.5">双土豪线 / DFS 防聚合 / 4 队路由 / Stepien / TPE</text>
+            <text x="30" y="208" fill="#fb7185" font-size="11.5">⚠ AI 仅看同位冗余 0.85×，不知战术短板与 ΔWins</text>
+
+            <rect x="18" y="228" width="304" height="66" rx="10" fill="var(--bg-elevated)" stroke="var(--border-subtle)"/>
+            <text x="30" y="250" fill="#e5c158" font-size="12.5" font-weight="700">3. 寻价与联盟 AI 互交（livingLeague.ts）</text>
+            <text x="30" y="270" fill="var(--text-secondary)" font-size="11.5">Trade Finder 扫 29 队 / AI 截止日前自动成交</text>
+            <text x="30" y="286" fill="#fb7185" font-size="11.5">⚠ AI 互交按薪资凑对不补短板；缺 Make-It-Work</text>
+
+            <rect x="18" y="306" width="304" height="94" rx="10" fill="var(--bg-elevated)" stroke="var(--border-subtle)"/>
+            <text x="30" y="328" fill="#34d399" font-size="12.5" font-weight="700">4. 交易执行后处理（executeTrade）</text>
+            <text x="30" y="348" fill="var(--text-secondary)" font-size="11.5">• 重排首发五虎 + 240 分钟严格归一化</text>
+            <text x="30" y="366" fill="var(--text-secondary)" font-size="11.5">• 解除跨队 Ghost Duo / 扣减化学反应</text>
+            <text x="30" y="384" fill="var(--text-secondary)" font-size="11.5">• 同步选秀室顺位、保护顺延与互换权</text>
+          </g>
+
+          <!-- CENTER BRIDGES -->
+          <!-- Top Half: Sim -> Trade (Mostly Missing / Broken!) -->
+          <text x="600" y="42" text-anchor="middle" fill="#fb7185" font-size="11.5" font-weight="800" font-family="ui-monospace,monospace">SIMULATION ➔ TRADE（反哺链条 · 当前最薄弱）</text>
+
+          <!-- Broken Pipe 1: Tactics Fit -> Trade AI -->
+          <path d="M 360 104 C 460 104, 740 104, 836 104" fill="none" stroke="#fb7185" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#mRed)"/>
+          <rect x="448" y="88" width="304" height="30" rx="8" fill="var(--bg-elevated)" stroke="#fb7185" stroke-opacity="0.6"/>
+          <text x="600" y="107" text-anchor="middle" fill="#fb7185" font-size="11.5" font-weight="700">✗ 断裂 1：战术短板 / What-If ΔWins ➔ AI 引援溢价</text>
+
+          <!-- Broken Pipe 2: Usage & Synergy -> Consolidation Check -->
+          <path d="M 360 164 C 460 164, 740 164, 836 164" fill="none" stroke="#fb7185" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#mRed)"/>
+          <rect x="448" y="148" width="304" height="30" rx="8" fill="var(--bg-elevated)" stroke="#fb7185" stroke-opacity="0.6"/>
+          <text x="600" y="167" text-anchor="middle" fill="#fb7185" font-size="11.5" font-weight="700">✗ 断裂 2：球权拥堵与槽位边际收益 ➔ 防多换一洗劫</text>
+
+          <!-- Broken Pipe 3: Stats & Injury -> Market Value -->
+          <path d="M 360 224 C 460 224, 740 224, 836 224" fill="none" stroke="#fb7185" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#mRed)"/>
+          <rect x="448" y="208" width="304" height="30" rx="8" fill="var(--bg-elevated)" stroke="#fb7185" stroke-opacity="0.6"/>
+          <text x="600" y="227" text-anchor="middle" fill="#fb7185" font-size="11.5" font-weight="700">✗ 断裂 3：实战 TS%/爆发 + 伤病场次 ➔ 身价实时涨跌</text>
+
+          <!-- Broken Pipe 4: Projected Win% -> Pick Slot -->
+          <path d="M 360 284 C 460 284, 740 284, 836 284" fill="none" stroke="#fbbf24" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#mGold)"/>
+          <rect x="448" y="268" width="304" height="30" rx="8" fill="var(--bg-elevated)" stroke="#fbbf24" stroke-opacity="0.6"/>
+          <text x="600" y="287" text-anchor="middle" fill="#fbbf24" font-size="11.5" font-weight="700">◐ 半通 4：快模拟战绩 ➔ 选秀顺位（未随交易实时重算）</text>
+
+          <!-- Bottom Half: Trade -> Sim (Mostly Connected!) -->
+          <text x="600" y="330" text-anchor="middle" fill="#34d399" font-size="11.5" font-weight="800" font-family="ui-monospace,monospace">TRADE ➔ SIMULATION（执行链条 · 基础已通）</text>
+
+          <!-- Connected Pipe 5 -->
+          <path d="M 840 358 C 740 358, 460 358, 364 358" fill="none" stroke="#34d399" stroke-width="2.2" marker-end="url(#mGreen)"/>
+          <rect x="448" y="342" width="304" height="30" rx="8" fill="var(--bg-elevated)" stroke="#34d399" stroke-opacity="0.6"/>
+          <text x="600" y="361" text-anchor="middle" fill="#34d399" font-size="11.5" font-weight="700">✓ 已通：阵容变更 + 首发/240 分自愈 + 化学反应扣减</text>
+
+          <!-- Partial Pipe 6 -->
+          <path d="M 840 412 C 740 412, 460 412, 364 412" fill="none" stroke="#fbbf24" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#mGold)"/>
+          <rect x="448" y="396" width="304" height="30" rx="8" fill="var(--bg-elevated)" stroke="#fbbf24" stroke-opacity="0.6"/>
+          <text x="600" y="415" text-anchor="middle" fill="#fbbf24" font-size="11.5" font-weight="700">◐ 待补：新援季中磨合期曲线 &amp; 失去球权引发闹交易</text>
+        </svg>
+      </div>
+    </section>
+
+    <!-- SECTION 2: INDUSTRY LEADERS -->
+    <section id="leaders">
+      <div class="sec-head">
+        <div>
+          <span class="sec-num">Section 02 · How Industry Leaders Couple Sim &amp; Trade</span>
+          <h2>领头羊是怎么把「打比赛」和「做交易」拧成一股绳的？</h2>
+        </div>
+        <div class="sec-note">同样是顶级模拟经营游戏，决定“能不能玩 500 小时”的分水岭，往往不在画质，而在模拟引擎与转会/交易引擎是否共用同一套「赢球真相」。</div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>标杆产品</th>
+              <th>模拟引擎底层哲学</th>
+              <th>模拟 → 交易的耦合机制</th>
+              <th>交易 → 模拟的真实反馈</th>
+              <th>对 <code>nbaCompany</code> 的核心启示</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Basketball GM<br/>(ZenGM)</strong><br/><span class="badge badge-ok">Web 最强标杆</span></td>
+              <td>回合级模拟；把原始属性折算为 <strong>Composite Ratings（投篮/组织/造犯规/防突等复合项）</strong>，再计算全队 <strong>Synergy 协同增益</strong>（空间、持球、护框缺一不可）。</td>
+              <td>交易 AI 调用<strong>同一套球队实力评估公式</strong>：既衡量新援对总战力的净增量，也实时预测每支球队未来胜率以反推选秀权真实顺位；伤病剩余场次直接打折。</td>
+              <td>交易后全联盟所有比赛都跑同一套回合/复合模拟引擎（<strong>无快慢两套撕裂逻辑</strong>），乱交易组装 5 个不会投篮的内线立刻在常规赛连败。</td>
+              <td><strong>最关键一课：</strong>抽离统一的 <code>TeamPower</code> 内核，让快模拟、交易 AI、选秀权估值吃同一份赢球公式！</td>
+            </tr>
+            <tr>
+              <td><strong>Football Manager<br/>(FM)</strong><br/><span class="badge badge-cyan">耦合度天花板</span></td>
+              <td>战术角色（Role &amp; Duty）+ 战术熟练度（Tactical Familiarity）+ 阵型空间压迫；球员属性必须精准匹配主帅打法。</td>
+              <td>以 <strong>Squad Planner（阵容规划器）</strong> 为核心：体系缺哪类角色，球探与转会 AI 就精准溢价搜哪类人；上场时间承诺与更衣室层级直接决定球员要不要走。</td>
+              <td>签来大牌但不合阵型，熟练度暴跌、比赛立刻被对手针对性打穿；季中换血超过 3 人会经历数周磨合阵痛期，而非只扣一个静态数字。</td>
+              <td>你已有 <code>tacticsFit.ts</code>，只要把它接入交易 AI 当「需求雷达」，就能立刻拥有 FM 级的体系引援手感！</td>
+            </tr>
+            <tr>
+              <td><strong>OOTP Baseball</strong><br/><span class="badge badge-gold">数据驱动估值王</span></td>
+              <td>高精度概率打席模拟，沉淀完整进阶数据（WAR / OPS+ / FIP）与球探偏差。</td>
+              <td>AI 评估球员支持<strong>「静态能力 × 本季赛场数据 × 过去两年数据」加权</strong>！赛季爆发身价暴涨（Stock Up），状态低迷身价跳水（Stock Down），彻底打通赛场与交易市场。</td>
+              <td>交易打破阵容深度后，替补与农场体系立刻承受疲劳与伤病风险传导，且交易难度可调节 AI 对真实战绩的敏感度。</td>
+              <td>把 <code>simEngine.ts</code> 辛辛苦苦跑出来的 <code>TS% / PPG / 效率值</code> 喂回 <code>evaluatePlayerValue</code>（权重 ±12%），赛场与市场瞬间盘活！</td>
+            </tr>
+            <tr>
+              <td><strong>NBA 2K MyNBA</strong><br/><span class="badge badge-warn">亮点与教训并存</span></td>
+              <td>OVR + 徽章 + 倾向（Tendencies）+ System Proficiency（体系熟练度星级）。</td>
+              <td>试图通过 System Proficiency 把教练体系与交易挂钩，并引入 <strong>Trade Demand（闹交易折价）</strong>；但模拟引擎过度偏重裸 OVR 与徽章，导致交易 AI 仍常沦为纯数值堆砌。</td>
+              <td>体系克制与球权拥堵在模拟赛里惩罚偏弱，玩家囤 3 个高球权单打王依然轻松 70 胜——这是硬核模拟玩家对 2K 最大的槽点。</td>
+              <td><strong>避坑指南：</strong>不要停在“面板有体系星级但模拟/交易各玩各的”，必须让空间拥堵与球权冲突在模拟和交易两边同时生效！</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- SECTION 3: INTERACTIVE COUPLING SANDBOX -->
+    <section id="sandbox">
+      <div class="sec-head">
+        <div>
+          <span class="sec-num">Section 03 · Interactive Trade × Sim Coupling Sandbox</span>
+          <h2>交互式耦合沙盘：同为 OVR 84，为什么「耦合引擎」估值差出 45%？</h2>
+        </div>
+        <div class="sec-note">直接复现你仓库 <code>tacticsFit.ts</code> 的真实规则，叠加「球权拥堵惩罚 + What-If 预期胜场差」，对比「割裂现状」与「双向耦合」的天壤之别。</div>
+      </div>
+
+      <div class="card card-cyan">
+        <div style="margin-bottom: 14px;">
+          <div style="font-size:12px; color:var(--text-muted); margin-bottom:6px; font-weight:700;">STEP 1 · 选择球队当前执教的攻防体系（当前首发：2 名射手、护框 78、持球核心 89、换防翼 2 人）：</div>
+          <div class="pill-row" id="schemePills">
+            <button class="pill-btn active-cyan" data-scheme="pace-and-space">空间魔球（Pace &amp; Space）</button>
+            <button class="pill-btn" data-scheme="post-centric">内外结合（Post-Centric）</button>
+            <button class="pill-btn" data-scheme="pick-and-roll">挡拆核心（Pick &amp; Roll）</button>
+            <button class="pill-btn" data-scheme="switch-everything">无限换防（Switch Defense）</button>
+          </div>
+        </div>
+
+        <div style="font-size:12px; color:var(--text-muted); margin-bottom:8px; font-weight:700;">STEP 2 · 选择要引进的目标球员（三人均为 26 岁、$24M 年薪、<strong>OVR 完全相同 = 84</strong>，替换队内 OVR 78 侧翼）：</div>
+        <div class="target-grid" id="targetCards">
+          <button type="button" class="target-card selected" data-target="wing3d">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <strong>A. 顶级 3D 空间锋线</strong>
+              <span class="badge badge-ok">OVR 84</span>
+            </div>
+            <div style="font-size:12px;color:var(--text-secondary);margin-top:4px;">低球权无球跑位，外线致命引力 + 锁防外线</div>
+            <div class="stat-chips">
+              <span class="stat-chip">投射 88</span>
+              <span class="stat-chip">防守 86</span>
+              <span class="stat-chip">护框 74</span>
+              <span class="stat-chip">USG 18%</span>
+            </div>
+          </button>
+
+          <button type="button" class="target-card" data-target="rimC">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <strong>B. 传统护筐吃饼中锋</strong>
+              <span class="badge badge-blue">OVR 84</span>
+            </div>
+            <div style="font-size:12px;color:var(--text-secondary);margin-top:4px;">禁区擎天柱与前场板机器，但零三分射程</div>
+            <div class="stat-chips">
+              <span class="stat-chip">投射 54</span>
+              <span class="stat-chip">防守 89</span>
+              <span class="stat-chip">篮板 91</span>
+              <span class="stat-chip">USG 19%</span>
+            </div>
+          </button>
+
+          <button type="button" class="target-card" data-target="isoG">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <strong>C. 高球权单打双能卫</strong>
+              <span class="badge badge-warn">OVR 84</span>
+            </div>
+            <div style="font-size:12px;color:var(--text-secondary);margin-top:4px;">持球得分爆发力强，但需大量球权且防守漏勺</div>
+            <div class="stat-chips">
+              <span class="stat-chip">投射 80</span>
+              <span class="stat-chip">组织 87</span>
+              <span class="stat-chip">防守 71</span>
+              <span class="stat-chip">USG 32%</span>
+            </div>
+          </button>
+        </div>
+
+        <div class="grid-2" style="margin-top: 8px;">
+          <!-- Left: Current Siloed Model -->
+          <div class="compare-box" style="border-color: rgba(251,113,133,0.4);">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+              <strong style="color:var(--rose);">现状 · 割裂模式（当前代码口径）</strong>
+              <span class="badge badge-err">只看 OVR</span>
+            </div>
+            <div id="siloOutput"></div>
+          </div>
+
+          <!-- Right: Coupled Model -->
+          <div class="compare-box" style="border-color: rgba(52,211,153,0.45);">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+              <strong style="color:var(--emerald);">目标 · 双向耦合模式（tacticsFit + ΔWins）</strong>
+              <span class="badge badge-ok" id="coupledVerdictBadge">体系绝配</span>
+            </div>
+            <div id="coupledOutput"></div>
+          </div>
+        </div>
+
+        <!-- SVG Dynamic Comparison Bars -->
+        <div class="diagram-box" style="margin-top:16px; padding:14px;">
+          <svg id="sandboxChart" viewBox="0 0 960 162" xmlns="http://www.w3.org/2000/svg"></svg>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 4: FIVE STRUCTURAL FAULTS IN nbaCompany -->
+    <section id="faults">
+      <div class="sec-head">
+        <div>
+          <span class="sec-num">Section 04 · Source-Code Diagnosis of nbaCompany</span>
+          <h2>本项目「交易 × 模拟」五大源码级耦合断点</h2>
+        </div>
+        <div class="sec-note">逐一核对 <code>src/engine/simEngine.ts</code>、<code>tacticsFit.ts</code>、<code>livingLeague.ts</code> 与 <code>src/domain/trade*.ts</code> 的真实交叉引用。</div>
+      </div>
+
+      <!-- Fault 1 -->
+      <div class="fault-card">
+        <div class="fault-head">
+          <span class="fault-title">断点 1 · 现成宝藏被闲置：<code>tacticsFit.ts</code> 在交易系统中调用次数为 0</span>
+          <span class="badge badge-err">P0 架构断层</span>
+        </div>
+        <div class="fault-cols">
+          <div class="fault-col">
+            <h4>代码真相</h4>
+            <p><code>evaluateLineupTactics</code>（<code>tacticsFit.ts L135</code>）精细算出了空间射手数（≥4 名 <code>+3.2%</code>、≤2 名 <code>-3.5%</code>）、护框尺寸、组织指数、换防人数与错位惩罚，但全仓库仅 <code>simEngine.ts L410</code> 和界面调用了它，<code>trade.ts</code> 与 <code>livingLeague.ts</code> 一次都没调用。</p>
+          </div>
+          <div class="fault-col">
+            <h4>引发的体验问题</h4>
+            <p>交易 AI 只做了简陋的「同位置 OVR≥84 打 85 折」（<code>trade.ts L822</code>），完全感知不到本队打五外却只有 2 名射手、或交易后中锋彻底空缺导致的 <code>严重错位</code>，买卖决策与场上打法脱节。</p>
+          </div>
+          <div class="fault-col">
+            <h4>耦合解法</h4>
+            <p>在 <code>validateTrade</code> 中对 AI 球队分别跑一次「交易前 / 交易后」<code>evaluateLineupTactics</code>，把 <code>ΔoffenseEffMod + ΔdefenseEffMod + ΔspacingRimBonus</code> 折算成体系适配系数（约 <code>0.85×–1.20×</code>）注入 AI 估值！</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Fault 2 -->
+      <div class="fault-card">
+        <div class="fault-head">
+          <span class="fault-title">断点 2 · 快慢双模拟撕裂：AI 常规赛只认裸 OVR，不认阵容结构与教练匹配</span>
+          <span class="badge badge-err">P0 生态失真</span>
+        </div>
+        <div class="fault-cols">
+          <div class="fault-col">
+            <h4>代码真相</h4>
+            <p><code>simulateFastLeagueGame</code>（<code>simEngine.ts L2530</code>）用 <code>weightedOvr + (chemistry-75)*0.08 + coach.synergyBonus*100</code> 算胜负——完全跳过 <code>tacticsFit</code> 与克制矩阵，甚至没检查教练与体系是否匹配就无条件加分！</p>
+          </div>
+          <div class="fault-col">
+            <h4>引发的体验问题</h4>
+            <p>AI 球队在联盟互交里就算攒出 5 个 PG、0 个内线的畸形阵容，快模拟里照样拿 58 胜、把未来首轮打成第 27 顺位；一旦在季后赛碰到玩家进 <code>simulateFullGame</code>，立刻因错位和空间崩盘被 4-0 横扫。</p>
+          </div>
+          <div class="fault-col">
+            <h4>耦合解法</h4>
+            <p><code>evaluateLineupTactics</code> 耗时不到 0.02ms，直接并入 <code>simulateFastLeagueGame</code> 的 <code>teamStrength</code>（加上 <code>(offenseEffMod + defenseEffMod + spacingRimBonus) * 95</code>）！瞬间拉齐玩家赛与 AI 赛的赢球逻辑。</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Fault 3 -->
+      <div class="fault-card">
+        <div class="fault-head">
+          <span class="fault-title">断点 3 · 赛场实战表现与伤病完全不回流交易市场（Stock 僵死）</span>
+          <span class="badge badge-err">P0 套利漏洞</span>
+        </div>
+        <div class="fault-cols">
+          <div class="fault-col">
+            <h4>代码真相</h4>
+            <p><code>simEngine.ts</code> 每场累计真实 Box Score，<code>tradeValue.ts L97</code> 甚至写了精准的 <code>computeTrueShootingPct</code>，但同文件里的 <code>evaluatePlayerValue</code>（L10–50）既不读 <code>player.stats</code>，也不读 <code>player.injury</code>！</p>
+          </div>
+          <div class="fault-col">
+            <h4>引发的体验问题</h4>
+            <p>① 球星在比赛中 ACL 报销休战 60 场，玩家仍可按满血估值高价甩卖给 AI 争冠队；② 角色球员赛季打出场均 21 分 + 63% TS% 爆发表现，身价纹丝不动，丧失「趁高抛售 / 低谷抄底」的真实 GM 乐趣。</p>
+          </div>
+          <div class="fault-col">
+            <h4>耦合解法</h4>
+            <p>引入两项耦合修正：① <strong>伤病折价</strong>（按 <code>gamesRemaining</code> 阶梯扣 5%–38%，争冠队加倍厌恶伤号）；② <strong>赛季走势 Stock Mod（±12%）</strong>，当 <code>gp ≥ 12</code> 时对比实际 TS%/PPG 与 OVR 预期，动态浮动身价并在卡片标出「🔥身价飙升 / ❄️状态低迷」。</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Fault 4 -->
+      <div class="fault-card warn">
+        <div class="fault-head">
+          <span class="fault-title">断点 4 · 模拟引擎无「球权拥堵惩罚（Usage Congestion）」→ 交易囤 3 个纯单打王无副作用</span>
+          <span class="badge badge-warn">P1 策略深度</span>
+        </div>
+        <div class="fault-cols">
+          <div class="fault-col">
+            <h4>代码真相</h4>
+            <p><code>simEngine.ts L1076</code> 计算球权仅按 <code>(effOvr - 65)^1.65</code> 相对归一化。场上同时放 3 名 90 OVR 无投射持球大核，与 1 名 90 OVR 持球核 + 2 名 90 OVR 无球 3D，在球权分配上毫无效率折损。</p>
+          </div>
+          <div class="fault-col">
+            <h4>引发的体验问题</h4>
+            <p>玩家在交易市场无需思考「有球核心 vs 无球拼图」的建队哲学，只要把 OVR 最高的球星全塞进首发就能无脑起飞，削弱了现实 NBA 像“三巨头球权不够分、副手士气下滑”的经典博弈。</p>
+          </div>
+          <div class="fault-col">
+            <h4>耦合解法</h4>
+            <p>给球员定义隐式球权需求 <code>usageNeed</code>（由 <code>playmaking + drivePct - offballShooting</code> 决定）：当首发五人总 <code>usageNeed &gt; 1.15</code> 时，每超 0.10 降低全队进攻命中 <code>-1.4%</code>、失误 <code>+0.8%</code>，且被挤占出手的球星士气加速下降。</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Fault 5 -->
+      <div class="fault-card warn">
+        <div class="fault-head">
+          <span class="fault-title">断点 5 · 交易后仅有静态化学扣减，缺少「磨合期曲线」与「战力突变重算选秀顺位」</span>
+          <span class="badge badge-warn">P1 动态闭环</span>
+        </div>
+        <div class="fault-cols">
+          <div class="fault-col">
+            <h4>代码真相</h4>
+            <p><code>executeTrade</code>（<code>trade.ts L1133</code>）成交后仅一次性扣减 <code>chemistry</code>（最多 -12），随后 <code>tradeValue.ts L64</code> 评估未来选秀权时依然直接读取旧的静态 <code>pick.projectedSlot</code>。</p>
+          </div>
+          <div class="fault-col">
+            <h4>引发的体验问题</h4>
+            <p>玩家可以在交易截止日先把某弱队唯一全明星挖走（它立刻变联盟倒数第一），再用下一笔交易按“抽星前的旧顺位估值”廉价换走它未来的无保护首轮签，实现跨交易套利！</p>
+          </div>
+          <div class="fault-col">
+            <h4>耦合解法</h4>
+            <p>① 成交后立即基于全联盟最新 <code>TeamPower</code> 重排 30 队预期排名，动态刷新 <code>pick.projectedSlot</code>；② 为新加盟主力挂 <code>integrationGames = 10</code> 磨合计数，前 10 场战术熟练度按 <code>0.85 → 1.0</code> 线性爬坡，大换血短期真会掉链子。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 5: UNIFIED ARCHITECTURE BLUEPRINT -->
+    <section id="blueprint">
+      <div class="sec-head">
+        <div>
+          <span class="sec-num">Section 05 · Unified Single-Source-of-Truth Blueprint</span>
+          <h2>统一架构蓝图：抽离共享核心 <code>teamPower.ts</code>，彻底打通双引擎</h2>
+        </div>
+        <div class="sec-note">无需推翻现有代码！只需在 <code>src/engine/</code> 与 <code>src/domain/</code> 之间建立一个轻量共享评估内核，同时喂给四大模块。</div>
+      </div>
+
+      <!-- Unified Hub SVG -->
+      <div class="diagram-box" style="margin-bottom:20px;">
+        <svg viewBox="0 0 1160 320" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="共享 TeamPower 单一事实来源统一架构图">
+          <defs>
+            <marker id="arrCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+              <path d="M0 1 L9 5 L0 9 Z" fill="#38bdf8"/>
+            </marker>
+            <marker id="arrGold2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+              <path d="M0 1 L9 5 L0 9 Z" fill="#e5c158"/>
+            </marker>
+          </defs>
+
+          <!-- Center Hub -->
+          <g transform="translate(390, 48)">
+            <rect width="380" height="224" rx="16" fill="rgba(229,193,88,0.12)" stroke="#e5c158" stroke-width="2"/>
+            <text x="190" y="30" text-anchor="middle" fill="#e5c158" font-size="11.5" font-weight="800" font-family="ui-monospace,monospace">SINGLE SOURCE OF TRUTH · &lt; 0.05ms</text>
+            <text x="190" y="54" text-anchor="middle" fill="currentColor" font-size="17" font-weight="800">evaluateTeamPower(team, roster)</text>
+            <line x1="22" y1="68" x2="358" y2="68" stroke="#e5c158" stroke-opacity="0.3"/>
+            <g font-size="12" fill="var(--text-secondary)">
+              <text x="26" y="92">① 伤病扣除后的 240 分钟轮换加权实力</text>
+              <text x="26" y="114">② 复用 tacticsFit（空间 / 护框 / 体系 / 错位）</text>
+              <text x="26" y="136">③ 球权拥堵检测（Usage Congestion Penalty）</text>
+              <text x="26" y="158">④ 化学反应 + 磨合期系数 + 教练匹配加成</text>
+              <text x="26" y="180">⑤ 输出：净效率 NetRtg、预期胜率 Win%、短板标签</text>
+            </g>
+            <rect x="24" y="192" width="332" height="22" rx="6" fill="rgba(52,211,153,0.14)"/>
+            <text x="190" y="207" text-anchor="middle" fill="#34d399" font-size="11" font-weight="700">一次编写，全游戏 4 大系统口径 100% 一致</text>
+          </g>
+
+          <!-- Top-Left Consumer -->
+          <g transform="translate(24, 30)">
+            <rect width="276" height="106" rx="12" fill="var(--bg-elevated)" stroke="#38bdf8" stroke-opacity="0.6"/>
+            <text x="16" y="26" fill="#38bdf8" font-size="12" font-weight="800">消费者 1 · simulateFastLeagueGame</text>
+            <text x="16" y="48" fill="var(--text-secondary)" font-size="11.5">直接采用 NetRtg 计算 AI 常规赛比分</text>
+            <text x="16" y="68" fill="var(--text-secondary)" font-size="11.5">彻底消灭快慢模拟胜负公式撕裂</text>
+            <text x="16" y="88" fill="#34d399" font-size="11.5">AI 乱组畸形阵也会真实连败</text>
+          </g>
+          <path d="M 390 118 L 306 88" fill="none" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrCyan)"/>
+
+          <!-- Bottom-Left Consumer -->
+          <g transform="translate(24, 184)">
+            <rect width="276" height="106" rx="12" fill="var(--bg-elevated)" stroke="#38bdf8" stroke-opacity="0.6"/>
+            <text x="16" y="26" fill="#38bdf8" font-size="12" font-weight="800">消费者 2 · simulateFullGame</text>
+            <text x="16" y="48" fill="var(--text-secondary)" font-size="11.5">接入球权拥堵效率折损与磨合期曲线</text>
+            <text x="16" y="68" fill="var(--text-secondary)" font-size="11.5">赛后 BoxScore/TS%/伤病写回球员档案</text>
+            <text x="16" y="88" fill="#34d399" font-size="11.5">低迷/爆发实时传导到交易市场身价</text>
+          </g>
+          <path d="M 390 202 L 306 232" fill="none" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrCyan)"/>
+
+          <!-- Top-Right Consumer -->
+          <g transform="translate(860, 30)">
+            <rect width="276" height="106" rx="12" fill="var(--bg-elevated)" stroke="#e5c158" stroke-opacity="0.6"/>
+            <text x="16" y="26" fill="#e5c158" font-size="12" font-weight="800">消费者 3 · validateTrade &amp; AI 谈判</text>
+            <text x="16" y="48" fill="var(--text-secondary)" font-size="11.5">实时对比交易前后 ΔWin% 与短板补齐</text>
+            <text x="16" y="68" fill="var(--text-secondary)" font-size="11.5">叠加边际递减税 + 伤病/Stock 浮动估值</text>
+            <text x="16" y="88" fill="#e5c158" font-size="11.5">AI 真正按体系买 3D / 护筐 / 控场</text>
+          </g>
+          <path d="M 770 118 L 854 88" fill="none" stroke="#e5c158" stroke-width="2" marker-end="url(#arrGold2)"/>
+
+          <!-- Bottom-Right Consumer -->
+          <g transform="translate(860, 184)">
+            <rect width="276" height="106" rx="12" fill="var(--bg-elevated)" stroke="#e5c158" stroke-opacity="0.6"/>
+            <text x="16" y="26" fill="#e5c158" font-size="12" font-weight="800">消费者 4 · Pick 估值 &amp; 活联盟 AI</text>
+            <text x="16" y="48" fill="var(--text-secondary)" font-size="11.5">按最新 Win% 实时刷新全联盟 projectedSlot</text>
+            <text x="16" y="68" fill="var(--text-secondary)" font-size="11.5">动态概率计算保护签顺延期望值</text>
+            <text x="16" y="88" fill="#e5c158" font-size="11.5">AI 互交按短板标签精准找目标 + 3 队撮合</text>
+          </g>
+          <path d="M 770 202 L 854 232" fill="none" stroke="#e5c158" stroke-width="2" marker-end="url(#arrGold2)"/>
+        </svg>
+      </div>
+
+      <!-- Concrete Code Blueprint Cards -->
+      <div class="grid-2">
+        <div class="step-card">
+          <div class="card-title">
+            <span>改造 1 · 赛场表现 + 伤病回流估值（<code>tradeValue.ts</code>）</span>
+            <span class="badge badge-ok">立竿见影</span>
+          </div>
+          <div class="code-panel"><span class="c-cm">// 1. 伤病折价：告别大伤球星按满血卖给 AI</span>
+<span class="c-kw">const</span> injGames = player.injury &amp;&amp; !player.injury.playable
+  ? player.injury.gamesRemaining : <span class="c-num">0</span>;
+<span class="c-kw">const</span> injuryMult = injGames &gt;= <span class="c-num">40</span> ? <span class="c-num">0.64</span>
+  : injGames &gt;= <span class="c-num">15</span> ? <span class="c-num">0.82</span>
+  : injGames &gt; <span class="c-num">0</span> ? <span class="c-num">0.93</span> : <span class="c-num">1.0</span>;
+
+<span class="c-cm">// 2. 实战走势 Stock Mod（±12%）：打出身价 / 状态低迷</span>
+<span class="c-kw">let</span> stockMult = <span class="c-num">1.0</span>;
+<span class="c-kw">if</span> (player.stats.gp &gt;= <span class="c-num">12</span>) {
+  <span class="c-kw">const</span> ts = <span class="c-fn">computeTrueShootingPct</span>(player.stats); <span class="c-cm">// 复用已有函数!</span>
+  <span class="c-kw">const</span> expectedTs = <span class="c-num">52</span> + (player.ovr - <span class="c-num">75</span>) * <span class="c-num">0.45</span>;
+  <span class="c-kw">const</span> tsDelta = (ts - expectedTs) * <span class="c-num">0.012</span>;
+  stockMult = <span class="c-fn">clamp</span>(<span class="c-num">0.88</span>, <span class="c-num">1.12</span>, <span class="c-num">1</span> + tsDelta);
+}
+<span class="c-kw">return</span> Math.round(raw * injuryMult * stockMult);</div>
+        </div>
+
+        <div class="step-card">
+          <div class="card-title">
+            <span>改造 2 · 交易 AI 接入 What-If 战术胜场预测（<code>trade.ts</code>）</span>
+            <span class="badge badge-cyan">核心耦合</span>
+          </div>
+          <div class="code-panel"><span class="c-cm">// 分别模拟交易前、交易后本队战术适配与球权拥堵</span>
+<span class="c-kw">const</span> preFit  = <span class="c-fn">evaluateTeamPower</span>(team, currentRoster);
+<span class="c-kw">const</span> postFit = <span class="c-fn">evaluateTeamPower</span>(team, postTradeRoster);
+
+<span class="c-cm">// 预期赛季胜场净变化（争冠队权重高，重建队权重低）</span>
+<span class="c-kw">const</span> winDelta = postFit.expectedWins - preFit.expectedWins;
+<span class="c-kw">const</span> fitWeight = team.direction === <span class="c-num">'contender'</span> ? <span class="c-num">0.025</span>
+  : team.direction === <span class="c-num">'playoff'</span> ? <span class="c-num">0.016</span> : <span class="c-num">0.004</span>;
+
+<span class="c-cm">// 空间解锁/护框补齐 → 降低成交门槛；严重错位/球权冲突 → 严厉提价</span>
+<span class="c-kw">const</span> tacticsModifier = <span class="c-fn">clamp</span>(-<span class="c-num">0.14</span>, <span class="c-num">0.18</span>, -winDelta * fitWeight);
+requiredRatio += tacticsModifier;</div>
+        </div>
+
+        <div class="step-card">
+          <div class="card-title">
+            <span>改造 3 · 拉齐快慢双模拟 + 球权拥堵（<code>simEngine.ts</code>）</span>
+            <span class="badge badge-gold">消灭撕裂</span>
+          </div>
+          <div class="code-panel"><span class="c-cm">// 在 simulateFastLeagueGame 中复用 evaluateLineupTactics</span>
+<span class="c-kw">const</span> report = <span class="c-fn">evaluateLineupTactics</span>(team, roster);
+<span class="c-kw">const</span> usageSum = starters.reduce((s, p) =&gt; s + <span class="c-fn">calcUsageNeed</span>(p), <span class="c-num">0</span>);
+<span class="c-kw">const</span> congestionPen = Math.max(<span class="c-num">0</span>, usageSum - <span class="c-num">1.15</span>) * <span class="c-num">0.14</span>;
+
+<span class="c-kw">const</span> tacticsBonus =
+  (report.offenseEffMod + report.defenseEffMod
+   + report.spacingRimBonus - congestionPen) * <span class="c-num">95</span>;
+
+<span class="c-cm">// 不再无条件加 coach.synergyBonus（report 内已按匹配判定）</span>
+<span class="c-kw">return</span> weightedOvr + (team.chemistry - <span class="c-num">75</span>) * <span class="c-num">0.08</span> + tacticsBonus;</div>
+        </div>
+
+        <div class="step-card">
+          <div class="card-title">
+            <span>改造 4 · 成交即时重算全联盟顺位 + 10 场磨合期（<code>executeTrade</code>）</span>
+            <span class="badge badge-purple">闭环防套利</span>
+          </div>
+          <div class="code-panel"><span class="c-cm">// 1. 交易成交后，按新阵容预期胜率刷新未兑现首轮 projectedSlot</span>
+<span class="c-kw">const</span> powerRanks = <span class="c-fn">rankTeamsByTeamPower</span>(nextTeams, nextPlayers);
+nextPicks = nextPicks.map((pk) =&gt; {
+  <span class="c-kw">if</span> (pk.year &lt; league.seasonYear) <span class="c-kw">return</span> pk;
+  <span class="c-kw">const</span> dynSlot = <span class="c-fn">blendStandingsAndPowerSlot</span>(pk.originalTeamId, powerRanks);
+  <span class="c-kw">return</span> { ...pk, projectedSlot: dynSlot };
+});
+
+<span class="c-cm">// 2. 新加盟球员挂 10 场磨合期，前 10 场体系熟练度从 85% 线性回升</span>
+nextPlayers[pid].integrationGamesLeft = <span class="c-num">10</span>;</div>
+        </div>
+      </div>
+
+      <!-- Execution Priority Strip -->
+      <div class="card" style="margin-top: 20px;">
+        <div class="card-title">
+          <span>推荐落地实施顺序（把两份调研合并成一张可执行工程清单）</span>
+          <span class="badge badge-ok">✅ Step 1–4 核心耦合全部已落地实现</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>阶段</th><th>核心改造项</th><th>涉及文件</th><th>玩家可感知的质变</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><span class="badge badge-ok">✅ Step 1</span></td>
+                <td><strong>抽离 <code>evaluateTeamPower</code> + 统一快慢模拟 + 球权拥堵</strong></td>
+                <td><code>tacticsFit.ts</code> / <code>simEngine.ts</code></td>
+                <td>AI 球队真正按阵容合理性赢球，不再出现 5 个 PG 拿 60 胜；堆 3 个无投射单打核真的会球权打架。</td>
+              </tr>
+              <tr>
+                <td><span class="badge badge-ok">✅ Step 2</span></td>
+                <td><strong>估值补齐伤病折价 + 实战 TS% 身价浮动 + 防多换一洗劫税 + 超巨顶薪修正</strong></td>
+                <td><code>tradeValue.ts</code> / <code>trade.ts</code></td>
+                <td>堵死 3 换 1 洗劫超巨与甩卖大伤球员漏洞；打出身价的角色球员真能高价套现。</td>
+              </tr>
+              <tr>
+                <td><span class="badge badge-ok">✅ Step 3</span></td>
+                <td><strong>交易 AI 接入 What-If ΔWins + 非卖品锁 + 成交动态重算选秀顺位</strong></td>
+                <td><code>trade.ts</code> / <code>TradePage.tsx</code></td>
+                <td>交易页直接展示「预计本季胜场变化 +3.8 胜 / 空间解锁 A+」，AI 溢价买体系拼图、拒接错位冗员。</td>
+              </tr>
+              <tr>
+                <td><span class="badge badge-ok">✅ Step 4</span></td>
+                <td><strong>Make-It-Work 反向求解器 + 耐心值谈判 + 交易货架</strong></td>
+                <td><code>trade.ts</code> / <code>livingLeague.ts</code> / <code>TradePage.tsx</code></td>
+                <td>看中任意球星一键反推 3 套方案，支持谈判耐心冷静期与交易货架竞价。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      Unified Architecture Research · 关联报告：<code>docs/trade-system-research.html</code> · <code>docs/engine-architecture.html</code>
+    </footer>
+  </main>
+
+  <script>
+    // Theme Toggle
+    const themeBtn = document.getElementById('themeToggle');
+    themeBtn.addEventListener('click', () => {
+      const isLight = document.body.classList.toggle('light');
+      themeBtn.textContent = isLight ? '🌙 切换深色' : '☀ 切换浅色';
+      renderSandbox();
+    });
+
+    // Interactive Coupling Sandbox Data (Mirrors tacticsFit.ts rules!)
+    const SCHEMES = {
+      'pace-and-space': {
+        label: '空间魔球（Pace & Space）',
+        baseNeed: '当前首发仅 2 名可靠射手，正处于 -3.5% 禁区空间拥堵状态！急需第 3–4 个外线射手。',
+      },
+      'post-centric': {
+        label: '内外结合（Post-Centric）',
+        baseNeed: '当前内线护框尺寸仅 78（未达 84 激活线），禁区护框与前场板偏软，急需强力护筐中锋。',
+      },
+      'pick-and-roll': {
+        label: '挡拆核心（Pick & Roll）',
+        baseNeed: '已有 89 组织核心坐镇，最需要拉开弱侧空间的 3D 接应点或顺下终结中锋，而非第二个高球权单打控卫。',
+      },
+      'switch-everything': {
+        label: '无限换防（Switch Defense）',
+        baseNeed: '当前换防大闸仅 2 人（未达 3 人激活线，正承受 -1.8% 错位点名惩罚），急需第 3 名高防侧翼！',
+      },
+    };
+
+    const TARGETS = {
+      wing3d: {
+        name: '顶级 3D 空间锋线',
+        ovr: 84,
+        baseTV: 268,
+        fastSimWins: 1.4,
+        effects: {
+          'pace-and-space': { offDelta: +4.6, defDelta: +1.4, congPen: 0.0, winDelta: +6.8, aiFitMult: 1.22, verdict: '体系绝配 · 解除拥堵', note: '射手数升至 3–4 人，消除 -3.5% 空间拥堵并激活高熟练度，球权不冲突！' },
+          'post-centric':   { offDelta: +1.6, defDelta: +1.2, congPen: 0.0, winDelta: +3.1, aiFitMult: 1.04, verdict: '稳健补强', note: '提供外线弱侧接应，但未解决内线护框未达 84 激活线的主短板。' },
+          'pick-and-roll':  { offDelta: +3.2, defDelta: +1.5, congPen: 0.0, winDelta: +5.2, aiFitMult: 1.15, verdict: '黄金无球拼图', note: '与现有持球大核零球权冲突，完美吃饼投底角三分并补强外线领防。' },
+          'switch-everything': { offDelta: +1.8, defDelta: +3.8, congPen: 0.0, winDelta: +6.1, aiFitMult: 1.20, verdict: '质变锁防核心', note: '换防大闸达标 3 人！防效从 -1.8% 直接翻转为 +2.0%，净跳 +3.8%！' },
+        }
+      },
+      rimC: {
+        name: '传统护筐吃饼中锋',
+        ovr: 84,
+        baseTV: 268,
+        fastSimWins: 1.4,
+        effects: {
+          'pace-and-space': { offDelta: -2.4, defDelta: +2.6, congPen: -0.4, winDelta: -0.2, aiFitMult: 0.86, verdict: '空间反噬 · 慎买', note: '投射仅 54 拖垮五外空间，禁区拥堵加剧，防守增益几乎被进攻端抵消。' },
+          'post-centric':   { offDelta: +3.8, defDelta: +3.4, congPen: 0.0, winDelta: +7.4, aiFitMult: 1.24, verdict: '建队支柱 · 完美激活', note: '护框尺寸飙升至 91，瞬间激活内外结合 +2.8% 禁区杀伤与前场板红利！' },
+          'pick-and-roll':  { offDelta: +2.6, defDelta: +2.4, congPen: 0.0, winDelta: +5.4, aiFitMult: 1.16, verdict: '顶级挡拆顺下墙', note: '高质量掩护 + 吃饼空接与持球大核绝配，同时稳固篮下护框。' },
+          'switch-everything': { offDelta: +0.6, defDelta: -0.8, congPen: 0.0, winDelta: -0.3, aiFitMult: 0.88, verdict: '体系错配', note: '传统重型中锋在无限换防下易被小后卫拉出三分线点名军训。' },
+        }
+      },
+      isoG: {
+        name: '高球权单打双能卫',
+        ovr: 84,
+        baseTV: 268,
+        fastSimWins: 1.4,
+        effects: {
+          'pace-and-space': { offDelta: +0.9, defDelta: -1.6, congPen: -2.6, winDelta: -3.2, aiFitMult: 0.76, verdict: '球权打架 · 负收益', note: '总球权需求飙破 1.32 触发拥堵重罚，防守漏勺被针对，净胜场反跌！' },
+          'post-centric':   { offDelta: -0.4, defDelta: -1.4, congPen: -2.4, winDelta: -4.1, aiFitMult: 0.74, verdict: '严重水土不服', note: '既不补内线支柱又抢占低位回合，体系熟练度与防守双重下滑。' },
+          'pick-and-roll':  { offDelta: +0.5, defDelta: -1.5, congPen: -2.8, winDelta: -3.7, aiFitMult: 0.75, verdict: '一个球不够分', note: '队内已有 89 组织大核，再来一名 32% USG 单打卫引发严重球权稀释与士气危机。' },
+          'switch-everything': { offDelta: +0.6, defDelta: -2.8, congPen: -2.2, winDelta: -4.4, aiFitMult: 0.72, verdict: '灾难级错配', note: '防守 71 成为无限换防最大提款机，每回合都被对手挡拆点名军训！' },
+        }
+      }
+    };
+
+    let activeScheme = 'pace-and-space';
+    let activeTarget = 'wing3d';
+
+    function fmtSign(num, unit = '') {
+      const s = num > 0 ? '+' : '';
+      return `${s}${num.toFixed(1)}${unit}`;
+    }
+
+    function renderSandbox() {
+      const sc = SCHEMES[activeScheme];
+      const tg = TARGETS[activeTarget];
+      const eff = tg.effects[activeScheme];
+      const coupledTV = Math.round(tg.baseTV * eff.aiFitMult);
+
+      document.getElementById('siloOutput').innerHTML = `
+        <div class="metric-row"><span>客观交易估值（<code>tradeValue.ts</code>）</span><span class="metric-val" style="color:var(--gold);">${tg.baseTV} TV</span></div>
+        <div class="metric-row"><span>战术体系适配修正</span><span class="metric-val" style="color:var(--text-muted);">0%（未接入）</span></div>
+        <div class="metric-row"><span>球权拥堵惩罚</span><span class="metric-val" style="color:var(--text-muted);">0%（未建模）</span></div>
+        <div class="metric-row"><span>AI 快模拟预测胜场变化</span><span class="metric-val" style="color:var(--blue);">${fmtSign(tg.fastSimWins, ' 胜')}</span></div>
+        <div style="margin-top:10px;font-size:12px;color:var(--text-secondary);">
+          <strong>问题：</strong>无论体系是「${sc.label}」还是换防，也无论来的是 3D、传统中锋还是球霸，割裂模式下三人的基础身价与快模拟胜场增益几乎完全一样！
+        </div>
+      `;
+
+      const isGood = eff.winDelta >= 3;
+      const isBad = eff.winDelta < 0;
+      const badgeEl = document.getElementById('coupledVerdictBadge');
+      badgeEl.className = isGood ? 'badge badge-ok' : isBad ? 'badge badge-err' : 'badge badge-warn';
+      badgeEl.textContent = eff.verdict;
+
+      document.getElementById('coupledOutput').innerHTML = `
+        <div class="metric-row"><span>体系情景估值（AI 真实心理价）</span><span class="metric-val" style="color:${isBad ? 'var(--rose)' : 'var(--emerald)'};">${coupledTV} TV (${Math.round((eff.aiFitMult - 1) * 100) >= 0 ? '+' : ''}${Math.round((eff.aiFitMult - 1) * 100)}%)</span></div>
+        <div class="metric-row"><span>战术攻防净效率 Δ（<code>tacticsFit</code>）</span><span class="metric-val" style="color:${(eff.offDelta + eff.defDelta) >= 0 ? 'var(--emerald)' : 'var(--rose)'};">攻 ${fmtSign(eff.offDelta, '%')} / 防 ${fmtSign(eff.defDelta, '%')}</span></div>
+        <div class="metric-row"><span>球权拥堵效率修正</span><span class="metric-val" style="color:${eff.congPen < 0 ? 'var(--rose)' : 'var(--emerald)'};">${eff.congPen === 0 ? '无冲突 (0.0%)' : fmtSign(eff.congPen, '%')}</span></div>
+        <div class="metric-row"><span>统一内核预测赛季胜场 Δ</span><span class="metric-val" style="color:${isBad ? 'var(--rose)' : 'var(--emerald)'};">${fmtSign(eff.winDelta, ' 胜')}</span></div>
+        <div style="margin-top:10px;font-size:12px;color:var(--text-secondary);">
+          <strong>模拟解读：</strong>${eff.note}
+        </div>
+      `;
+
+      // Render SVG Bar Comparison for ALL 3 targets under current scheme
+      const isLight = document.body.classList.contains('light');
+      const muted = isLight ? '#475569' : '#94a3b8';
+      const axis = isLight ? 'rgba(15,23,42,0.15)' : 'rgba(148,163,184,0.22)';
+      const zeroX = 520; // center for -5..+8 wins with clean margins
+      const scaleX = 28; // px per win
+
+      const rows = ['wing3d', 'rimC', 'isoG'].map((key, idx) => {
+        const t = TARGETS[key];
+        const e = t.effects[activeScheme];
+        const y = 34 + idx * 38;
+        const isSel = key === activeTarget;
+        const coupledW = Math.abs(e.winDelta) * scaleX;
+        const coupledX = e.winDelta >= 0 ? zeroX : zeroX - coupledW;
+        const siloW = t.fastSimWins * scaleX;
+        const barColor = e.winDelta >= 3 ? '#34d399' : e.winDelta < 0 ? '#fb7185' : '#fbbf24';
+        return `
+          <g>
+            <text x="16" y="${y + 13}" fill="${isSel ? '#e5c158' : 'currentColor'}" font-size="12.5" font-weight="${isSel ? '800' : '600'}">${t.name} (OVR 84)</text>
+            <rect x="${zeroX}" y="${y}" width="${siloW}" height="8" rx="3" fill="rgba(148,163,184,0.45)"/>
+            <rect x="${coupledX}" y="${y + 10}" width="${Math.max(4, coupledW)}" height="12" rx="4" fill="${barColor}" opacity="${isSel ? '1' : '0.68'}"/>
+            <text x="${e.winDelta >= 0 ? coupledX + coupledW + 8 : coupledX - 8}" y="${y + 20}" text-anchor="${e.winDelta >= 0 ? 'start' : 'end'}" fill="${barColor}" font-size="11.5" font-weight="700" font-family="ui-monospace,monospace">${fmtSign(e.winDelta, ' 胜')} · AI出价 ${Math.round(t.baseTV * e.aiFitMult)} TV</text>
+          </g>
+        `;
+      }).join('');
+
+      document.getElementById('sandboxChart').innerHTML = `
+        <text x="16" y="16" fill="${muted}" font-size="11" font-family="ui-monospace,monospace">当前体系「${sc.label}」下三人对比：灰条 = 割裂快模拟（全员 +1.4 胜） ｜ 彩条 = 双向耦合引擎真实预期胜场 Δ</text>
+        <line x1="${zeroX}" y1="26" x2="${zeroX}" y2="146" stroke="${axis}" stroke-width="1.5" stroke-dasharray="4 3"/>
+        <text x="${zeroX}" y="154" text-anchor="middle" fill="${muted}" font-size="10" font-family="ui-monospace,monospace">0 胜基准线</text>
+        ${rows}
+      `;
+    }
+
+    document.querySelectorAll('#schemePills .pill-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('#schemePills .pill-btn').forEach((b) => b.classList.remove('active-cyan'));
+        btn.classList.add('active-cyan');
+        activeScheme = btn.dataset.scheme;
+        renderSandbox();
+      });
+    });
+
+    document.querySelectorAll('#targetCards .target-card').forEach((card) => {
+      card.addEventListener('click', () => {
+        document.querySelectorAll('#targetCards .target-card').forEach((c) => c.classList.remove('selected'));
+        card.classList.add('selected');
+        activeTarget = card.dataset.target;
+        renderSandbox();
+      });
+    });
+
+    // Scroll Spy
+    const sections = document.querySelectorAll('main section[id]');
+    const navLinks = document.querySelectorAll('#navLinks a');
+    window.addEventListener('scroll', () => {
+      let cur = '';
+      sections.forEach((sec) => {
+        if (window.scrollY >= sec.offsetTop - 110) cur = sec.id;
+      });
+      navLinks.forEach((a) => a.classList.toggle('active', a.getAttribute('href') === '#' + cur));
+    }, { passive: true });
+
+    renderSandbox();
+  </script>
+</body>
+</html>

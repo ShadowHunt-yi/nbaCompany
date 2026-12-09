@@ -1231,8 +1231,8 @@
         file: 'src/store/useGameStore.ts · src/storage/saveRepository.ts'
       },
       cba: {
-        title: 'CBA 劳资裁决 + 资产估值 + 位置资格引擎',
-        desc: '执行 2026–27 工资帽、第一/二土豪线硬帽、薪资匹配、Stepien、NTC、TPE、2K27 五档徽章估值，以及首发 5 位置硬资格与 6×5 战术相克。',
+        title: '2023 CBA 劳资裁决 + 防洗劫估值 + 反向求购引擎',
+        desc: '执行 2023 CBA 帽上三档配平、交易后 60 天聚合锁、第二土豪线 7 年首轮冻结与禁止聚合、凹函数递减防 N 换 1 洗劫、建队非卖品锁、实时伤病折价、动态概率保护签估值、4 类 GM 性格、谈判耐心冷静期与 BBGM 风格 Make-It-Work 反向求解。',
         file: 'src/domain/trade.ts · tradeValue.ts · src/engine/tacticsFit.ts'
       },
       macro: {
@@ -1276,13 +1276,13 @@
         file: 'src/features/simcast/SimCastCourt3D.tsx · signatureProfiles.ts'
       },
       rig: {
-        title: 'proceduralAnimEngine · 17 关节骨骼、体型臂展与 2-Bone IK 内核',
-        desc: '23 通道闭式临界阻尼弹簧 + 落地缓冲冲量 + applyAthleteBuild 实时身高/肩宽/臂展缩放（同步 IK 臂长）+ 解析式二骨手臂 IK + 32 组多拍篮球动作库。',
+        title: 'proceduralAnimEngine · 17 关节骨骼、防滑步腿部 IK 与解剖级四肢内核',
+        desc: '23 通道闭式临界阻尼弹簧 + 步频与移速锁死（computeVelocityLockedStrideStep）+ 闭式双骨手臂/腿部 IK 与鞋底触地约束（enforceGroundedFootContact）+ 解剖级 LatheGeometry 肌肉四肢与球形无缝关节 + 32 组篮球动作库。',
         file: 'src/features/simcast/proceduralAnimEngine.ts'
       },
       sculta: {
-        title: 'Sculta 8 模块水密 GLB 复用资产管线',
-        desc: '8 套水密模块合计仅 147.8 KB，单次加载全场共享 GPU 缓冲（球鞋 20×、躯干 20×、头雕 20×、皮椅 10×、电影机位 4×、篮架 2×、技术台 1×、大屏 1×），离线自动回退。',
+        title: 'Sculta 9 模块水密 GLB 复用资产管线',
+        desc: '9 套升级水密模块单次加载全场共享 GPU 缓冲（解剖胸背躯干 20×、球队条纹短裤 20×、立体五官头雕 20×、弧底减震球鞋 20×、皮椅 10×、转播机位 4×、篮架 2×、技术台 1×、大屏 1×），离线自动回退。',
         file: 'src/features/simcast/scultaAssetLoader.ts · scripts/models/*.sculta'
       }
     };
@@ -1301,13 +1301,13 @@
 
     // Interactive 17-Joint Inspector
     const JOINT_DATA = {
-      head: '<strong>头颈关节（headPivot）</strong>：独立仰角与转向通道，投篮/卡位时自动抬头盯筐，摘板落地后转头扫视快攻出球点。',
-      spine: '<strong>脊柱 + Sculta V 型躯干（20×复用）</strong>：独立前倾/后仰/侧倾/转体；加载时自动生成无缝柱面 UV，动态贴合每名球员胸前与背后印号。',
+      head: '<strong>头颈关节 + Sculta 立体五官头雕（20×复用）</strong>：含眉弓/颧骨/下颌线/耳部建模，并在 applyAthleteBuild 中对 2.24m 等极端身高执行防头部拉长畸变补偿。',
+      spine: '<strong>脊柱 + Sculta 解剖胸背躯干 &amp; 球队短裤（各 20×复用）</strong>：独立前倾/后仰/侧倾/转体；自动生成无缝柱面 UV 动态印号，搭配带侧边球队条纹的 Sculta 球裤。',
       pelvis: '<strong>骨盆根关节（pelvisPivot）</strong>：承载重心下蹲、360° 转身旋转与跳跃落地冲量（Landing Squash），落地瞬间自然缓冲回弹。',
       'ik-arm': '<strong>右臂 2-Bone IK + HandSocket</strong>：肩 3 轴 + 肘屈曲闭合余弦解，用于排球大帽精准拦球、运球拍球锁相、单手战斧/大风车扣篮焊球砸筐。',
       'left-arm': '<strong>左臂 + LeftHandSocket</strong>：双持暴扣与空中摘板时与右手共同构成双手夹球中心点；运球与上篮时横挡护球。',
-      legs: '<strong>双髋 + 双膝（解剖学防反屈）</strong>：奔跑前后摆腿屈膝、防守蟹步宽站距、欧洲步/战斧扣篮空中分腿，输出严格锁定 kneeX ≥ 0。',
-      shoes: '<strong>双脚挂槽 + Sculta 高帮球鞋（20×复用）</strong>：共享同一份 17.2 KB 水密球鞋几何缓冲，按主客队配色动态实例化鞋面材质。'
+      legs: '<strong>双髋 + 双膝 + 解剖级 LatheGeometry 肌肉四肢与 2-Bone Leg IK</strong>：步频严格锁定场上移速，配合地面鞋底接触约束（y=0 零穿模零悬空）与 kneeX ≥ 0 防反屈保护。',
+      shoes: '<strong>双脚挂槽 + Sculta 弧底减震高帮球鞋（20×复用）</strong>：升级弧形鞋底摇臂、鞋舌、后跟稳定片与侧向防侧翻翼，按主客队配色动态实例化材质。'
     };
 
     document.querySelectorAll('[data-joint]').forEach((el) => {

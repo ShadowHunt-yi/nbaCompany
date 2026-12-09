@@ -15,6 +15,7 @@ import {
 import {
   evaluateLineupTactics,
   evaluateMatchupCounter,
+  evaluateTeamPower,
   type LineupTacticsReport,
 } from './tacticsFit';
 
@@ -2442,6 +2443,10 @@ export function accumulateBoxScoreToSeasonStats(
 
     next[pid] = {
       ...prev,
+      integrationGamesLeft:
+        prev.integrationGamesLeft && prev.integrationGamesLeft > 1
+          ? prev.integrationGamesLeft - 1
+          : undefined,
       stats: {
         gp: newGp,
         mpg: blend(prev.stats.mpg, line.minutesPlayed),
@@ -2527,15 +2532,11 @@ export function simulateFastLeagueGame(
   const homeRot = pickRotation(homeTeam, homeRoster);
   const awayRot = pickRotation(awayTeam, awayRoster);
 
-  const teamStrength = (team: Team, rot: Array<{ player: Player; min: number }>) => {
-    const weightedOvr =
-      rot.reduce((s, r) => s + (r.player.ovr - (r.player.injury?.ovrPenalty ?? 0)) * r.min, 0) /
-      Math.max(1, rot.reduce((s, r) => s + r.min, 0));
-    return weightedOvr + (team.chemistry - 75) * 0.08 + (team.coach.synergyBonus * 100);
-  };
-
-  const hStr = teamStrength(homeTeam, homeRot) + 1.8; // 主场微弱优势
-  const aStr = teamStrength(awayTeam, awayRot);
+  // 统一快慢模拟赢球公式：直接复用 evaluateTeamPower（融合 tacticsFit 空间/护框/错位/球权拥堵/新援磨合与教练体系匹配！）
+  const homePower = evaluateTeamPower(homeTeam, homeRoster);
+  const awayPower = evaluateTeamPower(awayTeam, awayRoster);
+  const hStr = homePower.powerRating + 1.8; // 主场微弱优势
+  const aStr = awayPower.powerRating;
   const avgPace = (homeTeam.tactics.pace + awayTeam.tactics.pace) / 2;
   const possBase = 90 + (avgPace - 65) * 0.25;
 

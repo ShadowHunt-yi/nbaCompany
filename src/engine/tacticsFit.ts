@@ -6,7 +6,7 @@ import type {
   Player,
   Position,
   Team,
-} from '@/domain';
+} from '@/domain/types';
 
 export const POSITION_ORDER: Position[] = ['PG', 'SG', 'SF', 'PF', 'C'];
 
@@ -40,7 +40,43 @@ export interface LineupTacticsReport {
   defenseEffMod: number;        // 如 +0.028 / -0.020
   spacingRimBonus: number;      // 空间拉开对突破终结的增益或拥堵惩罚
   avgStarterFatigue: number;
+  /** 首发五人隐式球权需求总和（>1.15 触发球权拥堵惩罚） */
+  usageSum?: number;
+  /** 球权拥堵效率折损（0 ~ 0.06） */
+  usageCongestionPenalty?: number;
+  /** 季中交易新援磨合期效率折损（0 ~ 0.03） */
+  integrationPenalty?: number;
   insights: { type: 'bonus' | 'warning'; text: string }[];
+}
+
+export interface TeamPowerReport {
+  tactics: LineupTacticsReport;
+  weightedOvr: number;
+  powerRating: number;
+  netRating: number;
+  expectedWinPct: number;
+  expectedWins: number;
+  usageSum: number;
+  usageCongestionPenalty: number;
+  integrationPenalty: number;
+  needTags: string[];
+}
+
+/**
+ * 计算单名球员的隐式球权需求（0.11–0.37）：
+ * 持球组织与高频突破推高球权需求，无球接投射程降低球权占用，防止首发堆砌 3 名球霸无副作用！
+ */
+export function calcUsageNeed(player: Player): number {
+  const pm = player.ratings.playmaking;
+  const drive = player.tendencies?.drivePct ?? 35;
+  const offballShoot = player.ratings.shooting;
+  const raw =
+    0.16 +
+    ((pm - 70) / 100) * 0.24 +
+    ((drive - 32) / 100) * 0.14 -
+    Math.max(0, offballShoot - 80) * 0.0018;
+  const starBoost = player.ovr >= 88 ? (player.ovr - 87) * 0.009 : 0;
+  return Number(Math.max(0.11, Math.min(0.37, raw + starBoost)).toFixed(3));
 }
 
 export interface MatchupCounterEffect {
@@ -132,12 +168,31 @@ export function getSlotEligiblePlayers(
 /**
  * 2K27 逻辑：综合评估主教练理念 × 攻防体系 × 首发站位适配 × 场上空间 × 护框尺寸 × 伤病与疲劳
  */
-export function evaluateLineupTactics(team: Team, roster: Player[]): LineupTacticsReport {
-  const byId = new Map(roster.map((p) => [p.id, p]));
-  const healthyPool = roster
-    .filter((p) => !p.injury || p.injury.playable)
-    .sort((a, b) => b.ovr - a.ovr);
-  const fullSortedPool = [...roster].sort((a, b) => b.ovr - a.ovr);
+export function evaluateLineupTactics(
+  team: Team,
+  roster: Player[],
+  skipInsights = false
+): LineupTacticsReport {
+  const byId = new Map<string, Player>();
+  for (let i = 0; i < roster.length; i++) {
+    byId.set(roster[i].id, roster[i]);
+  }
+  let healthyPool: Player[] | null = null;
+  let fullSortedPool: Player[] | null = null;
+  const getHealthyPool = () => {
+    if (!healthyPool) {
+      healthyPool = roster
+        .filter((p) => !p.injury || p.injury.playable)
+        .sort((a, b) => b.ovr - a.ovr);
+    }
+    return healthyPool;
+  };
+  const getFullSortedPool = () => {
+    if (!fullSortedPool) {
+      fullSortedPool = [...roster].sort((a, b) => b.ovr - a.ovr);
+    }
+    return fullSortedPool;
+  };
 
   const usedIds = new Set<string>();
   const starters: SlotFitReport[] = POSITION_ORDER.map((slot) => {
@@ -150,24 +205,27 @@ export function evaluateLineupTactics(team: Team, roster: Player[]): LineupTacti
     }
 
     if (player && player.injury && !player.injury.playable) {
-      injuryWarning = `${player.name} 因「${player.injury.type}」伤停（余 ${player.injury.gamesRemaining} 场），已自动由替补顶上`;
+      if (!skipInsights) {
+        injuryWarning = `${player.name} 因「${player.injury.type}」伤停（余 ${player.injury.gamesRemaining} 场），已自动由替补顶上`;
+      }
       player = null;
     }
 
     if (!player) {
+      const hp = getHealthyPool();
       player =
-        healthyPool.find(
+        hp.find(
           (p) => !usedIds.has(p.id) && (p.position === slot || p.secondaryPosition === slot)
         ) ??
-        healthyPool.find((p) => !usedIds.has(p.id) && canPlayerPlaySlot(p, slot)) ??
-        healthyPool.find((p) => !usedIds.has(p.id)) ??
-        fullSortedPool.find((p) => !usedIds.has(p.id)) ??
+        hp.find((p) => !usedIds.has(p.id) && canPlayerPlaySlot(p, slot)) ??
+        hp.find((p) => !usedIds.has(p.id)) ??
+        getFullSortedPool().find((p) => !usedIds.has(p.id)) ??
         null;
     }
 
     if (player) {
       usedIds.add(player.id);
-      if (player.injury && player.injury.playable) {
+      if (!skipInsights && player.injury && player.injury.playable) {
         injuryWarning = `${player.name} 带伤出战（${player.injury.type}，能力 -${player.injury.ovrPenalty}）`;
       }
       const fit = getPositionFit(player, slot);
@@ -239,31 +297,37 @@ export function evaluateLineupTactics(team: Team, roster: Player[]): LineupTacti
 
   const insights: { type: 'bonus' | 'warning'; text: string }[] = [];
 
-  if (coachOffenseMatch) {
-    insights.push({
-      type: 'bonus',
-      text: `主帅 ${team.coach.name} 精通当前进攻体系，全队战术执行效率 +${(team.coach.synergyBonus * 100).toFixed(1)}%`,
-    });
-  } else {
-    insights.push({
-      type: 'warning',
-      text: `当前进攻体系与主帅 ${team.coach.name} 擅长的「${OFFENSE_SCHEME_LABELS[team.coach.preferredOffense]}」存在偏差，未激活教练加成`,
-    });
+  if (!skipInsights) {
+    if (coachOffenseMatch) {
+      insights.push({
+        type: 'bonus',
+        text: `主帅 ${team.coach.name} 精通当前进攻体系，全队战术执行效率 +${(team.coach.synergyBonus * 100).toFixed(1)}%`,
+      });
+    } else {
+      insights.push({
+        type: 'warning',
+        text: `当前进攻体系与主帅 ${team.coach.name} 擅长的「${OFFENSE_SCHEME_LABELS[team.coach.preferredOffense]}」存在偏差，未激活教练加成`,
+      });
+    }
   }
 
   if (scheme === 'pace-and-space') {
     if (shooters >= 4) {
       spacingRimBonus = 0.032;
-      insights.push({
-        type: 'bonus',
-        text: `首发拥有 ${shooters} 名顶级空间点，五外拉满突破走廊（篮下终结与三分效率双加成）`,
-      });
+      if (!skipInsights) {
+        insights.push({
+          type: 'bonus',
+          text: `首发拥有 ${shooters} 名顶级空间点，五外拉满突破走廊（篮下终结与三分效率双加成）`,
+        });
+      }
     } else if (shooters <= 2) {
       spacingRimBonus = -0.035;
-      insights.push({
-        type: 'warning',
-        text: `首发仅 ${shooters} 名可靠射手，强打「空间魔球」引发禁区空间拥堵（终结效率 -3.5%）`,
-      });
+      if (!skipInsights) {
+        insights.push({
+          type: 'warning',
+          text: `首发仅 ${shooters} 名可靠射手，强打「空间魔球」引发禁区空间拥堵（终结效率 -3.5%）`,
+        });
+      }
     }
   } else if (scheme === 'post-centric') {
     const hasPostAnchor = activeStarters.some(
@@ -271,17 +335,21 @@ export function evaluateLineupTactics(team: Team, roster: Player[]): LineupTacti
     );
     if (hasPostAnchor && rimDefenseScore >= 84) {
       spacingRimBonus = 0.028;
-      insights.push({
-        type: 'bonus',
-        text: '内线低位支柱成型，内外结合体系大幅强化禁区杀伤与前场篮板',
-      });
+      if (!skipInsights) {
+        insights.push({
+          type: 'bonus',
+          text: '内线低位支柱成型，内外结合体系大幅强化禁区杀伤与前场篮板',
+        });
+      }
     }
   } else if (scheme === 'pick-and-roll' && playmakingScore >= 88) {
     spacingRimBonus = 0.025;
-    insights.push({
-      type: 'bonus',
-      text: '顶级持球大核坐镇，挡拆发起阅读与空接顺下效率显著放大',
-    });
+    if (!skipInsights) {
+      insights.push({
+        type: 'bonus',
+        text: '顶级持球大核坐镇，挡拆发起阅读与空接顺下效率显著放大',
+      });
+    }
   }
 
   if (team.tactics.defenseScheme === 'switch-everything') {
@@ -290,35 +358,81 @@ export function evaluateLineupTactics(team: Team, roster: Player[]): LineupTacti
     ).length;
     if (lockdownCount >= 3) {
       defenseEffMod += 0.02;
-      insights.push({
-        type: 'bonus',
-        text: `首发具备 ${lockdownCount} 名强硬换防侧翼，「无限换防」压制对手挡拆威力拉满`,
-      });
+      if (!skipInsights) {
+        insights.push({
+          type: 'bonus',
+          text: `首发具备 ${lockdownCount} 名强硬换防侧翼，「无限换防」压制对手挡拆威力拉满`,
+        });
+      }
     } else {
       defenseEffMod -= 0.018;
-      insights.push({
-        type: 'warning',
-        text: '首发单防短板偏多，启用「无限换防」易被对手点名错位单打',
-      });
+      if (!skipInsights) {
+        insights.push({
+          type: 'warning',
+          text: '首发单防短板偏多，启用「无限换防」易被对手点名错位单打',
+        });
+      }
     }
   }
 
-  const severeMismatch = starters.filter((s) => s.fitLabel === '严重错位');
-  if (severeMismatch.length > 0) {
-    insights.push({
-      type: 'warning',
-      text: `${severeMismatch.map((s) => `${s.player?.name}(打${s.slot})`).join('、')} 出现严重位置错位，攻防效率大幅折损`,
-    });
+  if (!skipInsights) {
+    const severeMismatch = starters.filter((s) => s.fitLabel === '严重错位');
+    if (severeMismatch.length > 0) {
+      insights.push({
+        type: 'warning',
+        text: `${severeMismatch.map((s) => `${s.player?.name}(打${s.slot})`).join('、')} 出现严重位置错位，攻防效率大幅折损`,
+      });
+    }
   }
 
   const avgStarterFatigue = Math.round(
     activeStarters.reduce((s, p) => s + p.fatigue, 0) / count
   );
-  if (avgStarterFatigue >= 55) {
+  if (!skipInsights && avgStarterFatigue >= 55) {
     insights.push({
       type: 'warning',
       text: `首发平均累积疲劳高达 ${avgStarterFatigue}%，建议降低节奏或调高替补轮换分钟以防伤病爆发`,
     });
+  }
+
+  // 7. 球权拥堵检测（Usage Congestion：防止首发无脑堆砌 3 个高球权单打核！）
+  const usageSum = Number(
+    activeStarters.reduce((s, p) => s + calcUsageNeed(p), 0).toFixed(3)
+  );
+  const usageCongestionPenalty =
+    usageSum > 1.15 ? Number(Math.min(0.055, (usageSum - 1.15) * 0.14).toFixed(4)) : 0;
+  if (usageCongestionPenalty > 0) {
+    offenseEffMod -= usageCongestionPenalty;
+    if (!skipInsights) {
+      insights.push({
+        type: 'warning',
+        text: `首发球权需求总和达 ${(usageSum * 100).toFixed(0)}%（超 115% 临界线），持球核心球权拥堵致进攻效率 -${(usageCongestionPenalty * 100).toFixed(1)}%`,
+      });
+    }
+  }
+
+  // 8. 季中交易新援磨合期曲线（前 10 场体系熟练度由 86% 线性爬坡回 100%）
+  const integratingStarters = activeStarters.filter((p) => (p.integrationGamesLeft ?? 0) > 0);
+  const integrationPenalty =
+    integratingStarters.length > 0
+      ? Number(
+          Math.min(
+            0.03,
+            (integratingStarters.reduce((s, p) => s + (p.integrationGamesLeft ?? 0) / 10, 0) /
+              count) *
+              0.026
+          ).toFixed(4)
+        )
+      : 0;
+  if (integrationPenalty > 0) {
+    offenseEffMod -= integrationPenalty;
+    defenseEffMod -= integrationPenalty * 0.6;
+    if (!skipInsights) {
+      insights.push({
+        type: 'warning',
+        text: `${integratingStarters.map((p) => `${p.name}(余${p.integrationGamesLeft}场)`).join('、')} 处于交易磨合期，战术默契正逐步爬坡`,
+      });
+    }
   }
 
   // 计算体系总评等级
@@ -328,7 +442,8 @@ export function evaluateLineupTactics(team: Team, roster: Player[]): LineupTacti
     spacingScore * 0.16 +
     rimDefenseScore * 0.14 +
     (coachOffenseMatch ? 6 : 0) +
-    (coachDefenseMatch ? 4 : 0);
+    (coachDefenseMatch ? 4 : 0) -
+    usageCongestionPenalty * 180;
 
   const overallGrade: LineupTacticsReport['overallGrade'] =
     composite >= 94
@@ -358,7 +473,77 @@ export function evaluateLineupTactics(team: Team, roster: Player[]): LineupTacti
     defenseEffMod,
     spacingRimBonus,
     avgStarterFatigue,
+    usageSum,
+    usageCongestionPenalty,
+    integrationPenalty,
     insights,
+  };
+}
+
+/**
+ * 交易系统 × 比赛模拟引擎共享单一事实来源（Single Source of Truth · < 0.03ms）：
+ * 统一服务于 simulateFastLeagueGame、validateTrade (What-If ΔWins) 与动态选秀顺位重排！
+ */
+export function evaluateTeamPower(team: Team, roster: Player[]): TeamPowerReport {
+  const tactics = evaluateLineupTactics(team, roster, true);
+  const starterIdSet = new Set<string>();
+  for (let i = 0; i < tactics.starters.length; i++) {
+    const sp = tactics.starters[i].player;
+    if (sp) starterIdSet.add(sp.id);
+  }
+  const getEffPlanMin = (p: Player): number => {
+    const raw = team.tactics.rotationMinutes[p.id];
+    if (raw !== undefined && raw > 0) return raw;
+    return starterIdSet.has(p.id) ? 34 : 0;
+  };
+  const healthy = roster.filter((p) => !p.injury || p.injury.playable);
+  const pool = (healthy.length >= 5 ? healthy : roster)
+    .slice()
+    .sort((a, b) => getEffPlanMin(b) - getEffPlanMin(a) || b.ovr - a.ovr)
+    .slice(0, 9);
+
+  const fallbackMins = [35, 34, 32, 30, 29, 24, 20, 18, 18];
+  let weightedSum = 0;
+  let totalMin = 0;
+  pool.forEach((p, idx) => {
+    const planMin = getEffPlanMin(p);
+    const min = planMin > 0 ? Math.min(44, planMin) : fallbackMins[idx] ?? 12;
+    const effOvr = p.ovr - (p.injury?.ovrPenalty ?? 0);
+    weightedSum += effOvr * min;
+    totalMin += min;
+  });
+  const weightedOvr = totalMin > 0 ? weightedSum / totalMin : 72;
+
+  const tacticsDelta =
+    tactics.offenseEffMod + tactics.defenseEffMod + tactics.spacingRimBonus;
+  // 与 simulateFullGame 保持同一攻防权重尺度，彻底告别快模拟绕过 tacticsFit 只认裸 OVR 的割裂！
+  const powerRating = Number(
+    (weightedOvr + (team.chemistry - 75) * 0.08 + tacticsDelta * 82).toFixed(2)
+  );
+  // 真实 NBA 战绩校准：均值 ~82.0 → 41胜，争冠强队 ~88 → 57胜，超级银河战舰 ~95 → 71胜（上限 74 胜不提前饱和）
+  const netRating = Number(((powerRating - 82.0) * 1.05).toFixed(1));
+  const expectedWinPct = Number(
+    Math.max(0.12, Math.min(0.905, 1 / (1 + Math.exp(-netRating / 7.5)))).toFixed(3)
+  );
+  const expectedWins = Number((expectedWinPct * 82).toFixed(1));
+
+  const needTags: string[] = [];
+  if (tactics.spacingScore < 76) needTags.push('缺外线空间射手');
+  if (tactics.rimDefenseScore < 80) needTags.push('缺内线护框支柱');
+  if (tactics.playmakingScore < 80) needTags.push('缺核心组织控卫');
+  if ((tactics.usageCongestionPenalty ?? 0) > 0) needTags.push('球权拥堵');
+
+  return {
+    tactics,
+    weightedOvr: Number(weightedOvr.toFixed(2)),
+    powerRating,
+    netRating,
+    expectedWinPct,
+    expectedWins,
+    usageSum: tactics.usageSum ?? 0.9,
+    usageCongestionPenalty: tactics.usageCongestionPenalty ?? 0,
+    integrationPenalty: tactics.integrationPenalty ?? 0,
+    needTags,
   };
 }
 

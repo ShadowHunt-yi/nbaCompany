@@ -33,6 +33,8 @@ import {
   createRandomNbaUniverse,
   ERA_PRESETS,
 } from '@/engine/eraGenerator';
+import { getEraRulesProfile } from '@/engine/eraRules';
+import { ensureStarEraTimelineLoaded } from '@/data/eraComparison';
 import { createLegendsFantasyLeague } from '@/engine/legendsFantasy';
 import { useGameStore, type NewDynastyConfig } from '@/store/useGameStore';
 import { injectTeamTheme } from '@/design/themeInjector';
@@ -98,6 +100,19 @@ export const CinematicOnboarding: React.FC<CinematicOnboardingProps> = ({
   const [creating, setCreating] = useState(false);
   const [loadingSave, setLoadingSave] = useState(false);
   const [loadSaveError, setLoadSaveError] = useState<string | null>(null);
+  const [timelineReadyTick, setTimelineReadyTick] = useState(0);
+
+  // 当用户浏览历史时代模式时，后台按需预加载 146 标志球星逐年档案，确保自选任意年份预览也精确还原真实球星数据
+  useEffect(() => {
+    if (universe !== 'era' && universe !== 'random-year') return;
+    let active = true;
+    void ensureStarEraTimelineLoaded().then(() => {
+      if (active) setTimelineReadyTick((v) => v + 1);
+    });
+    return () => {
+      active = false;
+    };
+  }, [universe]);
 
   // 冷启动及每次关闭存档管理弹窗时，实时同步 IndexedDB 本地存档列表（删除存档后不再显示失效的「继续上次王朝」）
   useEffect(() => {
@@ -146,7 +161,7 @@ export const CinematicOnboarding: React.FC<CinematicOnboardingProps> = ({
       return createLegendsFantasyLeague(fantasyPreviewTeam);
     }
     return createInitialLeagueState('BOS');
-  }, [needsPreview, universe, eraYear, randomSeed, fantasyPreviewTeam]);
+  }, [needsPreview, universe, eraYear, randomSeed, fantasyPreviewTeam, timelineReadyTick]);
 
   const selectedTeam = previewLeague?.teams[selectedTeamId] ?? previewLeague?.teams.BOS ?? null;
 
@@ -193,6 +208,11 @@ export const CinematicOnboarding: React.FC<CinematicOnboardingProps> = ({
   const currentStageIdx = stageOrder.indexOf(stage);
 
   const previewEraCap = useMemo(() => buildHistoricalCapRules(eraYear), [eraYear]);
+  const previewEraRules = useMemo(() => getEraRulesProfile(eraYear + 1), [eraYear]);
+  const activeEraPreset = useMemo(
+    () => ERA_PRESETS.find((e) => e.startYear === eraYear) ?? null,
+    [eraYear]
+  );
 
   const universeSummaryLabel = useMemo(() => {
     if (universe === 'modern') return '2026–27 现代真实联盟';
@@ -544,6 +564,40 @@ export const CinematicOnboarding: React.FC<CinematicOnboardingProps> = ({
                     ariaLabel="选择穿越的历史年份"
                   />
                 </div>
+              </div>
+
+              {/* 时代规则与真实数据来源预览条（对标 NBA 2K MyNBA Eras） */}
+              <div className="rounded-xl bg-black/45 border border-white/10 p-2.5 space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px]">
+                  <span className="font-semibold text-[var(--accent-gold-hover)]">
+                    {previewEraRules.eraNameZh} · {previewEraRules.seasonLabel} 时代规则
+                  </span>
+                  <span className="font-mono-code text-[var(--text-muted)]">
+                    FiveThirtyEight CC-BY 4.0 真实历年基线
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {previewEraRules.ruleChips.map((chip) => (
+                    <span
+                      key={chip.label}
+                      title={chip.detail}
+                      className={`px-1.5 py-0.5 rounded text-[9px] font-mono-code border ${
+                        chip.tone === 'red'
+                          ? 'bg-[#EB5E5E]/15 border-[#EB5E5E]/40 text-[#FCA5A5]'
+                          : chip.tone === 'green'
+                            ? 'bg-[#3FD085]/15 border-[#3FD085]/40 text-[#6EE7A8]'
+                            : chip.tone === 'blue'
+                              ? 'bg-[#5896F7]/15 border-[#5896F7]/40 text-[#93C5FD]'
+                              : 'bg-[var(--accent-gold-soft)]/50 border-[var(--border-gold)]/50 text-[var(--accent-gold-hover)]'
+                      }`}
+                    >
+                      {chip.label}
+                    </span>
+                  ))}
+                </div>
+                <p className="text-[10px] leading-relaxed text-[var(--text-secondary)] m-0">
+                  {activeEraPreset?.tagline ?? previewEraRules.summary}
+                </p>
               </div>
             </div>
 

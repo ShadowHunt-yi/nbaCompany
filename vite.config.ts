@@ -48,7 +48,10 @@ export default defineConfig({
           if (id.includes('node_modules/three/')) {
             return 'vendor-three-webgl';
           }
-          // 4. 静态数据库与核心引擎域拆分（playerBioMeta 留给 Vite 自然按动态 import() 拆包，不与 playerMedia 混打）
+          // 4. 静态数据库与核心引擎域拆分（playerBioMeta 与 starEraTimeline 留给 Vite 自然按动态 import() 拆包，首屏 0 预载）
+          if (id.includes('src/data/generated/eraSnapshots')) {
+            return 'data-eras';
+          }
           if (id.includes('src/data/historicalPlayers')) {
             return 'data-historical';
           }

@@ -37,6 +37,7 @@ import { Term } from '@/components/glossary/Term';
 import { PlayerRadarChart } from '@/components/charts/PlayerRadarChart';
 import { PlayerAvatar } from '@/components/visuals/PlayerAvatar';
 import { BadgeEmblem2K } from '@/components/visuals/BadgeEmblem2K';
+import { CrossEraComparePanel } from '@/components/visuals/CrossEraComparePanel';
 import { HalfCourtHotZones } from '@/components/visuals/HalfCourtHotZones';
 import { PlayerCardShowcaseWidget } from '@/components/visuals/PlayerCard2K';
 import {
@@ -323,7 +324,7 @@ const PlayerPanelContent: React.FC<{
   league: ReturnType<typeof useGameStore.getState>['league'];
   onSelectTeammate: (id: string) => void;
 }> = ({ playerId, league, onSelectTeammate }) => {
-  const [subTab, setSubTab] = useState<'overview' | 'badges' | 'fit'>('overview');
+  const [subTab, setSubTab] = useState<'overview' | 'badges' | 'fit' | 'era'>('overview');
   const [badgeCatFilter, setBadgeCatFilter] = useState<'all' | BadgeCategory>('all');
   const [selectedBadgeId, setSelectedBadgeId] = useState<string | null>(null);
   const [bioMeta, setBioMeta] = useState<PlayerBioMeta | null>(null);
@@ -409,6 +410,26 @@ const PlayerPanelContent: React.FC<{
         </div>
       )}
 
+      {/* 历史年代真实统计基线 & 开源数据来源标签 */}
+      {player.historicalBaseline && (
+        <div className="rounded-xl bg-[var(--accent-gold-soft)]/28 border border-[var(--border-gold)]/55 px-3 py-2 space-y-1 text-[11px]">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-mono-code font-bold text-[var(--accent-gold-hover)]">
+              {player.historicalBaseline.seasonLabel} {player.historicalBaseline.teamAbbr} 时代版 ·{' '}
+              {player.historicalBaseline.age}岁
+            </span>
+            <span className="text-[9px] font-mono-code text-[var(--text-muted)] truncate">
+              {player.historicalBaseline.dataSource}
+            </span>
+          </div>
+          <div className="font-mono-code text-[10px] text-[var(--text-secondary)] tabular-nums">
+            历史真实基线：{player.historicalBaseline.ppg}分 / {player.historicalBaseline.rpg}板 /{' '}
+            {player.historicalBaseline.apg}助 · TS {player.historicalBaseline.tsPct}% · 3P{' '}
+            {player.historicalBaseline.threePct}% · WAR {player.historicalBaseline.raptorWar}
+          </div>
+        </div>
+      )}
+
       {/* 医疗伤病 + 实时体能状态条 */}
       <div className="rounded-xl bg-black/45 border border-white/10 p-3 space-y-2 text-xs">
         <div className="flex items-center justify-between gap-2">
@@ -467,20 +488,21 @@ const PlayerPanelContent: React.FC<{
         </div>
       </div>
 
-      {/* 3 页签切换：概览与雷达 | 2K 徽章与热区 | 体系契合与合同 */}
-      <div className="grid grid-cols-3 p-0.5 rounded-lg bg-black/50 border border-white/10 text-xs">
+      {/* 4 页签切换：概览 | 2K 徽章 | 体系合同 | 年代对比 */}
+      <div className="grid grid-cols-4 p-0.5 rounded-lg bg-black/50 border border-white/10 text-[11px]">
         {(
           [
-            { id: 'overview', label: '概览与雷达' },
-            { id: 'badges', label: `2K 徽章 (${player.traits.length})` },
-            { id: 'fit', label: '体系与合同' },
+            { id: 'overview', label: '概览雷达' },
+            { id: 'badges', label: `徽章(${player.traits.length})` },
+            { id: 'fit', label: '体系合同' },
+            { id: 'era', label: '年代对比' },
           ] as const
         ).map((tab) => (
           <button
             key={tab.id}
             type="button"
             onClick={() => setSubTab(tab.id)}
-            className={`h-8 rounded-md cursor-pointer transition-colors ${
+            className={`h-8 rounded-md cursor-pointer transition-colors px-1 truncate ${
               subTab === tab.id
                 ? 'bg-[var(--accent-gold-soft)] text-[var(--accent-gold-hover)] font-semibold border border-[var(--border-gold)]/50'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -922,11 +944,18 @@ const PlayerPanelContent: React.FC<{
           </div>
         </div>
       )}
+      {/* ===== 子页签 4：跨年代版本对比（如 10热火 / 15骑士 / 18湖人 / 26费城 詹姆斯） ===== */}
+      {subTab === 'era' && (
+        <CrossEraComparePanel
+          englishName={player.englishName}
+          playerNameZh={player.name}
+          currentPlayer={player}
+          currentSeasonYear={league.seasonYear}
+        />
+      )}
     </div>
   );
 };
-
-/* ================= 3. NBA 历史名宿档案视图 ================= */
 const LegendPanelContent: React.FC<{ legendId: string }> = ({ legendId }) => {
   const legend = HISTORICAL_PLAYERS.find((l) => l.id === legendId);
   if (!legend) return <p className="text-sm text-[var(--text-secondary)]">未找到名宿档案</p>;
@@ -994,6 +1023,13 @@ const LegendPanelContent: React.FC<{ legendId: string }> = ({ legendId }) => {
       </div>
 
       <p className="text-xs leading-6 text-[var(--text-secondary)] m-0">{legend.scoutingBio}</p>
+
+      {/* 名宿跨年代赛季版本对比（1979–2019 真实单季档案） */}
+      <CrossEraComparePanel
+        englishName={legend.englishName}
+        playerNameZh={legend.name}
+      />
+
       <div className="text-[11px] text-[var(--text-muted)] pt-2 border-t border-white/10">
         效力球队：{legend.teamsPlayed.join(' → ')}
       </div>

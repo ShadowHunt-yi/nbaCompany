@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { getPlayerPortraitUrl } from '@/data/playerMedia';
+import { ensureAllHistoryPortraitIndex, getPlayerPortraitUrl } from '@/data/playerMedia';
 
 export type PlayerAvatarSize = 'xs' | 'sm' | 'md' | 'lg' | 'xl';
 
@@ -48,6 +48,7 @@ export const PlayerAvatar: React.FC<PlayerAvatarProps> = React.memo(
     className = '',
     allowCdnFallback = true,
   }) => {
+    const [indexRevision, setIndexRevision] = useState(0);
     const url = getPlayerPortraitUrl(englishName, allowCdnFallback);
     const [failed, setFailed] = useState(false);
 
@@ -55,8 +56,23 @@ export const PlayerAvatar: React.FC<PlayerAvatarProps> = React.memo(
       setFailed(false);
     }, [url]);
 
+    // 若非本地球员（如 1984/1991/2002 历史年代球员）暂无同步命中，按需懒加载 5,198 人全历史索引补图
+    useEffect(() => {
+      if (!url && englishName && allowCdnFallback && indexRevision === 0) {
+        let active = true;
+        void ensureAllHistoryPortraitIndex().then(() => {
+          if (active) setIndexRevision(1);
+        });
+        return () => {
+          active = false;
+        };
+      }
+      return undefined;
+    }, [url, englishName, allowCdnFallback, indexRevision]);
+
     const sz = SIZE_META[size];
     const ring = getOvrRingClass(ovr);
+    const isPhotoJpg = Boolean(url && /\.jpe?g(\?|$)/i.test(url));
 
     return (
       <div
@@ -76,7 +92,11 @@ export const PlayerAvatar: React.FC<PlayerAvatarProps> = React.memo(
               loading="lazy"
               decoding="async"
               onError={() => setFailed(true)}
-              className="w-full h-full object-contain object-bottom pt-0.5 scale-[1.02]"
+              className={
+                isPhotoJpg
+                  ? 'w-full h-full object-cover object-top'
+                  : 'w-full h-full object-contain object-bottom pt-0.5 scale-[1.02]'
+              }
             />
             <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1/4 bg-gradient-to-t from-[#080B13]/85 to-transparent" />
           </>

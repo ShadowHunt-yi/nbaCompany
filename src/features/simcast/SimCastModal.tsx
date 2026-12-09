@@ -160,7 +160,16 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
       Object.values(league.players).filter((p) => p.teamId === awayTeam.id),
       league.currentDate
     );
-    return simulateFullGame(matchup.id, homeTeam, awayTeam, homeRoster, awayRoster, Date.now() % 100000);
+    return simulateFullGame(
+      matchup.id,
+      homeTeam,
+      awayTeam,
+      homeRoster,
+      awayRoster,
+      Date.now() % 100000,
+      undefined,
+      league.seasonYear
+    );
   });
 
   const serializeUserTactics = (t: typeof league.teams[string]['tactics']) =>
@@ -912,7 +921,8 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
       homeRoster,
       awayRoster,
       (matchup.id.length * 997 + (anchorIdx + 1) * 73 + (anchorEvent?.homeScore ?? 0) * 13 + (timeoutsUsed + 1) * 31) % 100000,
-      checkpoint
+      checkpoint,
+      league.seasonYear
     );
 
     const nextCursor = Math.min(Math.max(0, reSimmed.events.length - 1), anchorIdx + 1);

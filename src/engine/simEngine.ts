@@ -18,6 +18,7 @@ import {
   evaluateTeamPower,
   type LineupTacticsReport,
 } from './tacticsFit';
+import { getEraRulesProfile } from './eraRules';
 
 export type SimPlayType =
   | 'three-make'
@@ -404,9 +405,11 @@ export function simulateFullGame(
   homeRoster: Player[],
   awayRoster: Player[],
   seed: number,
-  checkpoint?: SimCheckpoint
+  checkpoint?: SimCheckpoint,
+  seasonYear = 2027
 ): FullGameSimulation {
   const rand = mulberry32(seed);
+  const eraRules = getEraRulesProfile(seasonYear);
 
   const homeTacticsReport = evaluateLineupTactics(homeTeam, homeRoster);
   const awayTacticsReport = evaluateLineupTactics(awayTeam, awayRoster);
@@ -630,7 +633,7 @@ export function simulateFullGame(
   let homeHasBall = lastCheckpointEvent ? resolveNextHomeHasBall(lastCheckpointEvent) : rand() > 0.5;
   let eventIdx = events.length;
 
-  const avgPace = (homeTeam.tactics.pace + awayTeam.tactics.pace) / 2;
+  const avgPace = Math.max(45, Math.min(98, (homeTeam.tactics.pace + awayTeam.tactics.pace) / 2 + eraRules.eraPaceShift));
   const paceMultiplier = 1.11 - (avgPace / 100) * 0.31;
 
   // 真实 NBA 分段轮换状态机（参考 nba_api GameRotation Stint 模型：死球/官方暂停窗口换人 + 在场滞后稳定期，杜绝 12 秒一换的乱跳！）
@@ -998,7 +1001,8 @@ export function simulateFullGame(
     while (secLeft > 4) {
       const preHomeScore = homeScore;
       const preAwayScore = awayScore;
-      const shotClockStart: 24 | 14 = prevTransition.type === 'after-oreb' ? 14 : 24;
+      const shotClockStart: 24 | 14 =
+        prevTransition.type === 'after-oreb' ? eraRules.orbShotClockSeconds : 24;
       const rawElapsed = Math.round((11 + rand() * 7.5) * paceMultiplier);
       const unclampedElapsed =
         shotClockStart === 14 ? Math.max(4, Math.min(13, Math.round(rawElapsed * 0.68))) : rawElapsed;
@@ -1298,7 +1302,7 @@ export function simulateFullGame(
           commentary = `${shooter.name} 遭遇防守轮转包夹出现失误，球权易主。`;
         }
       } else {
-        // 2. 出手区域选择（结合球员倾向 + 进攻体系 + 进攻专注，校准至真实 NBA 3PA% ~39–43%）
+        // 2. 出手区域选择（结合球员倾向 + 进攻体系 + 进攻专注 + NBA 2K 时代三分规则缩放）
         const shooterThreeBias = shooter.tendencies.threePtPct / 100;
         let threeShare =
           shooterThreeBias * 0.44 +
@@ -1312,7 +1316,8 @@ export function simulateFullGame(
             : offTeam.tactics.offenseFocus === 'attack-paint'
               ? -0.09
               : 0);
-        threeShare = Math.max(0.1, Math.min(0.46, threeShare));
+        threeShare *= eraRules.threePointAttemptScale;
+        threeShare = Math.max(0.04, Math.min(0.46, threeShare));
 
         const defTeamInBonus = homeHasBall ? awayQuarterFouls >= 5 : homeQuarterFouls >= 5;
         const foulChance =
@@ -1420,6 +1425,8 @@ export function simulateFullGame(
             doubleTeamPenalty -
             effectiveFatiguePenalty -
             injuryOvrPenalty +
+            eraRules.threePointAccuracyBonus -
+            eraRules.handCheckPerimeterDefBonus * 0.65 +
             (defenderStamina < 55 ? 0.014 : 0);
 
           let threeBadgeNet = 0;
@@ -1582,7 +1589,8 @@ export function simulateFullGame(
               doubleTeamTeammateBonus -
               doubleTeamPenalty -
               effectiveFatiguePenalty -
-              injuryOvrPenalty +
+              injuryOvrPenalty -
+              (atRim ? eraRules.handCheckPerimeterDefBonus * 0.45 : eraRules.handCheckPerimeterDefBonus * 0.8) +
               (defenderStamina < 55 ? 0.015 : 0);
 
             let twoBadgeNet = 0;
@@ -2480,9 +2488,11 @@ export function simulateFastLeagueGame(
   awayTeam: Team,
   homeRoster: Player[],
   awayRoster: Player[],
-  seed: number
+  seed: number,
+  seasonYear = 2027
 ): { homeScore: number; awayScore: number; finalBoxScore: Record<string, PlayerBoxLine> } {
   const rand = mulberry32(seed);
+  const eraRules = getEraRulesProfile(seasonYear);
   const pickRotation = (team: Team, roster: Player[]) => {
     const healthy = roster.filter((p) => !p.injury || p.injury.playable);
     const ordered = (healthy.length >= 5 ? healthy : roster)
@@ -2537,7 +2547,7 @@ export function simulateFastLeagueGame(
   const awayPower = evaluateTeamPower(awayTeam, awayRoster);
   const hStr = homePower.powerRating + 1.8; // 主场微弱优势
   const aStr = awayPower.powerRating;
-  const avgPace = (homeTeam.tactics.pace + awayTeam.tactics.pace) / 2;
+  const avgPace = Math.max(45, Math.min(98, (homeTeam.tactics.pace + awayTeam.tactics.pace) / 2 + eraRules.eraPaceShift));
   const possBase = 90 + (avgPace - 65) * 0.25;
 
   const hExpected = 109 + (hStr - aStr) * 0.95 + (possBase - 92) * 0.45 + (rand() - 0.5) * 18;
@@ -2600,7 +2610,10 @@ export function simulateFastLeagueGame(
       const ftRate = Math.max(0.55, Math.min(0.93, 0.68 + (p.ratings.shooting - 68) * 0.0065));
       let ftm = Math.min(pts, Math.min(fta, Math.round(fta * ftRate)));
       const fgPts = Math.max(0, pts - ftm);
-      const threeRatio = Math.max(0.08, Math.min(0.58, (p.tendencies.threePtPct / 100) * 0.55));
+      const threeRatio = Math.max(
+        0.04,
+        Math.min(0.58, (p.tendencies.threePtPct / 100) * 0.55 * eraRules.threePointAttemptScale)
+      );
       const tpm = Math.min(Math.floor(fgPts / 3), Math.round((fgPts * threeRatio) / 3));
       const remAfterThree = Math.max(0, fgPts - tpm * 3);
       const twoMakes = Math.floor(remAfterThree / 2);

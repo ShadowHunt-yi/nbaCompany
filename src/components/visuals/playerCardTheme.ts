@@ -225,6 +225,7 @@ export interface UnifiedPlayerCardData {
   teamPrimaryHex: string;
   teamSecondaryHex: string;
   editionTag: string;
+  eraVersionTag?: string;
   serialCode: string;
   isLegend: boolean;
   isNBA75?: boolean;
@@ -299,7 +300,8 @@ export function buildCardDataFromPlayer(
     teamName: team ? `${team.city}${team.name}` : player.teamId,
     teamPrimaryHex: team?.colors.primary ?? '#D4AF37',
     teamSecondaryHex: team?.colors.secondary ?? '#F5E1A4',
-    editionTag: `${seasonLabel} SERIES`,
+    editionTag: player.eraVersionTag ? `${player.eraVersionTag} ERA` : `${seasonLabel} SERIES`,
+    eraVersionTag: player.eraVersionTag,
     serialCode: makeSerialCode(player.id, player.jersey),
     isLegend: false,
     rings: player.rings ?? 0,

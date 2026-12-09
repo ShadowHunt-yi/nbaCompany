@@ -70,6 +70,7 @@ import {
 } from '@/engine/draftRoom';
 import { createLegendsFantasyLeague } from '@/engine/legendsFantasy';
 import { createEraLeagueState, createRandomNbaUniverse } from '@/engine/eraGenerator';
+import { ensureStarEraTimelineLoaded } from '@/data/eraComparison';
 import { soundEngine } from '@/audio/soundEngine';
 import {
   resetSimWorker,
@@ -584,8 +585,10 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     const cleanGm = config.gmName.trim() || '总经理';
     let freshLeague: LeagueState;
     if (config.universe === 'era') {
+      await ensureStarEraTimelineLoaded();
       freshLeague = createEraLeagueState(config.startYear ?? 1991, config.teamId);
     } else if (config.universe === 'random-year') {
+      await ensureStarEraTimelineLoaded();
       freshLeague = createRandomNbaUniverse(config.teamId, 'random-year', config.seed);
     } else if (config.universe === 'parallel-chaos') {
       freshLeague = createRandomNbaUniverse(config.teamId, 'parallel-chaos', config.seed);
@@ -2192,7 +2195,9 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       away,
       homeRoster,
       awayRoster,
-      (Date.now() + gameNo * 97) % 100000
+      (Date.now() + gameNo * 97) % 100000,
+      undefined,
+      state.league.seasonYear
     );
     get().commitPlayoffSimResult(seriesId, sim);
     set({ quickSimResult: sim });
@@ -2503,7 +2508,9 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       away,
       homeRoster,
       awayRoster,
-      (Date.now() + target.id.length * 997) % 100000
+      (Date.now() + target.id.length * 997) % 100000,
+      undefined,
+      state.league.seasonYear
     );
 
     get().applySimulationResult(sim);
@@ -2594,7 +2601,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         nextPlayers,
         state.league.userTeamId,
         targetGp,
-        state.league.seasonYear * 1009 + targetGp * 53
+        state.league.seasonYear * 1009 + targetGp * 53,
+        state.league.seasonYear
       );
       nextTeams = aiSync.teams;
       nextPlayers = aiSync.players;

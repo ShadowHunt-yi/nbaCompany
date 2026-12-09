@@ -54,56 +54,82 @@ interface StarSpec {
   bio?: string;
 }
 
-function makeRatings(ovr: number, pos: Position, seed: number): PlayerRatings {
+/** 2026–27 现役标志球星定制六维画像（如 41 岁老将詹姆斯、38 岁库里/杜兰特、31 岁约基奇/字母哥，与 2010/2015/2018 历史巅峰版本形成鲜明跨年代区分！） */
+const MODERN_ICON_RATINGS_2026: Record<string, PlayerRatings> = {
+  'lebron-james': { finishing: 86, shooting: 88, playmaking: 93, defense: 76, rebounding: 82, athleticism: 75 },
+  'stephen-curry': { finishing: 82, shooting: 99, playmaking: 90, defense: 74, rebounding: 67, athleticism: 80 },
+  'kevin-durant': { finishing: 88, shooting: 96, playmaking: 83, defense: 81, rebounding: 80, athleticism: 78 },
+  'james-harden': { finishing: 78, shooting: 87, playmaking: 94, defense: 71, rebounding: 74, athleticism: 74 },
+  'nikola-jokic': { finishing: 97, shooting: 89, playmaking: 98, defense: 82, rebounding: 97, athleticism: 79 },
+  giannis: { finishing: 99, shooting: 73, playmaking: 89, defense: 92, rebounding: 96, athleticism: 96 },
+  'luka-doncic': { finishing: 92, shooting: 92, playmaking: 98, defense: 75, rebounding: 86, athleticism: 86 },
+  'victor-wembanyama': { finishing: 93, shooting: 85, playmaking: 81, defense: 99, rebounding: 96, athleticism: 93 },
+  'kawhi-leonard': { finishing: 87, shooting: 91, playmaking: 79, defense: 91, rebounding: 80, athleticism: 80 },
+  'anthony-davis': { finishing: 94, shooting: 76, playmaking: 75, defense: 97, rebounding: 96, athleticism: 87 },
+  'kyrie-irving': { finishing: 90, shooting: 93, playmaking: 89, defense: 74, rebounding: 66, athleticism: 83 },
+  sga: { finishing: 96, shooting: 90, playmaking: 91, defense: 89, rebounding: 76, athleticism: 94 },
+  'jimmy-butler': { finishing: 85, shooting: 80, playmaking: 85, defense: 86, rebounding: 76, athleticism: 78 },
+  'paul-george': { finishing: 82, shooting: 89, playmaking: 81, defense: 84, rebounding: 75, athleticism: 77 },
+};
+
+function makeRatings(ovr: number, pos: Position, seed: number, age?: number): PlayerRatings {
   const jitter = (offset: number) => ((seed * 17 + offset * 31) % 7) - 3;
   const clamp = (n: number) => Math.max(45, Math.min(99, Math.round(n)));
+  const vetAthPenalty = age !== undefined && age >= 35 ? Math.min(14, (age - 34) * 2.4) : 0;
+  let base: PlayerRatings;
   switch (pos) {
     case 'PG':
-      return {
+      base = {
         finishing: clamp(ovr - 2 + jitter(1)),
         shooting: clamp(ovr + 2 + jitter(2)),
         playmaking: clamp(ovr + 5 + jitter(3)),
         defense: clamp(ovr - 5 + jitter(4)),
         rebounding: clamp(ovr - 18 + jitter(5)),
-        athleticism: clamp(ovr + 1 + jitter(6)),
+        athleticism: clamp(ovr + 1 + jitter(6) - vetAthPenalty),
       };
+      break;
     case 'SG':
-      return {
+      base = {
         finishing: clamp(ovr + 1 + jitter(1)),
         shooting: clamp(ovr + 4 + jitter(2)),
         playmaking: clamp(ovr - 4 + jitter(3)),
         defense: clamp(ovr - 2 + jitter(4)),
         rebounding: clamp(ovr - 12 + jitter(5)),
-        athleticism: clamp(ovr + 3 + jitter(6)),
+        athleticism: clamp(ovr + 3 + jitter(6) - vetAthPenalty),
       };
+      break;
     case 'SF':
-      return {
+      base = {
         finishing: clamp(ovr + 1 + jitter(1)),
         shooting: clamp(ovr + 1 + jitter(2)),
         playmaking: clamp(ovr - 4 + jitter(3)),
         defense: clamp(ovr + 2 + jitter(4)),
         rebounding: clamp(ovr - 5 + jitter(5)),
-        athleticism: clamp(ovr + 2 + jitter(6)),
+        athleticism: clamp(ovr + 2 + jitter(6) - vetAthPenalty),
       };
+      break;
     case 'PF':
-      return {
+      base = {
         finishing: clamp(ovr + 3 + jitter(1)),
         shooting: clamp(ovr - 3 + jitter(2)),
         playmaking: clamp(ovr - 9 + jitter(3)),
         defense: clamp(ovr + 3 + jitter(4)),
         rebounding: clamp(ovr + 4 + jitter(5)),
-        athleticism: clamp(ovr + 1 + jitter(6)),
+        athleticism: clamp(ovr + 1 + jitter(6) - vetAthPenalty),
       };
+      break;
     case 'C':
-      return {
+      base = {
         finishing: clamp(ovr + 4 + jitter(1)),
         shooting: clamp(ovr - 10 + jitter(2)),
         playmaking: clamp(ovr - 12 + jitter(3)),
         defense: clamp(ovr + 5 + jitter(4)),
         rebounding: clamp(ovr + 7 + jitter(5)),
-        athleticism: clamp(ovr - 4 + jitter(6)),
+        athleticism: clamp(ovr - 4 + jitter(6) - vetAthPenalty),
       };
+      break;
   }
+  return base;
 }
 
 function makeStats(ovr: number, pos: Position, role: PlayerRole) {
@@ -1279,7 +1305,8 @@ function buildInitialPlayers(): Record<string, Player> {
       const annualSalaries = Array.from({ length: spec.years }, (_, y) =>
         Math.round(salary * Math.pow(1.05, y))
       );
-      const ratings = makeRatings(spec.ovr, spec.pos, teamIndex * 13 + idx);
+      const ratings =
+        MODERN_ICON_RATINGS_2026[spec.id] ?? makeRatings(spec.ovr, spec.pos, teamIndex * 13 + idx, spec.age);
       const durability = Math.max(
         68,
         Math.min(
@@ -1337,6 +1364,7 @@ function buildInitialPlayers(): Record<string, Player> {
           isOneYearBirdConsent: spec.oneYearBird,
         },
         stats: makeStats(spec.ovr, spec.pos, role),
+        eraVersionTag: '2026–27',
         bio:
           spec.bio ??
           `${INITIAL_TEAMS[teamId].name} 2026–27 赛季核心主力，兼具稳定的攻防输出与明确战术定位。`,
@@ -1410,7 +1438,7 @@ function buildInitialPlayers(): Record<string, Player> {
       const years = 1 + (seed % 3);
       const id = `${teamId.toLowerCase()}-rot-${i + 1}`;
       const role: PlayerRole = i < 3 ? 'rotation' : age <= 22 ? 'prospect' : 'bench';
-      const ratings = makeRatings(ovr, pos, seed);
+      const ratings = makeRatings(ovr, pos, seed, age);
       const baseTraitIds = i === 0 ? ['three_and_d', 'set_shot'] : i === 1 ? ['spark_plug'] : i === 2 ? ['glass_cleaner'] : [];
 
       players[id] = {
@@ -1445,6 +1473,7 @@ function buildInitialPlayers(): Record<string, Player> {
           isOneYearBirdConsent: years === 1 && i === 2,
         },
         stats: makeStats(ovr, pos, role),
+        eraVersionTag: '2026–27',
         bio: `${INITIAL_TEAMS[teamId].name} 2026–27 赛季现役轮换拼图，提供可靠的替补火力与防守能量。`,
       };
     }
@@ -1550,9 +1579,9 @@ const INITIAL_PROSPECTS: DraftProspect[] = [
     archetype: '传统吃饼护框中锋', strengths: ['前场篮板嗅觉', '护框封盖', '挡拆掩护扎实'], weaknesses: ['罚球与外线射程'], comparison: '杰伦·杜伦',
   },
   {
-    id: 'prospect-2027-7', name: '卢卡·米利契奇', englishName: 'Luka Milicic', age: 19, position: 'PF', height: '2.08m',
-    schoolOrTeam: '贝尔格莱德游击队', projectedPick: 7, scoutedPct: 42, ovrRange: [74, 81], potRange: [86, 92],
-    archetype: '欧洲组织空间前锋', strengths: ['高位手递手发牌', '外线高炮台', '球商极高'], weaknesses: ['横移速度偏慢'], comparison: '弗朗茨·瓦格纳 / 库科奇',
+    id: 'prospect-2027-7', name: '米卡·穆里宁', englishName: 'Miikka Muurinen', age: 19, position: 'PF', height: '2.11m',
+    schoolOrTeam: '芬兰 / 阿肯色大学', projectedPick: 7, scoutedPct: 42, ovrRange: [75, 82], potRange: [88, 94],
+    archetype: '北欧空间高炮台锋线', strengths: ['2.11 米顶配机动性', '外线空间高炮台', '转换空接终结'], weaknesses: ['对抗核心力量待加强'], comparison: '劳里·马尔卡宁 / 弗朗茨·瓦格纳',
   },
   {
     id: 'prospect-2027-8', name: '迪伦·明戈', englishName: 'Dylan Mingo', age: 19, position: 'PG', height: '1.96m',

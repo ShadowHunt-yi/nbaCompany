@@ -68,10 +68,10 @@ describe('Static Audit Regression Suite (P0/P1/P2 Invariants)', () => {
       }
     }
 
-    // 世代后缀回退查找验证（Ron Holland II -> ronald-holland.jpg / bio meta）
+    // 世代后缀回退查找验证（Ron Holland II -> ronald-holland.png 官方透明 PNG / bio meta）
     expect(getPlayerBioMeta('Ron Holland II')).not.toBeNull();
     expect(getPlayerBioMeta("D'Angelo Russell")).not.toBeNull();
-    expect(getPlayerPortraitUrl('Ron Holland II', false)).toBe('/assets/players/ronald-holland.jpg');
+    expect(getPlayerPortraitUrl('Ron Holland II', false)).toBe('/assets/players/ronald-holland.png');
   });
 
   it('P1-1: Legend-tier badges strictly outscore HOF-tier badges in evaluatePlayerValue', () => {
@@ -492,12 +492,12 @@ describe('Static Audit Regression Suite (P0/P1/P2 Invariants)', () => {
   });
 
   it('Wave 1–3 Regression: Fixed NBA person IDs, era/random jersey dedup, and Legend PlayerCard2K team & badge truth', () => {
-    // 1. 修复后的 5 名名宿/自由球员头像解析精确验证（本地离线优先，无本地则精准命中修正后的官方 NBA person ID）
-    expect(getPlayerPortraitUrl('Patrick Ewing', true)).toContain('/121.png');
+    // 1. 升级后的 5 名名宿/自由球员头像解析精确验证（全部已离线落地至本地高清头像库，含维基/BBGM 经典老照片与官方透明 PNG）
+    expect(getPlayerPortraitUrl('Patrick Ewing', true)).toBe('/assets/players/legend-patrickewing.jpg');
     expect(getPlayerPortraitUrl('Nick Smith Jr.', true)).toBe('/assets/players/nick-smith-jr.png');
-    expect(getPlayerPortraitUrl('Darnell Hillman', true)).toContain('/77028.png');
-    expect(getPlayerPortraitUrl('Chris Ford', true)).toContain('/76733.png');
-    expect(getPlayerPortraitUrl('Eddie Johnson', true)).toContain('/698.png');
+    expect(getPlayerPortraitUrl('Darnell Hillman', true)).toBe('/assets/players/darnell-hillman.jpg');
+    expect(getPlayerPortraitUrl('Chris Ford', true)).toBe('/assets/players/chris-ford.jpg');
+    expect(getPlayerPortraitUrl('Eddie Johnson', true)).toBe('/assets/players/eddie-johnson.jpg');
 
     // 2. 历史纪元（1984）与随机平行宇宙均保证 30 队队内零重复球衣号码
     const era84 = createEraLeagueState(1984, 'CHI');

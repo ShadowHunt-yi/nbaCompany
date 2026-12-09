@@ -13,7 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import type { BadgeTier } from '@/domain';
-import { getPlayerPortraitUrl } from '@/data/playerMedia';
+import { ensureAllHistoryPortraitIndex, getPlayerPortraitUrl } from '@/data/playerMedia';
 import { resolveSignatureProfile } from '@/features/simcast/signatureProfiles';
 import { exportPlayerCardPng } from '@/utils/playerCardExport';
 import { TeamLogo } from './TeamLogo';
@@ -62,12 +62,29 @@ export const PlayerCard2K: React.FC<PlayerCard2KProps> = React.memo(
   }) => {
     const tiltRef = useRef<HTMLDivElement>(null);
     const glareRef = useRef<HTMLDivElement>(null);
-    const portraitUrl = getPlayerPortraitUrl(data.englishName, true);
+    const [historyIdxTick, setHistoryIdxTick] = useState(0);
+    const portraitUrl = useMemo(
+      () => getPlayerPortraitUrl(data.englishName, true),
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      [data.englishName, historyIdxTick]
+    );
+    const isPhotoPortrait = Boolean(portraitUrl && /\.jpe?g(\?|$)/i.test(portraitUrl));
     const [imgFailed, setImgFailed] = useState(false);
 
     useEffect(() => {
       setImgFailed(false);
     }, [portraitUrl]);
+
+    useEffect(() => {
+      if (portraitUrl || !data.englishName) return;
+      let cancelled = false;
+      void ensureAllHistoryPortraitIndex().then(() => {
+        if (!cancelled) setHistoryIdxTick((v) => v + 1);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }, [portraitUrl, data.englishName]);
 
     const theme = useMemo(() => getPlayerCardTheme(data.ovr), [data.ovr]);
     const sig = useMemo(
@@ -195,6 +212,11 @@ export const PlayerCard2K: React.FC<PlayerCard2KProps> = React.memo(
 
                 <div className="flex flex-col items-end gap-1">
                   <div className="flex items-center gap-1">
+                    {data.eraVersionTag && (
+                      <span className="text-[8px] px-1.5 py-0.5 rounded bg-black/70 border border-white/25 text-slate-100 font-mono-code font-bold">
+                        {data.eraVersionTag}
+                      </span>
+                    )}
                     {data.isNBA75 && (
                       <span className="text-[8px] px-1.5 py-0.5 rounded bg-[var(--accent-gold-soft)] border border-[var(--border-gold)] text-[var(--accent-gold-hover)] font-bold">
                         75大
@@ -230,16 +252,31 @@ export const PlayerCard2K: React.FC<PlayerCard2KProps> = React.memo(
               {/* 中央真实大头照舞台（独立绝对定位层，顶部留足净空绝不截断头顶与发型！） */}
               <div className="pointer-events-none absolute inset-x-0 top-2.5 bottom-[114px] z-[6] flex items-end justify-center overflow-hidden">
                 {portraitUrl && !imgFailed ? (
-                  <img
-                    src={portraitUrl}
-                    alt={data.name}
-                    loading="lazy"
-                    decoding="async"
-                    draggable={false}
-                    onError={() => setImgFailed(true)}
-                    className="max-h-full max-w-[92%] h-[168px] w-auto object-contain object-bottom drop-shadow-[0_10px_18px_rgba(0,0,0,0.85)] group-hover:scale-[1.03] transition-transform duration-300"
-                    crossOrigin={portraitUrl.startsWith('http') ? 'anonymous' : undefined}
-                  />
+                  isPhotoPortrait ? (
+                    <div className="w-[144px] h-[164px] rounded-t-full overflow-hidden border border-white/15 shadow-[0_10px_22px_rgba(0,0,0,0.85)]">
+                      <img
+                        src={portraitUrl}
+                        alt={data.name}
+                        loading="lazy"
+                        decoding="async"
+                        draggable={false}
+                        onError={() => setImgFailed(true)}
+                        className="w-full h-full object-cover object-top group-hover:scale-[1.03] transition-transform duration-300"
+                        crossOrigin={portraitUrl.startsWith('http') ? 'anonymous' : undefined}
+                      />
+                    </div>
+                  ) : (
+                    <img
+                      src={portraitUrl}
+                      alt={data.name}
+                      loading="lazy"
+                      decoding="async"
+                      draggable={false}
+                      onError={() => setImgFailed(true)}
+                      className="max-h-full max-w-[92%] h-[168px] w-auto object-contain object-bottom drop-shadow-[0_10px_18px_rgba(0,0,0,0.85)] group-hover:scale-[1.03] transition-transform duration-300"
+                      crossOrigin={portraitUrl.startsWith('http') ? 'anonymous' : undefined}
+                    />
+                  )
                 ) : (
                   <div className="h-[130px] flex items-center justify-center font-display text-5xl font-black text-white/20">
                     {data.jersey !== undefined ? `#${data.jersey}` : data.teamAbbr}
@@ -442,15 +479,29 @@ export const PlayerCard2K: React.FC<PlayerCard2KProps> = React.memo(
                 {/* 中央英雄肖像区（绝对定位层：顶部净空独立于右上徽章数量，彻底杜绝头顶被裁切！） */}
                 <div className="pointer-events-none absolute inset-x-0 top-3 bottom-[168px] z-[6] flex items-end justify-center overflow-hidden">
                   {portraitUrl && !imgFailed ? (
-                    <img
-                      src={portraitUrl}
-                      alt={data.name}
-                      decoding="async"
-                      draggable={false}
-                      onError={() => setImgFailed(true)}
-                      className="max-h-[92%] max-w-[92%] h-[232px] w-auto object-contain object-bottom translate-x-1 drop-shadow-[0_14px_24px_rgba(0,0,0,0.92)]"
-                      crossOrigin={portraitUrl.startsWith('http') ? 'anonymous' : undefined}
-                    />
+                    isPhotoPortrait ? (
+                      <div className="w-[206px] h-[228px] rounded-t-full overflow-hidden border border-white/15 shadow-[0_14px_26px_rgba(0,0,0,0.92)]">
+                        <img
+                          src={portraitUrl}
+                          alt={data.name}
+                          decoding="async"
+                          draggable={false}
+                          onError={() => setImgFailed(true)}
+                          className="w-full h-full object-cover object-top"
+                          crossOrigin={portraitUrl.startsWith('http') ? 'anonymous' : undefined}
+                        />
+                      </div>
+                    ) : (
+                      <img
+                        src={portraitUrl}
+                        alt={data.name}
+                        decoding="async"
+                        draggable={false}
+                        onError={() => setImgFailed(true)}
+                        className="max-h-[92%] max-w-[92%] h-[232px] w-auto object-contain object-bottom translate-x-1 drop-shadow-[0_14px_24px_rgba(0,0,0,0.92)]"
+                        crossOrigin={portraitUrl.startsWith('http') ? 'anonymous' : undefined}
+                      />
+                    )
                   ) : (
                     <div className="h-[200px] flex items-center justify-center font-display text-7xl font-black text-white/15">
                       {data.jersey !== undefined ? `#${data.jersey}` : data.teamAbbr}

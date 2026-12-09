@@ -179,6 +179,26 @@ export interface Player {
   onTradeBlock?: boolean;
   /** 季中交易新加盟磨合倒计时（10 → 0 场，期间体系熟练度由 86% 线性爬坡回 100%） */
   integrationGamesLeft?: number;
+  /** 年代版本标签（如 '2015–16' / '1991–92' / '2026–27'），直观区分同一球星在不同年代的属性与打法 */
+  eraVersionTag?: string;
+  /** 历史真实赛季统计基线与开源数据出处（FiveThirtyEight CC-BY 4.0 / NBA Stats） */
+  historicalBaseline?: PlayerHistoricalBaseline;
+}
+
+export interface PlayerHistoricalBaseline {
+  seasonLabel: string;
+  teamAbbr: string;
+  age: number;
+  gp: number;
+  mpg: number;
+  ppg: number;
+  rpg: number;
+  apg: number;
+  tsPct: number;
+  threePct: number;
+  usgPct: number;
+  raptorWar: number;
+  dataSource: string;
 }
 
 export interface PlayerCareerSeason {

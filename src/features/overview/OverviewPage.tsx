@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { evaluatePlayerValue, formatMoney, getTeamPayroll, type Position } from '@/domain';
 import { HISTORICAL_PLAYERS, HISTORICAL_PLAYERS_BY_TEAM } from '@/data/historicalPlayers';
+import { getEraRulesProfile } from '@/engine/eraRules';
 import { useGameStore } from '@/store/useGameStore';
 import { SalaryCapBar } from '@/components/charts/SalaryCapBar';
 import { Term } from '@/components/glossary/Term';
@@ -58,6 +59,7 @@ export const OverviewPage: React.FC = () => {
   const [inspectedCard, setInspectedCard] = useState<UnifiedPlayerCardData | null>(null);
 
   const team = league.teams[league.userTeamId];
+  const eraRules = useMemo(() => getEraRulesProfile(league.seasonYear), [league.seasonYear]);
   const payroll = useMemo(() => getTeamPayroll(team.id, league), [league, team.id]);
 
   const roster = useMemo(
@@ -262,6 +264,33 @@ export const OverviewPage: React.FC = () => {
             <p className="text-xs sm:text-sm leading-relaxed text-[var(--text-secondary)] max-w-2xl m-0">
               {team.franchiseSummary}
             </p>
+
+            {/* 当前年代规则引擎徽标条（NBA 2K MyNBA Eras 规则实时生效可视化） */}
+            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+              <span
+                title={eraRules.summary}
+                className="px-2 py-0.5 rounded-md text-[10px] font-mono-code font-bold bg-black/55 border border-[var(--border-gold)]/55 text-[var(--accent-gold-hover)]"
+              >
+                时代规则 · {eraRules.eraNameZh}
+              </span>
+              {eraRules.ruleChips.map((chip) => (
+                <span
+                  key={chip.label}
+                  title={chip.detail}
+                  className={`px-2 py-0.5 rounded-md text-[10px] font-mono-code border ${
+                    chip.tone === 'red'
+                      ? 'bg-[#EB5E5E]/14 border-[#EB5E5E]/35 text-[#FCA5A5]'
+                      : chip.tone === 'green'
+                        ? 'bg-[#3FD085]/14 border-[#3FD085]/35 text-[#6EE7A8]'
+                        : chip.tone === 'blue'
+                          ? 'bg-[#5896F7]/14 border-[#5896F7]/35 text-[#93C5FD]'
+                          : 'bg-[var(--accent-gold-soft)]/45 border-[var(--border-gold)]/45 text-[var(--accent-gold-hover)]'
+                  }`}
+                >
+                  {chip.label}
+                </span>
+              ))}
+            </div>
 
             {/* 悬浮胶囊 KPI 标尺 */}
             <div className="flex flex-wrap items-center gap-2.5 pt-1">

@@ -31,6 +31,7 @@ import {
 } from './livingLeague';
 import { createDraftRoomWithPicks, executeDraftRoomPick, generateModernProspectClass } from './draftRoom';
 import { buildHistoricalDraftClass } from './eraGenerator';
+import { getRuleEvolutionMilestone } from './eraRules';
 import { canPlayerPlaySlot } from './tacticsFit';
 
 export { advanceMentorships };
@@ -191,7 +192,7 @@ export function simRegularSeasonToPlayoffs(league: LeagueState): LeagueState {
     }
     const hr = Object.values(nextPlayers).filter((p) => p.teamId === home.id);
     const ar = Object.values(nextPlayers).filter((p) => p.teamId === away.id);
-    const sim = simulateFastLeagueGame(home, away, hr, ar, simSeed++);
+    const sim = simulateFastLeagueGame(home, away, hr, ar, simSeed++, league.seasonYear);
     const homeWon = sim.homeScore > sim.awayScore;
     nextTeams[home.id] = {
       ...home,
@@ -219,7 +220,8 @@ export function simRegularSeasonToPlayoffs(league: LeagueState): LeagueState {
     nextPlayers,
     null,
     82,
-    league.seasonYear * 4093 + 97
+    league.seasonYear * 4093 + 97,
+    league.seasonYear
   );
   nextTeams = conserved.teams;
   nextPlayers = conserved.players;
@@ -255,7 +257,9 @@ export function simRegularSeasonToPlayoffs(league: LeagueState): LeagueState {
         away,
         hr,
         ar,
-        Math.abs(league.seasonYear * 97 + tagHash) % 100000
+        Math.abs(league.seasonYear * 97 + tagHash) % 100000,
+        undefined,
+        league.seasonYear
       );
       // 将附加赛产生的伤病与疲劳同步落地至季后赛名单，确保附加赛激战真实消耗球员状态
       const injMap = new Map(r.newInjuries.map((item) => [item.playerId, item.injury]));
@@ -536,7 +540,9 @@ export function simulatePlayoffRound(league: LeagueState, seedBase: number): {
         away,
         homeRoster,
         awayRoster,
-        seedBase + i * 37 + gameNo * 13
+        seedBase + i * 37 + gameNo * 13,
+        undefined,
+        league.seasonYear
       );
 
       // 季后赛逐场同步结算新伤病、旧伤康复倒计时与疲劳度（不再跨场满血重置！）
@@ -1401,6 +1407,19 @@ export function draftAndStartNextSeason(rawLeague: LeagueState, prospectId?: str
       ? buildHistoricalDraftClass(nextYear, undefined, existingEnglishNames)
       : generateModernProspectClass(nextYear, 12, existingEnglishNames);
 
+  const ruleMilestone = getRuleEvolutionMilestone(nextYear);
+  const ruleNews = ruleMilestone
+    ? [
+        {
+          id: `news-rule-era-${nextYear}`,
+          date: `${nextYear - 1}-10-22`,
+          category: 'record' as const,
+          headline: ruleMilestone.headline,
+          detail: ruleMilestone.detail,
+        },
+      ]
+    : [];
+
   const nextLeague: LeagueState = {
     ...league,
     seasonYear: nextYear,
@@ -1428,9 +1447,22 @@ export function draftAndStartNextSeason(rawLeague: LeagueState, prospectId?: str
     ownerGoals: [],
     lastWeekRecap: null,
     hallOfFame: [...newlyRetired, ...league.hallOfFame],
-    leagueNews: [...retireNews, ...league.leagueNews].slice(0, 40),
+    leagueNews: [...ruleNews, ...retireNews, ...league.leagueNews].slice(0, 40),
     freeAgents: [],
     inbox: [
+      ...(ruleMilestone
+        ? [
+            {
+              id: `inbox-rule-era-${nextYear}`,
+              date: `${nextYear - 1}-10-22`,
+              category: 'owner' as const,
+              title: ruleMilestone.headline,
+              body: ruleMilestone.detail,
+              read: false,
+              resolved: true,
+            },
+          ]
+        : []),
       {
         id: `inbox-new-season-${nextYear}`,
         date: `${nextYear - 1}-10-22`,

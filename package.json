@@ -10,6 +10,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "build:models": "node scripts/build_models.mjs",
+    "sync:eras": ".venv/bin/python scripts/build_era_snapshots.py",
+    "sync:portraits": "node scripts/sync_player_portraits.mjs",
     "sync:nba": ".venv/bin/python scripts/sync_nba_data.py --source auto --season 2026-27 --include-history-index",
     "sync:nba:bdl": ".venv/bin/python scripts/sync_nba_data.py --source balldontlie --season 2026-27 --include-history-index"
   },

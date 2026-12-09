@@ -29,6 +29,7 @@ import {
 } from '@/engine/freeAgency';
 import { getSuggestedExtensionSalary } from '@/engine/livingLeague';
 import { TeamLogo } from '@/components/visuals/TeamLogo';
+import { PlayerAvatar } from '@/components/visuals/PlayerAvatar';
 import { PlayerCard2K, PlayerCardInspectorModal } from '@/components/visuals/PlayerCard2K';
 import {
   buildCardDataFromPlayer,
@@ -343,15 +344,23 @@ export const DraftPage: React.FC = () => {
                         key={pr.id}
                         className="rounded-lg bg-[var(--bg-deep)]/90 border border-white/10 p-2.5 flex items-center justify-between gap-2 text-xs"
                       >
-                        <div className="min-w-0">
-                          <div className="font-semibold text-[var(--text-primary)] truncate">
-                            #{pr.projectedPick} {pr.name}{' '}
-                            <span className="text-[10px] text-[var(--text-muted)]">
-                              {pr.position} · {pr.age}岁
-                            </span>
-                          </div>
-                          <div className="text-[10px] text-[var(--text-secondary)] truncate">
-                            OVR {pr.ovrRange[0]}–{pr.ovrRange[1]} · 潜力 {pr.potRange[0]}–{pr.potRange[1]}
+                        <div className="flex items-center gap-2 min-w-0">
+                          <PlayerAvatar
+                            englishName={pr.englishName}
+                            name={pr.name}
+                            size="sm"
+                            accentColor="#D4AF37"
+                          />
+                          <div className="min-w-0">
+                            <div className="font-semibold text-[var(--text-primary)] truncate">
+                              #{pr.projectedPick} {pr.name}{' '}
+                              <span className="text-[10px] text-[var(--text-muted)]">
+                                {pr.position} · {pr.age}岁
+                              </span>
+                            </div>
+                            <div className="text-[10px] text-[var(--text-secondary)] truncate">
+                              OVR {pr.ovrRange[0]}–{pr.ovrRange[1]} · 潜力 {pr.potRange[0]}–{pr.potRange[1]}
+                            </div>
                           </div>
                         </div>
                         {isUserOnClock && (
@@ -521,20 +530,28 @@ export const DraftPage: React.FC = () => {
                   className="rounded-lg bg-[var(--bg-deep)]/75 border border-[var(--border-subtle)] p-3.5 space-y-2.5"
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="font-display text-sm font-bold px-1.5 py-0.5 rounded bg-[var(--accent-gold-soft)] text-[var(--accent-gold-hover)]">
-                          预测 #{pr.projectedPick}
-                        </span>
-                        <span className="font-semibold text-sm text-[var(--text-primary)]">
-                          {pr.name}
-                        </span>
-                        <span className="text-xs text-[var(--text-muted)]">
-                          {pr.position} · {pr.age}岁
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
-                        {pr.englishName} · {pr.schoolOrTeam} · {pr.height} · 模板：{pr.comparison}
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <PlayerAvatar
+                        englishName={pr.englishName}
+                        name={pr.name}
+                        size="md"
+                        accentColor="#D4AF37"
+                      />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-display text-sm font-bold px-1.5 py-0.5 rounded bg-[var(--accent-gold-soft)] text-[var(--accent-gold-hover)]">
+                            预测 #{pr.projectedPick}
+                          </span>
+                          <span className="font-semibold text-sm text-[var(--text-primary)]">
+                            {pr.name}
+                          </span>
+                          <span className="text-xs text-[var(--text-muted)]">
+                            {pr.position} · {pr.age}岁
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 truncate">
+                          {pr.englishName} · {pr.schoolOrTeam} · {pr.height} · 模板：{pr.comparison}
+                        </div>
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
@@ -848,13 +865,21 @@ export const DraftPage: React.FC = () => {
                     key={b.id}
                     className="rounded-xl bg-black/45 border border-white/10 p-3 flex items-center justify-between gap-2"
                   >
-                    <div className="min-w-0">
-                      <div className="font-semibold text-sm text-[var(--text-primary)] truncate">
-                        {b.name}{' '}
-                        <span className="text-[var(--accent-gold)] font-display">OVR {b.ovr}</span>
-                      </div>
-                      <div className="text-[11px] text-[var(--text-secondary)] truncate">
-                        {b.position} · {b.age}岁 · {b.archetype}
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <PlayerAvatar
+                        englishName={b.englishName}
+                        name={b.name}
+                        size="sm"
+                        accentColor="#3FD085"
+                      />
+                      <div className="min-w-0">
+                        <div className="font-semibold text-sm text-[var(--text-primary)] truncate">
+                          {b.name}{' '}
+                          <span className="text-[var(--accent-gold)] font-display">OVR {b.ovr}</span>
+                        </div>
+                        <div className="text-[11px] text-[var(--text-secondary)] truncate">
+                          {b.position} · {b.age}岁 · {b.archetype}
+                        </div>
                       </div>
                     </div>
                     <Button
@@ -918,25 +943,33 @@ export const DraftPage: React.FC = () => {
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-display text-lg font-bold text-[var(--accent-gold)] tabular-nums">
-                              {fa.ovr}
-                            </span>
-                            <span className="font-semibold text-sm text-[var(--text-primary)]">
-                              {fa.name}
-                            </span>
-                            <span className="text-xs text-[var(--text-muted)]">
-                              {fa.position} · {fa.age}岁 · 潜力 {fa.pot}
-                            </span>
-                            {isOwnRfa && (
-                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--accent-gold)] text-[#090C12] font-bold">
-                                本队 RFA · 已开 <Term id="qualifying-offer">QO</Term>
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <PlayerAvatar
+                            englishName={fa.englishName}
+                            name={fa.name}
+                            size="md"
+                            accentColor={isOwnRfa ? '#D4AF37' : team.colors.primary}
+                          />
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-display text-lg font-bold text-[var(--accent-gold)] tabular-nums">
+                                {fa.ovr}
                               </span>
-                            )}
-                          </div>
-                          <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
-                            {fa.englishName} · {fa.archetype}
+                              <span className="font-semibold text-sm text-[var(--text-primary)]">
+                                {fa.name}
+                              </span>
+                              <span className="text-xs text-[var(--text-muted)]">
+                                {fa.position} · {fa.age}岁 · 潜力 {fa.pot}
+                              </span>
+                              {isOwnRfa && (
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--accent-gold)] text-[#090C12] font-bold">
+                                  本队 RFA · 已开 <Term id="qualifying-offer">QO</Term>
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 truncate">
+                              {fa.englishName} · {fa.archetype}
+                            </div>
                           </div>
                         </div>
 
@@ -1028,27 +1061,37 @@ export const DraftPage: React.FC = () => {
                     key={opt.playerId}
                     className="rounded-xl bg-black/45 border border-white/10 p-3.5 flex items-center justify-between gap-3"
                   >
-                    <div>
-                      <div className="flex items-center gap-2">
-                        {league.players[opt.playerId] ? (
-                          <button
-                            type="button"
-                            onClick={() => openPlayer(opt.playerId)}
-                            className="font-semibold text-sm text-[var(--text-primary)] hover:text-[var(--accent-gold-hover)] cursor-pointer transition-colors"
-                          >
-                            {opt.playerName}
-                          </button>
-                        ) : (
-                          <span className="font-semibold text-sm text-[var(--text-primary)]">
-                            {opt.playerName}
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      {league.players[opt.playerId] && (
+                        <PlayerAvatar
+                          englishName={league.players[opt.playerId].englishName}
+                          name={opt.playerName}
+                          size="sm"
+                          accentColor={team.colors.primary}
+                        />
+                      )}
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          {league.players[opt.playerId] ? (
+                            <button
+                              type="button"
+                              onClick={() => openPlayer(opt.playerId)}
+                              className="font-semibold text-sm text-[var(--text-primary)] hover:text-[var(--accent-gold-hover)] cursor-pointer transition-colors"
+                            >
+                              {opt.playerName}
+                            </button>
+                          ) : (
+                            <span className="font-semibold text-sm text-[var(--text-primary)]">
+                              {opt.playerName}
+                            </span>
+                          )}
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--accent-gold-soft)] text-[var(--accent-gold-hover)] font-mono-code">
+                            {opt.optionType === 'team' ? '球队选项 TO' : '球员选项 PO'}
                           </span>
-                        )}
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--accent-gold-soft)] text-[var(--accent-gold-hover)] font-mono-code">
-                          {opt.optionType === 'team' ? '球队选项 TO' : '球员选项 PO'}
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
-                        OVR {opt.ovr} · {opt.age}岁 · 下季选项年薪 {formatMoney(opt.salary)}
+                        </div>
+                        <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
+                          OVR {opt.ovr} · {opt.age}岁 · 下季选项年薪 {formatMoney(opt.salary)}
+                        </div>
                       </div>
                     </div>
 
@@ -1103,18 +1146,26 @@ export const DraftPage: React.FC = () => {
                     key={p.id}
                     className="rounded-xl bg-black/45 border border-white/10 p-3 flex items-center justify-between gap-2"
                   >
-                    <div className="min-w-0">
-                      <button
-                        type="button"
-                        onClick={() => openPlayer(p.id)}
-                        className="font-semibold text-sm text-[var(--text-primary)] hover:text-[var(--accent-gold-hover)] truncate block max-w-full cursor-pointer transition-colors"
-                      >
-                        {p.name}{' '}
-                        <span className="text-[var(--accent-gold)] font-display">OVR {p.ovr}</span>
-                      </button>
-                      <div className="text-[11px] text-[var(--text-secondary)]">
-                        {p.age}岁 · 现薪 {formatMoney(p.contract.currentSalary)}（余{' '}
-                        {p.contract.yearsRemaining} 年）
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <PlayerAvatar
+                        englishName={p.englishName}
+                        name={p.name}
+                        size="sm"
+                        accentColor={team.colors.primary}
+                      />
+                      <div className="min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => openPlayer(p.id)}
+                          className="font-semibold text-sm text-[var(--text-primary)] hover:text-[var(--accent-gold-hover)] truncate block max-w-full cursor-pointer transition-colors"
+                        >
+                          {p.name}{' '}
+                          <span className="text-[var(--accent-gold)] font-display">OVR {p.ovr}</span>
+                        </button>
+                        <div className="text-[11px] text-[var(--text-secondary)]">
+                          {p.age}岁 · 现薪 {formatMoney(p.contract.currentSalary)}（余{' '}
+                          {p.contract.yearsRemaining} 年）
+                        </div>
                       </div>
                     </div>
                     <Button

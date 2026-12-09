@@ -54,7 +54,8 @@ export function simulateConservingAiMatchups(
   players: Record<string, Player>,
   excludeTeamId: string | null,
   targetGamesPerTeam: number,
-  seedBase: number
+  seedBase: number,
+  seasonYear = 2027
 ): { teams: Record<string, Team>; players: Record<string, Player> } {
   const nextTeams = { ...teams };
   let nextPlayers = { ...players };
@@ -83,7 +84,7 @@ export function simulateConservingAiMatchups(
 
     const hRoster = rosterByTeam.get(home.id) ?? [];
     const aRoster = rosterByTeam.get(away.id) ?? [];
-    const sim = simulateFastLeagueGame(home, away, hRoster, aRoster, gameSeed * 73 + 17);
+    const sim = simulateFastLeagueGame(home, away, hRoster, aRoster, gameSeed * 73 + 17, seasonYear);
     gameSeed++;
 
     const homeWon = sim.homeScore > sim.awayScore;
@@ -616,7 +617,9 @@ export function advanceLeagueByTargetDate(
       away,
       homeRoster,
       awayRoster,
-      (state.seasonYear * 997 + gamesSimulated * 131 + g.id.length * 17) % 100000
+      (state.seasonYear * 997 + gamesSimulated * 131 + g.id.length * 17) % 100000,
+      undefined,
+      state.seasonYear
     );
 
     const homeWon = sim.homeScore > sim.awayScore;
@@ -700,7 +703,8 @@ export function advanceLeagueByTargetDate(
       nextPlayers,
       state.userTeamId,
       targetGp,
-      state.seasonYear * 1009 + targetGp * 37
+      state.seasonYear * 1009 + targetGp * 37,
+      state.seasonYear
     );
     syncedTeams = aiSync.teams;
     nextPlayers = aiSync.players;

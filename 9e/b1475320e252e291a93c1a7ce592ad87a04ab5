@@ -1,0 +1,288 @@
+.github/workflows/deploy-pages.yml
+  h_6984196a933a03 1-72
+.gitignore
+  h_6984196a933a03 1-7
+docs/DATA_PIPELINE.md
+  h_6984196a933a03 1-39
+docs/PROJECT_SPEC.md
+  h_6984196a933a03 1-658
+docs/engine-architecture.html
+  h_6984196a933a03 1-1337
+docs/trade-system-research.html
+  h_6984196a933a03 1-1696
+index.html
+  h_6984196a933a03 1-49
+package-lock.json
+  h_6984196a933a03 1-3434
+package.json
+  h_6984196a933a03 1-40
+public/assets/teams/ATL.svg
+  h_6984196a933a03 1-24
+public/assets/teams/BKN.svg
+  h_6984196a933a03 1-65
+public/assets/teams/BOS.svg
+  h_6984196a933a03 1-317
+public/assets/teams/CHA.svg
+  h_6984196a933a03 1-99
+public/assets/teams/CHI.svg
+  h_6984196a933a03 1-89
+public/assets/teams/CLE.svg
+  h_6984196a933a03 1-18
+public/assets/teams/DAL.svg
+  h_6984196a933a03 1-147
+public/assets/teams/DEN.svg
+  h_6984196a933a03 1-37
+public/assets/teams/DET.svg
+  h_6984196a933a03 1-75
+public/assets/teams/GSW.svg
+  h_6984196a933a03 1-34
+public/assets/teams/HOU.svg
+  h_6984196a933a03 1-4
+public/assets/teams/IND.svg
+  h_6984196a933a03 1-12
+public/assets/teams/LAC.svg
+  h_6984196a933a03 1-43
+public/assets/teams/LAL.svg
+  h_6984196a933a03 1-118
+public/assets/teams/MEM.svg
+  h_6984196a933a03 1-39
+public/assets/teams/MIA.svg
+  h_6984196a933a03 1-67
+public/assets/teams/MIL.svg
+  h_6984196a933a03 1-53
+public/assets/teams/MIN.svg
+  h_6984196a933a03 1-23
+public/assets/teams/NOP.svg
+  h_6984196a933a03 1-203
+public/assets/teams/NYK.svg
+  h_6984196a933a03 1-102
+public/assets/teams/OKC.svg
+  h_6984196a933a03 1-87
+public/assets/teams/ORL.svg
+  h_6984196a933a03 1-18
+public/assets/teams/PHI.svg
+  h_6984196a933a03 1-54
+public/assets/teams/PHX.svg
+  h_6984196a933a03 1-30
+public/assets/teams/POR.svg
+  h_6984196a933a03 1-26
+public/assets/teams/SAC.svg
+  h_6984196a933a03 1-47
+public/assets/teams/SAS.svg
+  h_6984196a933a03 1-24
+public/assets/teams/TOR.svg
+  h_6984196a933a03 1-95
+public/assets/teams/UTA.svg
+  h_6984196a933a03 1-19
+public/assets/teams/WAS.svg
+  h_6984196a933a03 1-39
+public/favicon.svg
+  h_6984196a933a03 1-49
+scripts/build_models.mjs
+  h_6984196a933a03 1-32
+scripts/models/arena-bench-chair.sculta
+  h_6984196a933a03 1-23
+scripts/models/arena-camera-rig.sculta
+  h_6984196a933a03 1-31
+scripts/models/arena-jumbotron.sculta
+  h_6984196a933a03 1-32
+scripts/models/athlete-head.sculta
+  h_6984196a933a03 1-27
+scripts/models/athlete-torso.sculta
+  h_6984196a933a03 1-10
+scripts/models/hoop-stanchion.sculta
+  h_6984196a933a03 1-53
+scripts/models/scorers-table.sculta
+  h_6984196a933a03 1-27
+scripts/models/sneaker.sculta
+  h_6984196a933a03 1-26
+scripts/requirements.txt
+  h_6984196a933a03 1-2
+scripts/sync_nba_data.py
+  h_6984196a933a03 1-428
+src/App.tsx
+  h_6984196a933a03 1-258
+src/audio/soundEngine.ts
+  h_6984196a933a03 1-290
+src/components/charts/PlayerRadarChart.tsx
+  h_6984196a933a03 1-68
+src/components/charts/SalaryCapBar.tsx
+  h_6984196a933a03 1-152
+src/components/glossary/Term.tsx
+  h_6984196a933a03 1-173
+src/components/layout/AppShell.tsx
+  h_6984196a933a03 1-344
+src/components/layout/ErrorBoundary.tsx
+  h_6984196a933a03 1-72
+src/components/layout/RightContextDrawer.tsx
+  h_6984196a933a03 1-1103
+src/components/primitives/Button.tsx
+  h_6984196a933a03 1-46
+src/components/primitives/CustomSelect.tsx
+  h_6984196a933a03 1-230
+src/components/primitives/CustomSlider.tsx
+  h_6984196a933a03 1-105
+src/components/primitives/ModeSwitcher.tsx
+  h_6984196a933a03 1-47
+src/components/search/CommandPalette.tsx
+  h_6984196a933a03 1-304
+src/components/three/ArenaWebGPUBackdrop.tsx
+  h_6984196a933a03 1-489
+src/components/visuals/BadgeEmblem2K.tsx
+  h_6984196a933a03 1-537
+src/components/visuals/HalfCourtHotZones.tsx
+  h_6984196a933a03 1-402
+src/components/visuals/PlayerAvatar.tsx
+  h_6984196a933a03 1-103
+src/components/visuals/PlayerCard2K.tsx
+  h_6984196a933a03 1-895
+src/components/visuals/TeamLogo.tsx
+  h_6984196a933a03 1-59
+src/components/visuals/playerCardTheme.ts
+  h_6984196a933a03 1-383
+src/data/cbaConstants.ts
+  h_6984196a933a03 1-755
+src/data/coaches.ts
+  h_6984196a933a03 1-187
+src/data/generated/nba_all_players_index.json
+  h_6984196a933a03 1
+src/data/historicalPlayers.ts
+  h_6984196a933a03 1-633
+src/data/initialLeague.ts
+  h_6984196a933a03 1-1824
+src/data/liveHydrator.ts
+  h_6984196a933a03 1-116
+src/data/playerBadges2K27.ts
+  h_6984196a933a03 1-1177
+src/data/playerBioMeta.ts
+  h_6984196a933a03 1-2691
+src/data/playerMedia.ts
+  h_6984196a933a03 1-646
+src/data/realBenchCatalog.ts
+  h_6984196a933a03 1-2068
+src/data/staffMarket.ts
+  h_6984196a933a03 1-109
+src/data/teams.ts
+  h_6984196a933a03 1-731
+src/design/themeInjector.ts
+  h_6984196a933a03 1-9
+src/design/tokens.css
+  h_6984196a933a03 1-269
+src/domain/__tests__/auditRound2.test.ts
+  h_6984196a933a03 1-338
+src/domain/__tests__/auditRound3.test.ts
+  h_6984196a933a03 1-412
+src/domain/__tests__/auditRound4.test.ts
+  h_6984196a933a03 1-398
+src/domain/__tests__/domain.test.ts
+  h_6984196a933a03 1-377
+src/domain/__tests__/exploitAndIntegrityAudit.test.ts
+  h_6984196a933a03 1-467
+src/domain/__tests__/runtimeAudit.test.ts
+  h_6984196a933a03 1-522
+src/domain/__tests__/soakAndFuzzAudit.test.ts
+  h_6984196a933a03 1-871
+src/domain/__tests__/staticAuditRegressions.test.ts
+  h_6984196a933a03 1-707
+src/domain/glossary.ts
+  h_6984196a933a03 1-496
+src/domain/index.ts
+  h_6984196a933a03 1-4
+src/domain/trade.ts
+  h_6984196a933a03 1-1378
+src/domain/tradeValue.ts
+  h_6984196a933a03 1-145
+src/domain/types.ts
+  h_6984196a933a03 1-692
+src/engine/__tests__/dualEngineAudit.test.ts
+  h_6984196a933a03 1-321
+src/engine/__tests__/simEngineAudit.test.ts
+  h_6984196a933a03 1-325
+src/engine/courtGeometry.ts
+  h_6984196a933a03 1-440
+src/engine/draftRoom.ts
+  h_6984196a933a03 1-1149
+src/engine/engineAuditLog.ts
+  h_6984196a933a03 1-625
+src/engine/eraGenerator.ts
+  h_6984196a933a03 1-1062
+src/engine/freeAgency.ts
+  h_6984196a933a03 1-841
+src/engine/legendsFantasy.ts
+  h_6984196a933a03 1-298
+src/engine/livingLeague.ts
+  h_6984196a933a03 1-1981
+src/engine/seasonLifecycle.ts
+  h_6984196a933a03 1-1456
+src/engine/simEngine.ts
+  h_6984196a933a03 1-2654
+src/engine/tacticsFit.ts
+  h_6984196a933a03 1-449
+src/features/draft/DraftPage.tsx
+  h_6984196a933a03 1-1154
+src/features/glossary/GlossaryPage.tsx
+  h_6984196a933a03 1-202
+src/features/onboarding/CinematicOnboarding.tsx
+  h_6984196a933a03 1-1087
+src/features/overview/OverviewPage.tsx
+  h_6984196a933a03 1-919
+src/features/roster/RosterPage.tsx
+  h_6984196a933a03 1-1006
+src/features/saves/SaveManagerModal.tsx
+  h_6984196a933a03 1-294
+src/features/schedule/SchedulePage.tsx
+  h_6984196a933a03 1-960
+src/features/simcast/EngineAuditDrawer.tsx
+  h_6984196a933a03 1-757
+src/features/simcast/QuickSimModal.tsx
+  h_6984196a933a03 1-297
+src/features/simcast/SimCastCourt3D.tsx
+  h_6984196a933a03 1-4829
+src/features/simcast/SimCastModal.tsx
+  h_6984196a933a03 1-2224
+src/features/simcast/SimCastShotChart.tsx
+  h_6984196a933a03 1-407
+src/features/simcast/__tests__/proceduralAnimAndModels.test.ts
+  h_6984196a933a03 1-435
+src/features/simcast/proceduralAnimEngine.ts
+  h_6984196a933a03 1-1354
+src/features/simcast/scultaAssetLoader.ts
+  h_6984196a933a03 1-424
+src/features/simcast/signatureProfiles.ts
+  h_6984196a933a03 1-673
+src/features/tactics/TacticsPage.tsx
+  h_6984196a933a03 1-1045
+src/features/trade/TradePage.tsx
+  h_6984196a933a03 1-1059
+src/main.tsx
+  h_6984196a933a03 1-10
+src/storage/saveRepository.ts
+  h_6984196a933a03 1-181
+src/store/useGameStore.ts
+  h_6984196a933a03 1-2655
+src/utils/playerCardExport.ts
+  h_6984196a933a03 1-345
+src/utils/posterExport.ts
+  h_6984196a933a03 1-134
+src/vite-env.d.ts
+  h_6984196a933a03 1
+src/worker/simulation.worker.ts
+  h_6984196a933a03 1-71
+src/worker/workerClient.ts
+  h_6984196a933a03 1-231
+tsconfig.json
+  h_6984196a933a03 1-24
+vite.config.ts
+  h_6984196a933a03 1-73
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "9eb1475320e252e291a93c1a7ce592ad87a04ab5",
+  "prompts": {},
+  "humans": {
+    "h_6984196a933a03": {
+      "author": "qiyi <1724747604@qq.com>"
+    }
+  }
+}

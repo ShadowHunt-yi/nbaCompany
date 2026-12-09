@@ -1,0 +1,1337 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NBA 2K27 GM 模拟器 · 三大引擎全景架构白皮书</title>
+  <style>
+    :root {
+      --bg-deep: #060911;
+      --bg-surface: #0c1220;
+      --bg-elevated: #121a2d;
+      --bg-card: rgba(16, 24, 42, 0.86);
+      --border-subtle: rgba(148, 163, 184, 0.16);
+      --border-strong: rgba(148, 163, 184, 0.28);
+      --border-gold: rgba(229, 193, 88, 0.48);
+      --text-primary: #f1f5f9;
+      --text-secondary: #94a3b8;
+      --text-muted: #64748b;
+      --gold: #e5c158;
+      --gold-soft: rgba(229, 193, 88, 0.14);
+      --blue: #60a5fa;
+      --blue-soft: rgba(96, 165, 250, 0.14);
+      --emerald: #34d399;
+      --emerald-soft: rgba(52, 211, 153, 0.14);
+      --cyan: #38bdf8;
+      --cyan-soft: rgba(56, 189, 248, 0.14);
+      --rose: #fb7185;
+      --rose-soft: rgba(251, 113, 133, 0.14);
+      --purple: #c084fc;
+      --purple-soft: rgba(192, 132, 252, 0.14);
+      --orange: #fb923c;
+      --shadow-lg: 0 22px 60px rgba(0, 0, 0, 0.55);
+      --radius: 14px;
+    }
+
+    body.light {
+      --bg-deep: #f4f6fb;
+      --bg-surface: #ffffff;
+      --bg-elevated: #f8fafc;
+      --bg-card: #ffffff;
+      --border-subtle: rgba(15, 23, 42, 0.1);
+      --border-strong: rgba(15, 23, 42, 0.2);
+      --border-gold: rgba(180, 128, 22, 0.42);
+      --text-primary: #0f172a;
+      --text-secondary: #475569;
+      --text-muted: #64748b;
+      --gold: #b47b0e;
+      --gold-soft: rgba(217, 155, 38, 0.14);
+      --blue: #2563eb;
+      --blue-soft: rgba(37, 99, 235, 0.1);
+      --emerald: #059669;
+      --emerald-soft: rgba(5, 150, 105, 0.1);
+      --cyan: #0284c7;
+      --cyan-soft: rgba(2, 132, 199, 0.1);
+      --rose: #e11d48;
+      --rose-soft: rgba(225, 29, 72, 0.1);
+      --purple: #7c3aed;
+      --purple-soft: rgba(124, 58, 237, 0.1);
+      --orange: #ea580c;
+      --shadow-lg: 0 12px 32px rgba(15, 23, 42, 0.08);
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+      background:
+        radial-gradient(ellipse 80% 50% at 50% -10%, rgba(229, 193, 88, 0.11), transparent 65%),
+        radial-gradient(ellipse 60% 45% at 90% 18%, rgba(56, 189, 248, 0.08), transparent 60%),
+        var(--bg-deep);
+      color: var(--text-primary);
+      line-height: 1.62;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    code, .mono {
+      font-family: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+      font-size: 0.86em;
+    }
+
+    /* Sticky Header */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      backdrop-filter: blur(14px);
+      background: rgba(6, 9, 17, 0.82);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    body.light .topbar { background: rgba(255, 255, 255, 0.88); }
+    .topbar-inner {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 800;
+      letter-spacing: 0.02em;
+      font-size: 14px;
+    }
+    .brand-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--gold);
+      box-shadow: 0 0 12px var(--gold);
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .nav-links a {
+      color: var(--text-secondary);
+      text-decoration: none;
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 8px;
+      transition: all 0.18s ease;
+    }
+    .nav-links a:hover {
+      color: var(--text-primary);
+      background: var(--gold-soft);
+    }
+    .theme-btn {
+      border: 1px solid var(--border-strong);
+      background: var(--bg-elevated);
+      color: var(--text-primary);
+      border-radius: 8px;
+      padding: 5px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .theme-btn:hover { border-color: var(--border-gold); color: var(--gold); }
+
+    /* Container */
+    .container {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 32px 24px 80px;
+    }
+
+    /* Hero */
+    .hero {
+      padding: 28px 30px;
+      border-radius: 18px;
+      background: linear-gradient(145deg, rgba(18, 26, 45, 0.92), rgba(9, 13, 24, 0.96));
+      border: 1px solid var(--border-gold);
+      box-shadow: var(--shadow-lg);
+      margin-bottom: 28px;
+    }
+    body.light .hero {
+      background: linear-gradient(145deg, #ffffff, #f8fafc);
+    }
+    .hero-kicker {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--gold);
+      background: var(--gold-soft);
+      border: 1px solid var(--border-gold);
+      padding: 4px 10px;
+      border-radius: 999px;
+    }
+    .hero h1 {
+      margin: 14px 0 8px;
+      font-size: clamp(24px, 3vw, 34px);
+      line-height: 1.2;
+      letter-spacing: -0.01em;
+    }
+    .hero p {
+      margin: 0;
+      color: var(--text-secondary);
+      max-width: 920px;
+      font-size: 14.5px;
+    }
+    .kpi-grid {
+      margin-top: 20px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+      gap: 12px;
+    }
+    .kpi {
+      padding: 12px 14px;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid var(--border-subtle);
+    }
+    body.light .kpi { background: #f8fafc; }
+    .kpi-val {
+      font-size: 20px;
+      font-weight: 800;
+      color: var(--gold);
+      font-variant-numeric: tabular-nums;
+      line-height: 1.2;
+    }
+    .kpi-lbl {
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      margin-top: 3px;
+    }
+
+    /* Section */
+    section {
+      margin-top: 36px;
+      scroll-margin-top: 72px;
+    }
+    .sec-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .sec-title {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 20px;
+      font-weight: 800;
+      margin: 0;
+    }
+    .sec-badge {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 9px;
+      border-radius: 6px;
+      letter-spacing: 0.04em;
+    }
+    .b-blue { background: var(--blue-soft); color: var(--blue); border: 1px solid rgba(96, 165, 250, 0.35); }
+    .b-gold { background: var(--gold-soft); color: var(--gold); border: 1px solid var(--border-gold); }
+    .b-emerald { background: var(--emerald-soft); color: var(--emerald); border: 1px solid rgba(52, 211, 153, 0.35); }
+    .b-purple { background: var(--purple-soft); color: var(--purple); border: 1px solid rgba(192, 132, 252, 0.35); }
+    .b-cyan { background: var(--cyan-soft); color: var(--cyan); border: 1px solid rgba(56, 189, 248, 0.35); }
+    .b-rose { background: var(--rose-soft); color: var(--rose); border: 1px solid rgba(251, 113, 133, 0.35); }
+
+    .sec-meta {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    /* Cards & Grids */
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+    }
+    .card h3 {
+      margin: 0 0 10px;
+      font-size: 15px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .card p {
+      margin: 0 0 10px;
+      font-size: 13.5px;
+      color: var(--text-secondary);
+    }
+    .card p:last-child { margin-bottom: 0; }
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+    .grid-12 { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 16px; }
+    .col-7 { grid-column: span 7; }
+    .col-5 { grid-column: span 5; }
+    .col-8 { grid-column: span 8; }
+    .col-4 { grid-column: span 4; }
+    @media (max-width: 960px) {
+      .grid-2, .grid-3, .grid-12 { grid-template-columns: 1fr; }
+      .col-7, .col-5, .col-8, .col-4 { grid-column: span 1; }
+    }
+
+    /* Pill / Tag */
+    .file-pill {
+      display: inline-block;
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: rgba(148, 163, 184, 0.12);
+      color: var(--text-secondary);
+      border: 1px solid var(--border-subtle);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .tag-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+    }
+
+    /* Lists */
+    ul.clean {
+      margin: 8px 0 0;
+      padding-left: 18px;
+      font-size: 13.2px;
+      color: var(--text-secondary);
+    }
+    ul.clean li { margin-bottom: 5px; }
+    ul.clean strong { color: var(--text-primary); }
+
+    /* Tables */
+    .table-wrap { overflow-x: auto; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    th, td {
+      text-align: left;
+      padding: 9px 10px;
+      border-bottom: 1px solid var(--border-subtle);
+      vertical-align: top;
+    }
+    th {
+      font-size: 11.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-muted);
+      background: rgba(148, 163, 184, 0.05);
+    }
+    tr:last-child td { border-bottom: none; }
+    .num { text-align: right; font-variant-numeric: tabular-nums; font-family: ui-monospace, Menlo, monospace; }
+
+    /* SVG Diagram Frames */
+    .diagram-box {
+      width: 100%;
+      overflow-x: auto;
+      border-radius: 12px;
+      background: rgba(6, 9, 17, 0.55);
+      border: 1px solid var(--border-subtle);
+      padding: 14px;
+    }
+    body.light .diagram-box { background: #f8fafc; }
+    .diagram-box svg { display: block; margin: 0 auto; max-width: 100%; height: auto; }
+
+    /* Interactive Inspector */
+    .svg-node { cursor: pointer; transition: filter 0.16s ease, transform 0.16s ease; }
+    .svg-node:hover { filter: brightness(1.18); }
+    .svg-node.active rect, .svg-node.active circle { stroke-width: 2.6px; }
+    .inspector {
+      margin-top: 12px;
+      padding: 12px 16px;
+      border-radius: 10px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-gold);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+      font-size: 13px;
+    }
+
+    /* Calibration Bars */
+    .meter-row {
+      display: grid;
+      grid-template-columns: 120px 1fr 126px;
+      align-items: center;
+      gap: 12px;
+      padding: 7px 0;
+      border-bottom: 1px dashed var(--border-subtle);
+      font-size: 12.5px;
+    }
+    .meter-row:last-child { border-bottom: none; }
+    .meter-track {
+      position: relative;
+      height: 10px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.16);
+      overflow: hidden;
+    }
+    .meter-band {
+      position: absolute;
+      top: 0; bottom: 0;
+      background: rgba(52, 211, 153, 0.28);
+      border-left: 1px solid rgba(52, 211, 153, 0.7);
+      border-right: 1px solid rgba(52, 211, 153, 0.7);
+    }
+    .meter-dot {
+      position: absolute;
+      top: 50%;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      transform: translate(-50%, -50%);
+      background: var(--gold);
+      box-shadow: 0 0 8px var(--gold);
+    }
+
+    /* Filter Tabs */
+    .tabs {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    .tab-btn {
+      border: 1px solid var(--border-subtle);
+      background: rgba(148, 163, 184, 0.08);
+      color: var(--text-secondary);
+      padding: 5px 12px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.16s ease;
+    }
+    .tab-btn.active {
+      background: var(--gold-soft);
+      color: var(--gold);
+      border-color: var(--border-gold);
+    }
+
+    /* Pipeline cards */
+    .pass-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+    }
+    @media (max-width: 960px) {
+      .pass-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 560px) {
+      .pass-grid { grid-template-columns: 1fr; }
+    }
+    .pass-card {
+      border-radius: 12px;
+      padding: 14px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-subtle);
+      position: relative;
+    }
+    .pass-step {
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      margin-bottom: 6px;
+    }
+    .pass-card h4 { margin: 0 0 6px; font-size: 14px; }
+    .pass-card p { margin: 0; font-size: 12.5px; color: var(--text-secondary); }
+
+    /* Reuse Bars */
+    .reuse-bar-bg {
+      height: 8px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.16);
+      overflow: hidden;
+      min-width: 90px;
+    }
+    .reuse-bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--cyan), var(--emerald));
+    }
+
+    /* Callout */
+    .callout {
+      margin-top: 14px;
+      padding: 12px 15px;
+      border-radius: 10px;
+      border-left: 3px solid var(--gold);
+      background: var(--gold-soft);
+      font-size: 13px;
+      color: var(--text-primary);
+    }
+    .callout.emerald { border-left-color: var(--emerald); background: var(--emerald-soft); }
+    .callout.blue { border-left-color: var(--blue); background: var(--blue-soft); }
+
+    footer {
+      margin-top: 48px;
+      padding-top: 18px;
+      border-top: 1px solid var(--border-subtle);
+      font-size: 12px;
+      color: var(--text-muted);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <span>NBA 2K27 GM · 引擎架构白皮书</span>
+      </div>
+      <nav class="nav-links">
+        <a href="#overview">01 全景拓扑</a>
+        <a href="#game-engine">02 游戏引擎</a>
+        <a href="#sim-engine">03 模拟引擎</a>
+        <a href="#anim-engine">04 动画引擎</a>
+        <a href="#sculta-assets">05 Sculta 复用</a>
+        <a href="#quality">06 测试护栏</a>
+        <button class="theme-btn" id="themeToggle" type="button">切换浅色/深色</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Hero -->
+    <section class="hero" style="margin-top:0">
+      <span class="hero-kicker">PURE CLIENT ARCHITECTURE · ZERO BACKEND</span>
+      <h1>NBA 2K27 GM 模拟器 · 三大引擎全景架构梳理</h1>
+      <p>
+        项目采用 <strong>ZenGM 逻辑与渲染完全分离</strong> 设计，将 <strong>游戏引擎（世界状态、CBA 规则、宏观演化与播报状态机）</strong>、
+        <strong>模拟引擎（纯 TS 逐回合决策树、段落轮换与 Hawkes 势头）</strong>、
+        <strong>动画引擎（Three.js 60fps 零 GC 导演、17 关节弹簧骨骼/2-Bone IK 与 Sculta 水密 GLB 复用管线）</strong> 彻底解耦。
+      </p>
+      <div class="kpi-grid">
+        <div class="kpi">
+          <div class="kpi-val">3 大引擎</div>
+          <div class="kpi-lbl">游戏 · 模拟 · 动画解耦协同</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-val">17 关节 / 23 弹簧</div>
+          <div class="kpi-lbl">临界阻尼惯性过渡 + 2-Bone IK</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-val">32 组动作</div>
+          <div class="kpi-lbl">扣篮/上篮/变向/盖帽/篮板多拍</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-val">147.8 KB</div>
+          <div class="kpi-lbl">8 套 Sculta 水密 GLB（20×复用）</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-val">32 位巨星</div>
+          <div class="kpi-lbl">真实体型臂展 + 招牌动作包</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-val">75 / 75</div>
+          <div class="kpi-lbl">10 套 Vitest 自动化回归全通过</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-val">-65% JS</div>
+          <div class="kpi-lbl">首屏冷启动 773 KB（0 冗余预载）</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-val">7 档宝石卡</div>
+          <div class="kpi-lbl">2K27 全息 3D 球员卡 &amp; PNG 导出</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 01 Overview -->
+    <section id="overview">
+      <div class="sec-head">
+        <h2 class="sec-title"><span class="sec-badge b-gold">01</span> 三大引擎全景协作拓扑</h2>
+        <span class="sec-meta">点击任意模块节点查看核心职责与源码定位</span>
+      </div>
+      <div class="card">
+        <div class="diagram-box">
+          <svg viewBox="0 0 1120 380" width="1120" height="380" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <marker id="arr-gold" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#e5c158" />
+              </marker>
+              <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#60a5fa" />
+              </marker>
+              <marker id="arr-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399" />
+              </marker>
+            </defs>
+
+            <!-- Layer Containers -->
+            <rect x="14" y="14" width="340" height="352" rx="14" fill="rgba(96,165,250,0.06)" stroke="rgba(96,165,250,0.38)" stroke-dasharray="6 4"/>
+            <text x="30" y="40" fill="#60a5fa" font-size="13" font-weight="800">一 · 游戏引擎（Game Engine）</text>
+
+            <rect x="386" y="14" width="330" height="352" rx="14" fill="rgba(229,193,88,0.06)" stroke="rgba(229,193,88,0.42)" stroke-dasharray="6 4"/>
+            <text x="402" y="40" fill="#e5c158" font-size="13" font-weight="800">二 · 模拟引擎（Simulation Engine）</text>
+
+            <rect x="748" y="14" width="358" height="352" rx="14" fill="rgba(52,211,153,0.06)" stroke="rgba(52,211,153,0.38)" stroke-dasharray="6 4"/>
+            <text x="764" y="40" fill="#34d399" font-size="13" font-weight="800">三 · 动画引擎（Animation &amp; 3D）</text>
+
+            <!-- Game Engine Nodes -->
+            <g class="svg-node" data-key="store">
+              <rect x="32" y="58" width="304" height="54" rx="10" fill="#131e36" stroke="#60a5fa" stroke-width="1.4"/>
+              <text x="48" y="81" fill="#f1f5f9" font-size="13" font-weight="700">Zustand 状态树 + IndexedDB 存档</text>
+              <text x="48" y="100" fill="#94a3b8" font-size="11" font-family="monospace">useGameStore.ts · saveRepository.ts</text>
+            </g>
+            <g class="svg-node" data-key="cba">
+              <rect x="32" y="126" width="304" height="54" rx="10" fill="#131e36" stroke="#60a5fa" stroke-width="1.4"/>
+              <text x="48" y="149" fill="#f1f5f9" font-size="13" font-weight="700">CBA 劳资裁决 + 战术位置资格</text>
+              <text x="48" y="168" fill="#94a3b8" font-size="11" font-family="monospace">trade.ts · tradeValue.ts · tacticsFit.ts</text>
+            </g>
+            <g class="svg-node" data-key="macro">
+              <rect x="32" y="194" width="304" height="54" rx="10" fill="#131e36" stroke="#60a5fa" stroke-width="1.4"/>
+              <text x="48" y="217" fill="#f1f5f9" font-size="13" font-weight="700">活联盟 / 选秀室 / 赛季演化 / 历史纪元</text>
+              <text x="48" y="236" fill="#94a3b8" font-size="11" font-family="monospace">livingLeague · draftRoom · seasonLifecycle</text>
+            </g>
+            <g class="svg-node" data-key="worker">
+              <rect x="32" y="262" width="146" height="84" rx="10" fill="#131e36" stroke="#60a5fa" stroke-width="1.4"/>
+              <text x="44" y="288" fill="#f1f5f9" font-size="12.5" font-weight="700">Web Worker</text>
+              <text x="44" y="307" fill="#94a3b8" font-size="10.5">后台整周/整季批算</text>
+              <text x="44" y="328" fill="#60a5fa" font-size="10" font-family="monospace">simulation.worker</text>
+            </g>
+            <g class="svg-node" data-key="simcastctrl">
+              <rect x="190" y="262" width="146" height="84" rx="10" fill="#131e36" stroke="#c084fc" stroke-width="1.4"/>
+              <text x="202" y="288" fill="#f1f5f9" font-size="12.5" font-weight="700">播报状态机+音效</text>
+              <text x="202" y="307" fill="#94a3b8" font-size="10.5">防剧透/退出确认</text>
+              <text x="202" y="328" fill="#c084fc" font-size="10" font-family="monospace">SimCastModal+Audio</text>
+            </g>
+
+            <!-- Simulation Engine Nodes -->
+            <g class="svg-node" data-key="stint">
+              <rect x="404" y="58" width="294" height="58" rx="10" fill="#1c1910" stroke="#e5c158" stroke-width="1.4"/>
+              <text x="420" y="82" fill="#fef08a" font-size="13" font-weight="700">真实 NBA 段落轮换引擎</text>
+              <text x="420" y="102" fill="#cbd5e1" font-size="11">死球窗口 · 滞回锁阵 · 15次/场 · substitutions[]</text>
+            </g>
+            <g class="svg-node active" data-key="simcore">
+              <rect x="404" y="132" width="294" height="80" rx="10" fill="#231d0f" stroke="#e5c158" stroke-width="2.2"/>
+              <text x="420" y="158" fill="#fef08a" font-size="14" font-weight="800">simEngine.ts 逐回合决策树核心</text>
+              <text x="420" y="178" fill="#e2e8f0" font-size="11.5">Usage% → 失误/生断 → 犯规两罚 → 投篮/盖帽/篮板</text>
+              <text x="420" y="198" fill="#e5c158" font-size="10.5" font-family="monospace">Hawkes 互激势头 + 2K27 Takeover + 5档徽章</text>
+            </g>
+            <g class="svg-node" data-key="checkpoint">
+              <rect x="404" y="228" width="294" height="54" rx="10" fill="#1c1910" stroke="#e5c158" stroke-width="1.4"/>
+              <text x="420" y="251" fill="#f1f5f9" font-size="12.5" font-weight="700">临场暂停断点续演（SimCheckpoint）</text>
+              <text x="420" y="270" fill="#94a3b8" font-size="11">锁定手感与历史球权 · 打断 70% 对手势头</text>
+            </g>
+            <g class="svg-node" data-key="eventlog">
+              <rect x="404" y="296" width="294" height="50" rx="10" fill="#0f1b2e" stroke="#38bdf8" stroke-width="1.6"/>
+              <text x="420" y="318" fill="#bae6fd" font-size="12.5" font-weight="700">FullGameSimulation 标准化事件日志</text>
+              <text x="420" y="336" fill="#94a3b8" font-size="10.5">start→outlet→court→end 权威空间轨迹 · ftResults · shotStyle</text>
+            </g>
+
+            <!-- Animation Engine Nodes -->
+            <g class="svg-node" data-key="court3d">
+              <rect x="766" y="58" width="322" height="74" rx="10" fill="#0d231d" stroke="#34d399" stroke-width="2"/>
+              <text x="782" y="83" fill="#a7f3d0" font-size="13.5" font-weight="800">SimCastCourt3D · 60fps 四阶段导演</text>
+              <text x="782" y="103" fill="#e2e8f0" font-size="11">10人持久化无瞬移 · Steering走位 · 3机位摇臂运镜</text>
+              <text x="782" y="121" fill="#34d399" font-size="10.5" font-family="monospace">弹簧篮筐 / 月牙大帽气浪 / 0.42x高光慢镜</text>
+            </g>
+            <g class="svg-node" data-key="rig">
+              <rect x="766" y="150" width="322" height="90" rx="10" fill="#0d231d" stroke="#34d399" stroke-width="1.5"/>
+              <text x="782" y="175" fill="#f1f5f9" font-size="13" font-weight="700">proceduralAnimEngine · 17 关节骨骼内核</text>
+              <text x="782" y="195" fill="#cbd5e1" font-size="11">• 23 通道临界阻尼弹簧惯性过渡 + 落地冲量</text>
+              <text x="782" y="213" fill="#cbd5e1" font-size="11">• 解析式二骨手臂 IK（余弦定理零抖动闭合解）</text>
+              <text x="782" y="231" fill="#34d399" font-size="10.5">• 32 组多拍动作：扣篮/上篮/过人/盖帽/抢板</text>
+            </g>
+            <g class="svg-node" data-key="sculta">
+              <rect x="766" y="258" width="322" height="88" rx="10" fill="#0d1f2d" stroke="#38bdf8" stroke-width="1.5"/>
+              <text x="782" y="283" fill="#e0f2fe" font-size="13" font-weight="700">Sculta 分模块水密 GLB 复用管线</text>
+              <text x="782" y="303" fill="#cbd5e1" font-size="11">5套模块仅 85.6 KB · 球鞋20× / 躯干20× / 椅10×</text>
+              <text x="782" y="321" fill="#cbd5e1" font-size="11">自动无缝柱面球衣 UV + scultaShared 共享防泄漏</text>
+              <text x="782" y="338" fill="#38bdf8" font-size="10" font-family="monospace">scultaAssetLoader.ts · npm run build:models</text>
+            </g>
+
+            <!-- Arrows -->
+            <path d="M 336 220 C 362 220, 368 172, 402 172" fill="none" stroke="#60a5fa" stroke-width="2" marker-end="url(#arr-blue)"/>
+            <path d="M 551 116 L 551 130" fill="none" stroke="#e5c158" stroke-width="1.8" marker-end="url(#arr-gold)"/>
+            <path d="M 551 212 L 551 226" fill="none" stroke="#e5c158" stroke-width="1.6" stroke-dasharray="4 3"/>
+            <path d="M 551 282 L 551 294" fill="none" stroke="#e5c158" stroke-width="1.8" marker-end="url(#arr-gold)"/>
+            <!-- EventLog -> SimCastCtrl & Store -->
+            <path d="M 404 322 C 368 322, 368 310, 338 310" fill="none" stroke="#e5c158" stroke-width="2" marker-end="url(#arr-gold)"/>
+            <!-- EventLog -> Court3D -->
+            <path d="M 698 320 C 734 320, 728 95, 764 95" fill="none" stroke="#34d399" stroke-width="2.2" marker-end="url(#arr-emerald)"/>
+            <!-- Rig & Sculta -> Court3D -->
+            <path d="M 927 150 L 927 134" fill="none" stroke="#34d399" stroke-width="1.8" marker-end="url(#arr-emerald)"/>
+            <path d="M 927 258 L 927 242" fill="none" stroke="#34d399" stroke-width="1.8" marker-end="url(#arr-emerald)"/>
+          </svg>
+        </div>
+        <div class="inspector" id="topoInspector">
+          <div>
+            <strong style="color:var(--gold)" id="inspTitle">simEngine.ts 逐回合决策树核心</strong>
+            <div style="color:var(--text-secondary);margin-top:2px" id="inspDesc">
+              纯 TypeScript 无副作用函数，接收主客队名单/战术/种子，输出完整事件流、精准 Box Score、段落换人与罚球/篮板/招牌动作元数据。
+            </div>
+          </div>
+          <span class="file-pill" id="inspFile">src/engine/simEngine.ts (2232行)</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 02 Game Engine -->
+    <section id="game-engine">
+      <div class="sec-head">
+        <h2 class="sec-title"><span class="sec-badge b-blue">02</span> 一、游戏引擎（Game Engine）</h2>
+        <span class="sec-meta">王朝状态树 · CBA 劳资协议 · 宏观演化 · 并发算力 · 播报控制状态机</span>
+      </div>
+
+      <div class="grid-3">
+        <div class="card">
+          <h3>状态中枢与离线存档 <span class="file-pill">Zustand + idb</span></h3>
+          <p>所有业务读写收口至单一真相源，零后端纯浏览器运行，支持断电恢复与多王朝并存。</p>
+          <ul class="clean">
+            <li><strong>useGameStore.ts</strong>：30 队 / 360+ 球员 / 82 场赛程 / 交易草案 / 抽屉栈与弹窗互斥。</li>
+            <li><strong>saveRepository.ts</strong>：IndexedDB 自动存档、手动多槽位与外部 JSON 导入导出。</li>
+            <li><strong>playerMedia.ts</strong>：478 张已校验本地球员头像（现役 360/360 全覆盖）。</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <h3>CBA 规则与战术位置资格 <span class="file-pill">trade.ts / tacticsFit.ts</span></h3>
+          <p>按 2026–27 NBA 劳资协议进行强合规校验，封堵先签后换、互换权白嫖与跨位滥用。</p>
+          <ul class="clean">
+            <li><strong>薪资与硬帽</strong>：第一/二土豪线、100%/110%/125% 薪资匹配、TPE、NTC、交易保证金、Stepien 规则。</li>
+            <li><strong>估值引擎</strong>：纳入 2K27 五档徽章（铜→银→金→HOF→传奇）与选秀签顺位曲线。</li>
+            <li><strong>位置资格</strong>：首发仅限本职/副位/相邻客串或极少数全能组织核心；6×5 攻防体系克制。</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <h3>活联盟、多季演化与并发栈 <span class="file-pill">Worker + Audio</span></h3>
+          <p>覆盖完整 NBA 赛季闭环与 1980–2026 历史穿越宇宙，后台算力零卡顿。</p>
+          <ul class="clean">
+            <li><strong>livingLeague / draftRoom</strong>：82 场含 B2B 日历、AI 自主交易与买断、60 顺位选秀室与防重名新秀。</li>
+            <li><strong>seasonLifecycle / eraGenerator</strong>：季后赛 7 场 4 胜、PO/TO、成长退役名人堂、历史工资帽缩放。</li>
+            <li><strong>simulation.worker + soundEngine</strong>：批量模拟卸载 Worker；Web Audio 零素材合成 7 类音效。</li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- SimCast State Machine -->
+      <div class="card" style="margin-top:16px">
+        <h3>播报控制状态机、防剧透同步与中途退出机制 <span class="file-pill">src/features/simcast/SimCastModal.tsx</span></h3>
+        <div class="diagram-box">
+          <svg viewBox="0 0 1040 190" width="1040" height="190" xmlns="http://www.w3.org/2000/svg">
+            <rect x="20" y="64" width="176" height="58" rx="10" fill="#132238" stroke="#60a5fa" stroke-width="1.8"/>
+            <text x="108" y="88" text-anchor="middle" fill="#f1f5f9" font-size="13" font-weight="700">LIVE 直播播报</text>
+            <text x="108" y="108" text-anchor="middle" fill="#94a3b8" font-size="10.5">1x / 2x / 4x / 12x 连续倍速</text>
+
+            <rect x="256" y="12" width="210" height="50" rx="10" fill="#1e1b2e" stroke="#c084fc" stroke-width="1.5"/>
+            <text x="361" y="34" text-anchor="middle" fill="#e9d5ff" font-size="12" font-weight="700">暂停战术板（每场限 3 次）</text>
+            <text x="361" y="51" text-anchor="middle" fill="#94a3b8" font-size="10.5">应用调整 → SimCheckpoint 重算</text>
+
+            <polygon points="361,94 456,132 361,170 266,132" fill="#2a1f0e" stroke="#e5c158" stroke-width="1.6"/>
+            <text x="361" y="129" text-anchor="middle" fill="#fef08a" font-size="11.5" font-weight="700">未终场退出确认</text>
+            <text x="361" y="145" text-anchor="middle" fill="#cbd5e1" font-size="9.5">自动暂停 · Esc 分层拦截</text>
+
+            <rect x="546" y="12" width="205" height="46" rx="10" fill="#0d281f" stroke="#34d399" stroke-width="1.5"/>
+            <text x="648" y="33" text-anchor="middle" fill="#a7f3d0" font-size="12" font-weight="700">① 继续观看直播</text>
+            <text x="648" y="49" text-anchor="middle" fill="#94a3b8" font-size="10">恢复播放，保留全部进度</text>
+
+            <rect x="546" y="72" width="205" height="46" rx="10" fill="#102536" stroke="#38bdf8" stroke-width="1.5"/>
+            <text x="648" y="93" text-anchor="middle" fill="#bae6fd" font-size="12" font-weight="700">② 速算剩余并保存赛果</text>
+            <text x="648" y="109" text-anchor="middle" fill="#94a3b8" font-size="10">写入战绩/统计/体能 + 顶栏通知</text>
+
+            <rect x="546" y="132" width="205" height="46" rx="10" fill="#2d1219" stroke="#fb7185" stroke-width="1.5"/>
+            <text x="648" y="153" text-anchor="middle" fill="#fecdd3" font-size="12" font-weight="700">③ 放弃播报（不保存）</text>
+            <text x="648" y="169" text-anchor="middle" fill="#94a3b8" font-size="10">回滚未应用草案 + 明确提示重开</text>
+
+            <rect x="816" y="64" width="204" height="58" rx="10" fill="#211c0c" stroke="#e5c158" stroke-width="1.8"/>
+            <text x="918" y="88" text-anchor="middle" fill="#fef08a" font-size="12.5" font-weight="700">FINAL 终场战报 &amp; 写入</text>
+            <text x="918" y="108" text-anchor="middle" fill="#cbd5e1" font-size="10.5">MVP 面板 · 海报导出 · 幂等记账</text>
+
+            <!-- Arrows -->
+            <path d="M 196 76 L 254 40" fill="none" stroke="#c084fc" stroke-width="1.6" marker-end="url(#arr-gold)"/>
+            <path d="M 196 108 L 264 130" fill="none" stroke="#e5c158" stroke-width="1.6" marker-end="url(#arr-gold)"/>
+            <path d="M 456 122 L 544 40" fill="none" stroke="#34d399" stroke-width="1.5" marker-end="url(#arr-emerald)"/>
+            <path d="M 456 132 L 544 96" fill="none" stroke="#38bdf8" stroke-width="1.5" marker-end="url(#arr-blue)"/>
+            <path d="M 456 142 L 544 154" fill="none" stroke="#fb7185" stroke-width="1.5" marker-end="url(#arr-gold)"/>
+            <path d="M 751 95 L 814 95" fill="none" stroke="#e5c158" stroke-width="1.8" marker-end="url(#arr-gold)"/>
+          </svg>
+        </div>
+        <div class="callout emerald">
+          <strong>物理命中防剧透机制</strong>：播报室分离维护 <code>cursor</code>（3D 回合演进）与 <code>revealedCursor</code>（比分/统计揭晓），只有 3D 球实际入网、砸筐、被帽或生断的瞬间才触发 <code>onPlayImpact</code> 翻比分、弹 2K27 徽章并同步音效；死球换人则实时置顶显示于 5v5 阵容条。
+        </div>
+      </div>
+    </section>
+
+    <!-- 03 Simulation Engine -->
+    <section id="sim-engine">
+      <div class="sec-head">
+        <h2 class="sec-title"><span class="sec-badge b-gold">03</span> 二、模拟引擎（Simulation Engine）</h2>
+        <span class="sec-meta">src/engine/simEngine.ts (2232行) · SimLeague 决策树 + ZenGM 分离架构 + Hawkes 势头</span>
+      </div>
+
+      <div class="grid-12">
+        <div class="card col-7">
+          <h3>逐回合决策树流水线（Possession Decision Tree）</h3>
+          <div class="diagram-box">
+            <svg viewBox="0 0 640 310" width="640" height="310" xmlns="http://www.w3.org/2000/svg">
+              <rect x="210" y="10" width="220" height="38" rx="19" fill="#1e293b" stroke="#e5c158" stroke-width="1.6"/>
+              <text x="320" y="34" text-anchor="middle" fill="#fef08a" font-size="12" font-weight="700">回合开始 · 24s / 前场板 14s</text>
+
+              <rect x="170" y="64" width="300" height="40" rx="9" fill="#171f33" stroke="#60a5fa" stroke-width="1.4"/>
+              <text x="320" y="83" text-anchor="middle" fill="#f1f5f9" font-size="12" font-weight="700">resolveStintLineup 死球段落轮换</text>
+              <text x="320" y="98" text-anchor="middle" fill="#94a3b8" font-size="10">滞回保护 + 伤退/6犯强换 → 输出 substitutions[]</text>
+
+              <rect x="170" y="120" width="300" height="40" rx="9" fill="#171f33" stroke="#e5c158" stroke-width="1.4"/>
+              <text x="320" y="139" text-anchor="middle" fill="#f1f5f9" font-size="12" font-weight="700">Usage% + 战术呼叫 → 选持球/掩护/终结者</text>
+              <text x="320" y="154" text-anchor="middle" fill="#94a3b8" font-size="10">PnR / 5-Out / Horns / ISO / Post-Up / Fast Break</text>
+
+              <!-- 3 Branches -->
+              <rect x="14" y="188" width="166" height="52" rx="9" fill="#0f2536" stroke="#38bdf8" stroke-width="1.4"/>
+              <text x="97" y="210" text-anchor="middle" fill="#bae6fd" font-size="12" font-weight="700">① 失误 / 生断分支</text>
+              <text x="97" y="228" text-anchor="middle" fill="#94a3b8" font-size="10">直接转换快攻球权</text>
+
+              <rect x="212" y="188" width="216" height="52" rx="9" fill="#2d131a" stroke="#fb7185" stroke-width="1.4"/>
+              <text x="320" y="210" text-anchor="middle" fill="#fecdd3" font-size="12" font-weight="700">② 造犯规 / BONUS 两罚</text>
+              <text x="320" y="228" text-anchor="middle" fill="#94a3b8" font-size="10">独立 ftResults:[0|1,0|1] + 末罚抢板</text>
+
+              <rect x="458" y="188" width="168" height="52" rx="9" fill="#0e2920" stroke="#34d399" stroke-width="1.4"/>
+              <text x="542" y="210" text-anchor="middle" fill="#a7f3d0" font-size="12" font-weight="700">③ 投篮 &amp; 盖帽判定</text>
+              <text x="542" y="228" text-anchor="middle" fill="#94a3b8" font-size="10">区域分布 + shotStyle + 徽章</text>
+
+              <!-- Outcomes -->
+              <rect x="212" y="260" width="194" height="40" rx="9" fill="#231d0f" stroke="#e5c158" stroke-width="1.5"/>
+              <text x="309" y="278" text-anchor="middle" fill="#fef08a" font-size="11.5" font-weight="700">命中：翻分 + 助攻 + Hawkes 势头</text>
+              <text x="309" y="293" text-anchor="middle" fill="#94a3b8" font-size="9.5">攒满触发 2K27 Active Takeover</text>
+
+              <rect x="424" y="260" width="202" height="40" rx="9" fill="#1a182e" stroke="#fb923c" stroke-width="1.5"/>
+              <text x="525" y="278" text-anchor="middle" fill="#fed7aa" font-size="11.5" font-weight="700">打铁/被帽：前场板(14s) / 防守板</text>
+              <text x="525" y="293" text-anchor="middle" fill="#94a3b8" font-size="9.5">输出 reboundType + rebounderName</text>
+
+              <!-- Lines -->
+              <path d="M 320 48 L 320 62" stroke="#e5c158" stroke-width="1.6" marker-end="url(#arr-gold)"/>
+              <path d="M 320 104 L 320 118" stroke="#60a5fa" stroke-width="1.6" marker-end="url(#arr-blue)"/>
+              <path d="M 240 160 L 97 186" stroke="#38bdf8" stroke-width="1.5" marker-end="url(#arr-blue)"/>
+              <path d="M 320 160 L 320 186" stroke="#fb7185" stroke-width="1.5" marker-end="url(#arr-gold)"/>
+              <path d="M 400 160 L 542 186" stroke="#34d399" stroke-width="1.5" marker-end="url(#arr-emerald)"/>
+              <path d="M 510 240 L 350 258" stroke="#e5c158" stroke-width="1.5" marker-end="url(#arr-gold)"/>
+              <path d="M 560 240 L 540 258" stroke="#fb923c" stroke-width="1.5" marker-end="url(#arr-gold)"/>
+              <path d="M 365 240 L 455 258" stroke="#fb7185" stroke-width="1.3" stroke-dasharray="4 3" marker-end="url(#arr-gold)"/>
+            </svg>
+          </div>
+          <div class="callout">
+            <strong>动态命中率与权威空间契约</strong>：命中率综合属性 + 五档徽章 + 6×5 体系相克 + 体能 + Hawkes 势头 + Takeover；同时每回合产出权威四点空间路径 <code>startCourt → outletCourt → court → endCourt</code>，严格保证上回合终点 === 下回合起点，从引擎源头杜绝前场抢断/前场板向后场回传的穿帮。
+          </div>
+        </div>
+
+        <div class="card col-5">
+          <h3>60 场蒙特卡洛统计校准实测 <span class="file-pill">simEngineAudit</span></h3>
+          <p>标绿区间为现代 NBA 合理参考带，金点为引擎 60 场随机种子实测均值：</p>
+          <div class="meter-row">
+            <span>场均得分 PPG</span>
+            <div class="meter-track">
+              <div class="meter-band" style="left:50%;width:26%"></div>
+              <div class="meter-dot" style="left:65%"></div>
+            </div>
+            <span class="num"><strong>114.7</strong> (110-118)</span>
+          </div>
+          <div class="meter-row">
+            <span>投篮命中 FG%</span>
+            <div class="meter-track">
+              <div class="meter-band" style="left:45%;width:25%"></div>
+              <div class="meter-dot" style="left:64%"></div>
+            </div>
+            <span class="num"><strong>48.4%</strong> (46-49%)</span>
+          </div>
+          <div class="meter-row">
+            <span>三分命中 3P%</span>
+            <div class="meter-track">
+              <div class="meter-band" style="left:45%;width:26%"></div>
+              <div class="meter-dot" style="left:66%"></div>
+            </div>
+            <span class="num"><strong>37.5%</strong> (35-38%)</span>
+          </div>
+          <div class="meter-row">
+            <span>三分占比 3PA%</span>
+            <div class="meter-track">
+              <div class="meter-band" style="left:40%;width:35%"></div>
+              <div class="meter-dot" style="left:52%"></div>
+            </div>
+            <span class="num"><strong>36.7%</strong> (34-42%)</span>
+          </div>
+          <div class="meter-row">
+            <span>场均篮板 RPG</span>
+            <div class="meter-track">
+              <div class="meter-band" style="left:42%;width:32%"></div>
+              <div class="meter-dot" style="left:69%"></div>
+            </div>
+            <span class="num"><strong>47.1</strong> (42-48)</span>
+          </div>
+          <div class="meter-row">
+            <span>场均助攻 APG</span>
+            <div class="meter-track">
+              <div class="meter-band" style="left:44%;width:30%"></div>
+              <div class="meter-dot" style="left:60%"></div>
+            </div>
+            <span class="num"><strong>26.1</strong> (24-28)</span>
+          </div>
+          <div class="meter-row">
+            <span>抢断 / 盖帽</span>
+            <div class="meter-track">
+              <div class="meter-band" style="left:42%;width:32%"></div>
+              <div class="meter-dot" style="left:58%"></div>
+            </div>
+            <span class="num"><strong>8.2 / 4.4</strong></span>
+          </div>
+
+          <h3 style="margin-top:16px">段落轮换节拍对比</h3>
+          <ul class="clean">
+            <li><strong>旧版缺陷</strong>：逐回合重排无滞回，单队 101–130 次静默闪换。</li>
+            <li><strong>新版引擎</strong>：死球窗口 + <code>enteredAtSecMap</code> 滞回，收敛至 <strong>~15 次/场</strong>，Q4 末 5m 决胜五人锁阵，实打分钟紧贴目标配置。</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- 04 Animation Engine -->
+    <section id="anim-engine">
+      <div class="sec-head">
+        <h2 class="sec-title"><span class="sec-badge b-emerald">04</span> 三、动画引擎（Animation &amp; 3D Engine）</h2>
+        <span class="sec-meta">SimCastCourt3D.tsx (3707行) · proceduralAnimEngine.ts (1270行) · 60fps 零每帧 GC</span>
+      </div>
+
+      <!-- 4-Pass Frame Pipeline -->
+      <div class="card" style="margin-bottom:16px">
+        <h3>单帧四阶段渲染管线（60fps Zero-GC Render Loop）</h3>
+        <div class="pass-grid">
+          <div class="pass-card" style="border-top:3px solid var(--blue)">
+            <div class="pass-step" style="color:var(--blue)">PASS 1 · STEERING</div>
+            <h4>连续走位与动作分配</h4>
+            <p>Arrive 平滑减速 + Separation 成对排斥防穿模子步积分（最高 6 子步，12x 倍速零超调）；分配 32 种动作槽位与 <code>actionPhase</code>。</p>
+          </div>
+          <div class="pass-card" style="border-top:3px solid var(--gold)">
+            <div class="pass-step" style="color:var(--gold)">PASS 2 · SPRING FK</div>
+            <h4>17 关节阻尼弹簧骨骼</h4>
+            <p>23 通道闭式临界阻尼弹簧（Inertialization）+ 跳跃落地骨盆/双膝缓冲冲量；刷新矩阵输出左右手世界挂点 <code>HandSocket</code>。</p>
+          </div>
+          <div class="pass-card" style="border-top:3px solid var(--orange)">
+            <div class="pass-step" style="color:var(--orange)">PASS 3 · BALL PHYSICS</div>
+            <h4>手掌焊点与连续球路</h4>
+            <p>扣篮/上篮/360°转身/下巴护球焊死真实手掌挂点；投篮/两罚/空接走贝塞尔抛物线；打铁高弹飞向抢板手，回合间零瞬移。</p>
+          </div>
+          <div class="pass-card" style="border-top:3px solid var(--emerald)">
+            <div class="pass-step" style="color:var(--emerald)">PASS 4 · 2-BONE IK &amp; FX</div>
+            <h4>后置二骨 IK 与视听反馈</h4>
+            <p>余弦定理闭合解二骨手臂 IK 贴合 3D 篮球；叠加弹簧篮筐弯折、篮网波动、大帽月牙气浪、0.42x 慢镜与 3 机位摇臂运镜。</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- 17-Joint Interactive Rig + 32 Action Filter Table -->
+      <div class="grid-12">
+        <div class="card col-4">
+          <h3>交互式 17 关节人形骨骼图</h3>
+          <p style="font-size:12px">点击骨骼节点查看弹簧通道、IK 约束与 Sculta 挂载点：</p>
+          <div class="diagram-box" style="padding:10px">
+            <svg viewBox="0 0 280 340" width="280" height="340" xmlns="http://www.w3.org/2000/svg">
+              <!-- Skeleton bones -->
+              <line x1="140" y1="62" x2="140" y2="100" stroke="#64748b" stroke-width="4" stroke-linecap="round"/>
+              <line x1="140" y1="100" x2="140" y2="178" stroke="#e5c158" stroke-width="6" stroke-linecap="round"/>
+              <!-- Shoulders -->
+              <line x1="92" y1="104" x2="188" y2="104" stroke="#94a3b8" stroke-width="4" stroke-linecap="round"/>
+              <!-- Left Arm -->
+              <line x1="92" y1="104" x2="66" y2="152" stroke="#34d399" stroke-width="4" stroke-linecap="round"/>
+              <line x1="66" y1="152" x2="54" y2="200" stroke="#34d399" stroke-width="3.5" stroke-linecap="round"/>
+              <!-- Right Arm (IK highlighted) -->
+              <line x1="188" y1="104" x2="218" y2="142" stroke="#38bdf8" stroke-width="4.5" stroke-linecap="round"/>
+              <line x1="218" y1="142" x2="236" y2="96" stroke="#38bdf8" stroke-width="4" stroke-linecap="round"/>
+              <!-- Hips -->
+              <line x1="112" y1="178" x2="168" y2="178" stroke="#94a3b8" stroke-width="4" stroke-linecap="round"/>
+              <!-- Legs -->
+              <line x1="112" y1="178" x2="104" y2="246" stroke="#60a5fa" stroke-width="5" stroke-linecap="round"/>
+              <line x1="104" y1="246" x2="100" y2="306" stroke="#60a5fa" stroke-width="4" stroke-linecap="round"/>
+              <line x1="168" y1="178" x2="176" y2="246" stroke="#60a5fa" stroke-width="5" stroke-linecap="round"/>
+              <line x1="176" y1="246" x2="182" y2="306" stroke="#60a5fa" stroke-width="4" stroke-linecap="round"/>
+              <!-- Ball near right hand IK -->
+              <circle cx="244" cy="78" r="13" fill="#ea580c" stroke="#fed7aa" stroke-width="1.5"/>
+              <path d="M 234 72 Q 244 78 254 84" stroke="#431407" stroke-width="1.2" fill="none"/>
+
+              <!-- Clickable Joint Nodes -->
+              <g class="svg-node" data-joint="head">
+                <circle cx="140" cy="48" r="15" fill="#1e293b" stroke="#e5c158" stroke-width="2"/>
+                <text x="140" y="52" text-anchor="middle" fill="#f8fafc" font-size="9" font-weight="700">头颈</text>
+              </g>
+              <g class="svg-node" data-joint="spine">
+                <rect x="115" y="108" width="50" height="44" rx="10" fill="rgba(229,193,88,0.18)" stroke="#e5c158" stroke-width="1.8"/>
+                <text x="140" y="128" text-anchor="middle" fill="#fef08a" font-size="9.5" font-weight="700">脊柱</text>
+                <text x="140" y="142" text-anchor="middle" fill="#cbd5e1" font-size="8">Sculta躯干</text>
+              </g>
+              <g class="svg-node" data-joint="pelvis">
+                <circle cx="140" cy="178" r="12" fill="#1e293b" stroke="#c084fc" stroke-width="2.2"/>
+                <text x="140" y="181" text-anchor="middle" fill="#e9d5ff" font-size="8.5" font-weight="700">骨盆</text>
+              </g>
+              <g class="svg-node active" data-joint="ik-arm">
+                <circle cx="188" cy="104" r="8" fill="#0c4a6e" stroke="#38bdf8" stroke-width="2"/>
+                <circle cx="218" cy="142" r="8" fill="#0c4a6e" stroke="#38bdf8" stroke-width="2"/>
+                <circle cx="236" cy="96" r="9" fill="#0369a1" stroke="#bae6fd" stroke-width="2"/>
+                <text x="236" y="122" text-anchor="middle" fill="#7dd3fc" font-size="9" font-weight="700">2-Bone IK</text>
+              </g>
+              <g class="svg-node" data-joint="left-arm">
+                <circle cx="92" cy="104" r="7" fill="#064e3b" stroke="#34d399" stroke-width="1.8"/>
+                <circle cx="66" cy="152" r="7" fill="#064e3b" stroke="#34d399" stroke-width="1.8"/>
+                <circle cx="54" cy="200" r="8" fill="#065f46" stroke="#a7f3d0" stroke-width="1.8"/>
+                <text x="44" y="218" text-anchor="middle" fill="#6ee7b7" font-size="8.5">左手挂点</text>
+              </g>
+              <g class="svg-node" data-joint="legs">
+                <circle cx="104" cy="246" r="8" fill="#1e3a5f" stroke="#60a5fa" stroke-width="2"/>
+                <circle cx="176" cy="246" r="8" fill="#1e3a5f" stroke="#60a5fa" stroke-width="2"/>
+                <text x="140" y="250" text-anchor="middle" fill="#93c5fd" font-size="9" font-weight="700">双膝防反屈</text>
+              </g>
+              <g class="svg-node" data-joint="shoes">
+                <rect x="82" y="298" width="34" height="16" rx="5" fill="#1e293b" stroke="#34d399" stroke-width="1.8"/>
+                <rect x="164" y="298" width="34" height="16" rx="5" fill="#1e293b" stroke="#34d399" stroke-width="1.8"/>
+                <text x="140" y="330" text-anchor="middle" fill="#6ee7b7" font-size="9" font-weight="700">Sculta 高帮球鞋 ×20</text>
+              </g>
+            </svg>
+          </div>
+          <div class="callout blue" id="jointInfo" style="margin-top:10px;font-size:12.2px">
+            <strong>右臂 2-Bone IK + HandSocket</strong>：肩 3 轴 + 肘屈曲闭合余弦解，用于排球大帽精准拦球、运球拍球锁相、单手战斧/大风车扣篮焊球砸筐。
+          </div>
+        </div>
+
+        <div class="card col-8">
+          <h3>32 组多拍篮球专项动作库</h3>
+          <div class="tabs" id="actionTabs">
+            <button class="tab-btn active" data-cat="all" type="button">全部动作</button>
+            <button class="tab-btn" data-cat="dunk" type="button">扣篮 (3)</button>
+            <button class="tab-btn" data-cat="layup" type="button">上篮 (3)</button>
+            <button class="tab-btn" data-cat="dribble" type="button">运球过人 (5)</button>
+            <button class="tab-btn" data-cat="block" type="button">盖帽 (3)</button>
+            <button class="tab-btn" data-cat="rebound" type="button">篮板 (3)</button>
+            <button class="tab-btn" data-cat="shoot" type="button">投篮与攻防 (15)</button>
+          </div>
+          <div class="table-wrap">
+            <table id="actionTable">
+              <thead>
+                <tr>
+                  <th style="width:128px">动作类别</th>
+                  <th style="width:175px">动作 ID</th>
+                  <th>多拍运动学编排与特效细节</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr data-cat="dunk"><td><span class="sec-badge b-gold">扣篮 4拍</span></td><td><code>dunk-tomahawk</code></td><td>深蹲蓄力 → 空中反弓脑后拉弓+大幅分腿 → 右手挂点焊球暴劈砸筐 → 重落地屈膝缓冲+捶胸。</td></tr>
+                <tr data-cat="dunk"><td><span class="sec-badge b-gold">扣篮 4拍</span></td><td><code>dunk-twohand</code></td><td>双手霸王举鼎后拉蓄势+空中收小腿 → 双手挂点中点锁球暴力按入篮筐+弹簧篮筐弯折。</td></tr>
+                <tr data-cat="dunk"><td><span class="sec-badge b-gold">扣篮 4拍</span></td><td><code>dunk-windmill</code></td><td>右臂下探腹前划 270° 满圆大风车+空中剪刀腿 → 配合 0.42x 子弹慢镜与火花炸筐。</td></tr>
+                <tr data-cat="layup"><td><span class="sec-badge b-emerald">上篮 4拍</span></td><td><code>layup-eurostep</code></td><td>收球腰侧保护 → 左右双步大幅蛇形侧倾晃开护框者 → 腾空提右膝舒展挑篮。</td></tr>
+                <tr data-cat="layup"><td><span class="sec-badge b-emerald">上篮 4拍</span></td><td><code>layup-scoop</code></td><td>经典右手上篮提右膝生物力学姿势，左臂隔开防守，末端 28% 指尖柔和擦板弧线入筐。</td></tr>
+                <tr data-cat="layup"><td><span class="sec-badge b-emerald">上篮 4拍</span></td><td><code>layup-reverse</code></td><td>空中反身脊柱扭转 0.65 rad + 后仰拉杆，避开正面封盖反手上篮。</td></tr>
+                <tr data-cat="dribble"><td><span class="sec-badge b-cyan">运球过人</span></td><td><code>dribble-crossover</code></td><td>统一 <code>dribblePhase</code> 锁相 V 字左右换手弹球 + 大幅沉肩晃动；高光时触发防守 <code>stumble</code> 脚踝终结。</td></tr>
+                <tr data-cat="dribble"><td><span class="sec-badge b-cyan">运球过人</span></td><td><code>dribble-between-legs</code></td><td>大弓箭步劈叉降低重心 + 躯干前压，球在身前胯下急促左右切换。</td></tr>
+                <tr data-cat="dribble"><td><span class="sec-badge b-cyan">运球过人</span></td><td><code>dribble-hesi</code></td><td>拜佛悬停假动作：身体骤然抬高举球诱骗防守起跳，随即疾落变向加速。</td></tr>
+                <tr data-cat="dribble"><td><span class="sec-badge b-cyan">运球过人</span></td><td><code>dribble-spin</code></td><td>骨盆与脊柱连贯 360° 陀螺转身，球紧锁右手挂点贴身护球甩开防守人。</td></tr>
+                <tr data-cat="dribble"><td><span class="sec-badge b-cyan">推进运球</span></td><td><code>dribble-run</code></td><td>右手随运球相位下压弹球（右臂 IK 贴合），左护球臂横挡在身体斜前方。</td></tr>
+                <tr data-cat="block"><td><span class="sec-badge b-rose">盖帽 3拍</span></td><td><code>block-load / swat / land</code></td><td>极速深蹲双臂后摆蓄力 → 侧身展臂 + <strong>右臂 2-Bone IK 精准拦球</strong> + 3D 红白月牙气浪 → 落地摇手指威慑。</td></tr>
+                <tr data-cat="rebound"><td><span class="sec-badge b-purple">篮板 3拍</span></td><td><code>rebound-boxout / snatch / chin</code></td><td>投篮在空提前卡位挡人 → 双内线起跳<strong>双臂 2-Bone IK 空中夹球</strong> → 落地重缓冲并双肘横撑下巴护球。</td></tr>
+                <tr data-cat="shoot"><td><span class="sec-badge b-blue">投篮与攻防</span></td><td><code>shoot-* / defense / foul / stumble</code></td><td>含跳投/后撤步/翻身后仰(踢腿平衡)/抛投/天勾/罚球、低重心滑防、掩护墙、犯规高举右手示意与受迫失衡。</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 05 Sculta Modular Assets -->
+    <section id="sculta-assets">
+      <div class="sec-head">
+        <h2 class="sec-title"><span class="sec-badge b-cyan">05</span> Sculta 分模块水密 3D 资产与全场复用管线</h2>
+        <span class="sec-meta">wrong-nebula/sculta (WASM) · npm run build:models · 8 模块总计 147.8 KB</span>
+      </div>
+
+      <div class="card">
+        <p>
+          所有 3D 静态部件均由纯 Rust 无头建模引擎 <code>sculta-3d</code> 按模块雕琢，通过 <code>--strict</code> 水密流形校验与四视图渲染质检后导出至
+          <code>public/assets/models/*.glb</code>。运行时由 <code>scultaAssetLoader.ts</code> 全局单次加载缓存，所有克隆实例<strong>共享同一份 GPU BufferGeometry</strong>（标记 <code>scultaShared</code> 防止切场误释放），离线环境自动无缝回退程序化几何体。
+        </p>
+        <div class="table-wrap" style="margin-top:12px">
+          <table>
+            <thead>
+              <tr>
+                <th>Sculta 源码模块</th>
+                <th class="num">GLB 体积</th>
+                <th style="width:185px">全场复用倍数</th>
+                <th>运行时定制能力与结构亮点</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>scripts/models/sneaker.sculta</code><br/><span style="font-size:11px;color:var(--text-muted)">高帮篮球鞋</span></td>
+                <td class="num">17.2 KB</td>
+                <td>
+                  <div style="display:flex;align-items:center;gap:8px">
+                    <div class="reuse-bar-bg" style="flex:1"><div class="reuse-bar-fill" style="width:100%"></div></div>
+                    <strong class="mono">20×</strong>
+                  </div>
+                </td>
+                <td>雕琢缓震中底 + 流线鞋头 + 后跟稳固罩 + 鞋舌；按主客队配色动态染鞋面与点缀条，复用至场上 10 人左右脚。</td>
+              </tr>
+              <tr>
+                <td><code>scripts/models/athlete-torso.sculta</code><br/><span style="font-size:11px;color:var(--text-muted)">V 型倒三角肌肉躯干</span></td>
+                <td class="num">16.4 KB</td>
+                <td>
+                  <div style="display:flex;align-items:center;gap:8px">
+                    <div class="reuse-bar-bg" style="flex:1"><div class="reuse-bar-fill" style="width:100%"></div></div>
+                    <strong class="mono">20×</strong>
+                  </div>
+                </td>
+                <td>多截面 <code>loft + subsurf(1)</code> 胸肩肌理；加载时 <code>buildCylindricalJerseyUVs</code> 自动生成无缝柱面 UV，胸背精准印号零拉丝（场上 10 人 + 替补 10 人）。</td>
+              </tr>
+              <tr>
+                <td><code>scripts/models/athlete-head.sculta</code><br/><span style="font-size:11px;color:var(--text-muted)">雕琢运动员头雕</span></td>
+                <td class="num">26.1 KB</td>
+                <td>
+                  <div style="display:flex;align-items:center;gap:8px">
+                    <div class="reuse-bar-bg" style="flex:1"><div class="reuse-bar-fill" style="width:100%"></div></div>
+                    <strong class="mono">20×</strong>
+                  </div>
+                </td>
+                <td>多截面 <code>loft + subsurf(1)</code> 椭圆颅骨与鼻梁/双耳轮廓，直接绑定球员 <code>skinMat</code> 实时换肤（场上 10 人 + 替补 10 人共用 1 份 GPU 缓冲）。</td>
+              </tr>
+              <tr>
+                <td><code>scripts/models/arena-bench-chair.sculta</code><br/><span style="font-size:11px;color:var(--text-muted)">场边折叠皮椅</span></td>
+                <td class="num">12.6 KB</td>
+                <td>
+                  <div style="display:flex;align-items:center;gap:8px">
+                    <div class="reuse-bar-bg" style="flex:1"><div class="reuse-bar-fill" style="width:50%"></div></div>
+                    <strong class="mono">10×</strong>
+                  </div>
+                </td>
+                <td>X 型钢管支架 + 倒角厚软座垫 + 倾角靠背；主客队各 5 张，靠背自动染队色，承载 10 名坐席替补。</td>
+              </tr>
+              <tr>
+                <td><code>scripts/models/arena-camera-rig.sculta</code><br/><span style="font-size:11px;color:var(--text-muted)">场边转播电影机位</span></td>
+                <td class="num">21.6 KB</td>
+                <td>
+                  <div style="display:flex;align-items:center;gap:8px">
+                    <div class="reuse-bar-bg" style="flex:1"><div class="reuse-bar-fill" style="width:24%"></div></div>
+                    <strong class="mono">4× 底线</strong>
+                  </div>
+                </td>
+                <td>重型三脚架 + 长焦电影镜头 + 遮光罩 + 红色发光 ON-AIR Tally 指示灯；部署四角底线精准瞄向半场篮筐。</td>
+              </tr>
+              <tr>
+                <td><code>scripts/models/hoop-stanchion.sculta</code><br/><span style="font-size:11px;color:var(--text-muted)">液压防撞专业篮架</span></td>
+                <td class="num">22.8 KB</td>
+                <td>
+                  <div style="display:flex;align-items:center;gap:8px">
+                    <div class="reuse-bar-bg" style="flex:1"><div class="reuse-bar-fill" style="width:16%"></div></div>
+                    <strong class="mono">2× 镜像</strong>
+                  </div>
+                </td>
+                <td>14 件精密结构（斜切防撞底座、双镀铬液压活塞、鹅颈悬臂、H 型背框、24 秒立柱），无缝衔接实时弹簧弯折篮筐与动态计时方盒。</td>
+              </tr>
+              <tr>
+                <td><code>scripts/models/scorers-table.sculta</code><br/><span style="font-size:11px;color:var(--text-muted)">场边技术台与监视器</span></td>
+                <td class="num">14.5 KB</td>
+                <td>
+                  <div style="display:flex;align-items:center;gap:8px">
+                    <div class="reuse-bar-bg" style="flex:1"><div class="reuse-bar-fill" style="width:15%"></div></div>
+                    <strong class="mono">1× (3屏)</strong>
+                  </div>
+                </td>
+                <td>4.7m 倒角台面 + 主队金色发光 LED 面板 + <code>inst()</code> 3 台实例化转播监视器。</td>
+              </tr>
+              <tr>
+                <td><code>scripts/models/arena-jumbotron.sculta</code><br/><span style="font-size:11px;color:var(--text-muted)">悬吊八角金边媒体大屏</span></td>
+                <td class="num">16.6 KB</td>
+                <td>
+                  <div style="display:flex;align-items:center;gap:8px">
+                    <div class="reuse-bar-bg" style="flex:1"><div class="reuse-bar-fill" style="width:10%"></div></div>
+                    <strong class="mono">1× (4缆)</strong>
+                  </div>
+                </td>
+                <td>上下双层倒角鎏金冠框 + <code>inst()</code> 4 根实例化钢缆，四面内嵌实时比分/节次/时钟 Canvas 大屏。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 06 Quality & Guardrails -->
+    <section id="quality">
+      <div class="sec-head">
+        <h2 class="sec-title"><span class="sec-badge b-purple">06</span> 全栈测试护栏、双引擎可审计日志与性能约束</h2>
+        <span class="sec-meta">11 套 Vitest 套件 · 79 用例全绿 · 双引擎 Schema v2.0 审计资产 · 0 TS 错误 · 0 构建警告</span>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3>双引擎空间联动与可审计日志资产（v2.0）</h3>
+          <ul class="clean">
+            <li><strong>唯一权威 NBA 球场几何（<code>courtGeometry.ts</code>）</strong>：模拟引擎、3D 地板画线、2D 投篮热区图与 14 分区半场热区图（<code>HalfCourtHotZones.tsx</code>）共享同一套 28.6m×15.2m、篮筐 ±12.65m、三分弧 7.24m、底角 6.70m 与 <code>RIM_FINISH_MAX_DIST = 2.55m</code> 几何契约，从数学根源杜绝「三分线上篮」与画线漂移。</li>
+            <li><strong>双引擎实时逐时刻采样与 9 项铁律审计（<code>engineAuditLog.ts</code>）</strong>：模拟引擎逐回合记录 <code>shotZone14</code>、<code>shotDistMeters</code>、<code>isRimAttempt</code> 与执行者实时 BoxScore 快照；3D 引擎每 0.35s 及每次出手释放瞬间回调 <code>onAuditSample</code>，采集全部 10 名球员世界坐标/球场坐标/速度/动作/距框距离与篮球三维坐标，执行 9 项交叉不变量校验并支持一键导出 <code>JSON</code> / <code>JSONL</code> 审计资产（<code>EngineAuditDrawer.tsx</code>）。</li>
+            <li><strong>正统 NBA 2K26/2K27 40 徽章库与 180 实名球星数据（<code>playerBadges2K27.ts</code>）</strong>：完整对齐 11 终结 + 5 投射 + 9 组织 + 10 防守 + 5 篮板综合 = 40 官方徽章与五阶金属盾徽（<code>BadgeEmblem2K.tsx</code>），内置 180 名实名球员真实球风徽章配置并支持旧存档无损迁移。</li>
+            <li><strong>自动化回归矩阵（11 套 / 79 用例）</strong>：涵盖 12 场双引擎零异常空间审计 + 合成三分线上篮反测拦截（<code>dualEngineAudit.test.ts</code>）、6 赛季多纪元 Soak（<code>soakAndFuzzAudit.test.ts</code>）、60 场蒙特卡洛校准（<code>simEngineAudit.test.ts</code>）、静态回归与 17 关节骨骼/Sculta 单测。</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3>性能与前端工程铁律</h3>
+          <ul class="clean">
+            <li><strong>无环分包与首屏瘦身 -65%</strong>：冷启动 JS 压缩至 ~790 KB；<code>Three.js</code>（WebGL/Core/WebGPU 三层）、<code>Recharts</code>、<code>playerBioMeta</code>、5,198 人全历史库均 100% 按需懒加载，<code>dist/index.html</code> 零多余 preload。</li>
+            <li><strong>GPU 互斥、WebGL 自愈与零泄漏</strong>：进入 SimCast 全屏播报自动暂停主界面 WebGPU 雕塑背景；绑定 <code>webglcontextlost</code> 安全降级 2D 战术板；场景卸载彻底回收贴图/材质/非共享几何与 <code>InstancedMesh</code>，保留 <code>scultaShared</code> 缓存复用。</li>
+            <li><strong>60fps 零每帧 GC</strong>：动画帧循环全部复用预分配向量、弹簧通道、PlayVision <code>Float32Array(2)</code> 虚线缓冲与姿态对象；审计采样通过 <code>useRef</code> 环形缓冲收集，零高频 React 重渲染。</li>
+            <li><strong>UI 与典藏卡铁律</strong>：零原生 <code>&lt;select&gt;</code>/<code>range</code>/<code>checkbox</code>；全链路 Portal 分层 Z-Index（审计面板 <code>z-[65]</code>、详情抽屉 <code>z-[70]</code>、典藏赏析 <code>z-[85]</code>）；球员卡肖像采用独立绝对定位净空层杜绝头顶裁切。</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      <span>NBA 2K27 GM Simulator · Architecture Blueprint</span>
+      <span>文档路径：<code>docs/engine-architecture.html</code>（纯离线单文件，可直接浏览器打开）</span>
+    </footer>
+  </main>
+
+  <script>
+    // Light/Dark toggle
+    document.getElementById('themeToggle').addEventListener('click', () => {
+      document.body.classList.toggle('light');
+    });
+
+    // Interactive Topology Node Inspector
+    const TOPO_DATA = {
+      store: {
+        title: 'Zustand 状态树 + IndexedDB 本地多槽持久化',
+        desc: '单一真相源管理全联盟 30 队、360+ 球员、82 场赛程与 UI 栈；自动/手动多槽落盘至 IndexedDB 并支持外部 JSON 存档导入导出。',
+        file: 'src/store/useGameStore.ts · src/storage/saveRepository.ts'
+      },
+      cba: {
+        title: 'CBA 劳资裁决 + 资产估值 + 位置资格引擎',
+        desc: '执行 2026–27 工资帽、第一/二土豪线硬帽、薪资匹配、Stepien、NTC、TPE、2K27 五档徽章估值，以及首发 5 位置硬资格与 6×5 战术相克。',
+        file: 'src/domain/trade.ts · tradeValue.ts · src/engine/tacticsFit.ts'
+      },
+      macro: {
+        title: '活联盟、选秀室、赛季演化与历史纪元引擎',
+        desc: '驱动 82 场含背靠背日历、AI 自主交易与买断、60 顺位选秀室、季后赛 7 场 4 胜、PO/TO、成长退役名人堂与 1980–2026 历史穿越宇宙。',
+        file: 'src/engine/livingLeague.ts · draftRoom.ts · seasonLifecycle.ts · eraGenerator.ts'
+      },
+      worker: {
+        title: 'Web Worker 后台并发算力总线',
+        desc: '将整周/整季/季后赛大批量模拟任务卸载至独立 Worker 线程，保持主线程 UI 与动画 60fps 零掉帧。',
+        file: 'src/worker/simulation.worker.ts · workerClient.ts'
+      },
+      simcastctrl: {
+        title: 'SimCast 播报室、投篮热区图、即时回放与球馆音效总线',
+        desc: '实现 1x–12x 倍速、无剧透双游标、分节记分牌、点击即回放的 2D 全场投篮热区图与十佳球精选、快捷键控制，以及 11 类纯 Web Audio 合成赛场音效（含盖帽拍球、生断、球鞋摩擦与观众欢呼浪）。',
+        file: 'src/features/simcast/SimCastModal.tsx · SimCastShotChart.tsx · soundEngine.ts'
+      },
+      stint: {
+        title: '真实 NBA 段落轮换引擎（resolveStintLineup）',
+        desc: '在死球/节间/媒体暂停窗口按体能与目标分钟批量换人，引入滞回保护将单队换人收敛至 ~15 次/场，锁死 Q4 末段决胜阵容。',
+        file: 'src/engine/simEngine.ts :: resolveStintLineup'
+      },
+      simcore: {
+        title: 'simEngine.ts 逐回合决策树核心',
+        desc: '纯 TS 无副作用仿真核心：结合 Usage%、失误/生断、造犯规两罚、区域投篮、Hawkes 互激势头与 Active Takeover 输出 60 场校准拟真数据。',
+        file: 'src/engine/simEngine.ts (2232行)'
+      },
+      checkpoint: {
+        title: '临场暂停断点续演（SimCheckpoint）',
+        desc: '每场限 3 次暂停：锁定单场手感与历史事件，保留精确球权、节内犯规、体能与出场秒数重算剩余回合，并可打断对手 70% 攻击势头。',
+        file: 'src/engine/simEngine.ts :: SimCheckpoint'
+      },
+      eventlog: {
+        title: 'FullGameSimulation 标准化事件、多拍战术脚本与空间路径契约',
+        desc: '统一连接模拟层与动画层：输出 startCourt → outletCourt → court → endCourt 权威空间轨迹、回合内多拍战术脚本（tacticalScript）与真实防守体系（defenseScheme），严格前向单调推进。',
+        file: 'src/engine/simEngine.ts :: SimPossessionEvent · SimTacticalBeat'
+      },
+      court3d: {
+        title: 'SimCastCourt3D · 60fps 多拍战术导演、场边裁判与即时回放引擎',
+        desc: '维护 10 名持久化球衣实体 + 场边 Sculta 复用主裁判（巡边吹哨/三分举手）、动态焦点聚光光斑、2-Beat 挡拆换防/夹击/沉退/2-3联防、PlayVision 地板引导线、32 位巨星真实身高臂展及 4 机位（含导演低角度英雄切镜与即时慢镜回放）。',
+        file: 'src/features/simcast/SimCastCourt3D.tsx · signatureProfiles.ts'
+      },
+      rig: {
+        title: 'proceduralAnimEngine · 17 关节骨骼、体型臂展与 2-Bone IK 内核',
+        desc: '23 通道闭式临界阻尼弹簧 + 落地缓冲冲量 + applyAthleteBuild 实时身高/肩宽/臂展缩放（同步 IK 臂长）+ 解析式二骨手臂 IK + 32 组多拍篮球动作库。',
+        file: 'src/features/simcast/proceduralAnimEngine.ts'
+      },
+      sculta: {
+        title: 'Sculta 8 模块水密 GLB 复用资产管线',
+        desc: '8 套水密模块合计仅 147.8 KB，单次加载全场共享 GPU 缓冲（球鞋 20×、躯干 20×、头雕 20×、皮椅 10×、电影机位 4×、篮架 2×、技术台 1×、大屏 1×），离线自动回退。',
+        file: 'src/features/simcast/scultaAssetLoader.ts · scripts/models/*.sculta'
+      }
+    };
+
+    document.querySelectorAll('[data-key]').forEach((el) => {
+      el.addEventListener('click', () => {
+        document.querySelectorAll('[data-key]').forEach((n) => n.classList.remove('active'));
+        el.classList.add('active');
+        const info = TOPO_DATA[el.dataset.key];
+        if (!info) return;
+        document.getElementById('inspTitle').textContent = info.title;
+        document.getElementById('inspDesc').textContent = info.desc;
+        document.getElementById('inspFile').textContent = info.file;
+      });
+    });
+
+    // Interactive 17-Joint Inspector
+    const JOINT_DATA = {
+      head: '<strong>头颈关节（headPivot）</strong>：独立仰角与转向通道，投篮/卡位时自动抬头盯筐，摘板落地后转头扫视快攻出球点。',
+      spine: '<strong>脊柱 + Sculta V 型躯干（20×复用）</strong>：独立前倾/后仰/侧倾/转体；加载时自动生成无缝柱面 UV，动态贴合每名球员胸前与背后印号。',
+      pelvis: '<strong>骨盆根关节（pelvisPivot）</strong>：承载重心下蹲、360° 转身旋转与跳跃落地冲量（Landing Squash），落地瞬间自然缓冲回弹。',
+      'ik-arm': '<strong>右臂 2-Bone IK + HandSocket</strong>：肩 3 轴 + 肘屈曲闭合余弦解，用于排球大帽精准拦球、运球拍球锁相、单手战斧/大风车扣篮焊球砸筐。',
+      'left-arm': '<strong>左臂 + LeftHandSocket</strong>：双持暴扣与空中摘板时与右手共同构成双手夹球中心点；运球与上篮时横挡护球。',
+      legs: '<strong>双髋 + 双膝（解剖学防反屈）</strong>：奔跑前后摆腿屈膝、防守蟹步宽站距、欧洲步/战斧扣篮空中分腿，输出严格锁定 kneeX ≥ 0。',
+      shoes: '<strong>双脚挂槽 + Sculta 高帮球鞋（20×复用）</strong>：共享同一份 17.2 KB 水密球鞋几何缓冲，按主客队配色动态实例化鞋面材质。'
+    };
+
+    document.querySelectorAll('[data-joint]').forEach((el) => {
+      el.addEventListener('click', () => {
+        document.querySelectorAll('[data-joint]').forEach((n) => n.classList.remove('active'));
+        el.classList.add('active');
+        const html = JOINT_DATA[el.dataset.joint];
+        if (html) document.getElementById('jointInfo').innerHTML = html;
+      });
+    });
+
+    // Action Library Filter Tabs
+    const tabBtns = document.querySelectorAll('#actionTabs .tab-btn');
+    const actionRows = document.querySelectorAll('#actionTable tbody tr');
+    tabBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        tabBtns.forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        const cat = btn.dataset.cat;
+        actionRows.forEach((row) => {
+          row.style.display = cat === 'all' || row.dataset.cat === cat ? '' : 'none';
+        });
+      });
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,1059 @@
+import React, { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowLeftRight,
+  CheckCircle2,
+  Download,
+  Plus,
+  RotateCcw,
+  Scale,
+  Search,
+  ShieldAlert,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
+import { exportPosterPng } from '@/utils/posterExport';
+import {
+  evaluatePickValue,
+  evaluatePlayerValue,
+  findTradeOffers,
+  formatMoney,
+  getCapTierLabel,
+  getGlossaryEntry,
+  validateTrade,
+  type PickProtection,
+  type Player,
+} from '@/domain';
+import { useGameStore } from '@/store/useGameStore';
+import { Button } from '@/components/primitives/Button';
+import { CustomSelect } from '@/components/primitives/CustomSelect';
+import { CustomSlider } from '@/components/primitives/CustomSlider';
+import { Term } from '@/components/glossary/Term';
+import { TeamLogo } from '@/components/visuals/TeamLogo';
+import { PlayerAvatar } from '@/components/visuals/PlayerAvatar';
+
+const PROTECTION_OPTIONS: { value: PickProtection; label: string }[] = [
+  { value: 'unprotected', label: '无保护' },
+  { value: 'top-3', label: '前3保护' },
+  { value: 'top-5', label: '前5保护' },
+  { value: 'top-10', label: '前10保护' },
+  { value: 'lottery', label: '乐透保护' },
+];
+
+export const TradePage: React.FC = () => {
+  const league = useGameStore((s) => s.league);
+  const mode = useGameStore((s) => s.mode);
+  const tradeDraft = useGameStore((s) => s.tradeDraft);
+  const tradeHistory = useGameStore((s) => s.tradeHistory);
+
+  const setTradePartnerTeam = useGameStore((s) => s.setTradePartnerTeam);
+  const addTradeTeamSlot = useGameStore((s) => s.addTradeTeamSlot);
+  const removeTradeTeamSlot = useGameStore((s) => s.removeTradeTeamSlot);
+  const togglePlayerInTrade = useGameStore((s) => s.togglePlayerInTrade);
+  const togglePickInTrade = useGameStore((s) => s.togglePickInTrade);
+  const setPickProtectionInTrade = useGameStore((s) => s.setPickProtectionInTrade);
+  const togglePickSwapInTrade = useGameStore((s) => s.togglePickSwapInTrade);
+  const setPlayerDestination = useGameStore((s) => s.setPlayerDestination);
+  const setPickDestination = useGameStore((s) => s.setPickDestination);
+  const setTeamCashOut = useGameStore((s) => s.setTeamCashOut);
+  const setCashDestination = useGameStore((s) => s.setCashDestination);
+  const setTeamTpeUsed = useGameStore((s) => s.setTeamTpeUsed);
+  const resetTradeDraft = useGameStore((s) => s.resetTradeDraft);
+  const loadProposalIntoDraft = useGameStore((s) => s.loadProposalIntoDraft);
+  const commitCurrentTrade = useGameStore((s) => s.commitCurrentTrade);
+  const openPlayer = useGameStore((s) => s.openPlayer);
+
+  const [finderOpen, setFinderOpen] = useState(false);
+  const [finderPlayerId, setFinderPlayerId] = useState('');
+
+  const userRoster = useMemo(
+    () =>
+      Object.values(league.players)
+        .filter((p) => p.teamId === league.userTeamId)
+        .sort((a, b) => b.ovr - a.ovr),
+    [league.players, league.userTeamId]
+  );
+
+  const userDraftSlot = useMemo(
+    () => tradeDraft.teams.find((t) => t.teamId === league.userTeamId),
+    [tradeDraft.teams, league.userTeamId]
+  );
+  const hasDraftPackage = Boolean(
+    userDraftSlot && (userDraftSlot.playersOut.length > 0 || userDraftSlot.picksOut.length > 0)
+  );
+
+  const effectiveFinderId =
+    finderPlayerId && userRoster.some((p) => p.id === finderPlayerId)
+      ? finderPlayerId
+      : userRoster[1]?.id || userRoster[0]?.id || '';
+
+  // 关键修复：若用户已在下方交易机勾选了多名球员/选秀权，Trade Finder 自动按「完整筹码包」向全联盟 29 队寻价！
+  const activeFinderPackage = useMemo(() => {
+    if (hasDraftPackage && userDraftSlot) {
+      return {
+        teamId: league.userTeamId,
+        playerIds: userDraftSlot.playersOut,
+        picks: userDraftSlot.picksOut,
+        cashOut: mode === 'pro' ? userDraftSlot.cashOut : 0,
+      };
+    }
+    return effectiveFinderId
+      ? { teamId: league.userTeamId, playerIds: [effectiveFinderId], picks: [], cashOut: 0 }
+      : null;
+  }, [hasDraftPackage, userDraftSlot, league.userTeamId, mode, effectiveFinderId]);
+
+  const activePackageTotalValue = useMemo(() => {
+    if (!activeFinderPackage) return 0;
+    const pVal = activeFinderPackage.playerIds.reduce(
+      (s, id) =>
+        s +
+        (league.players[id]
+          ? evaluatePlayerValue(league.players[id], league.capRules.salaryCap)
+          : 0),
+      0
+    );
+    const pkVal = activeFinderPackage.picks.reduce(
+      (s, pk) => s + evaluatePickValue(pk, league.seasonYear),
+      0
+    );
+    return pVal + pkVal;
+  }, [activeFinderPackage, league.players, league.seasonYear, league.capRules.salaryCap]);
+
+  const finderOffers = useMemo(
+    () => (finderOpen && activeFinderPackage ? findTradeOffers(activeFinderPackage, league, mode) : []),
+    [finderOpen, activeFinderPackage, league, mode]
+  );
+
+  const validation = useMemo(
+    () => validateTrade(tradeDraft, league, mode),
+    [tradeDraft, league, mode]
+  );
+
+  const usedTeamIds = new Set(tradeDraft.teams.map((t) => t.teamId));
+  const blockingViolations = validation.violations.filter((v) => v.severity === 'blocking');
+  const warningViolations = validation.violations.filter((v) => v.severity === 'warning');
+
+  const canSubmit = validation.valid && validation.allAiAccepted;
+  const submitDisabledReason = useMemo(() => {
+    if (canSubmit) return undefined;
+    if (blockingViolations.length > 0) {
+      return `存在 ${blockingViolations.length} 项违规阻断：${blockingViolations[0].message}`;
+    }
+    if (!validation.valid) {
+      return '请至少选择双方的交易筹码（球员或选秀权）';
+    }
+    if (!validation.allAiAccepted) {
+      const rejectTeam = validation.teamSummaries.find(
+        (s) => s.teamId !== league.userTeamId && !s.aiAccepted
+      );
+      return rejectTeam
+        ? `对方球队暂不同意：${rejectTeam.aiFeedback}`
+        : '尚有参与交易的 AI 球队未同意本报价';
+    }
+    return undefined;
+  }, [canSubmit, blockingViolations, validation.valid, validation.allAiAccepted, validation.teamSummaries, league.userTeamId]);
+
+  // 缓存各队球员列表、选秀权列表与球队下拉选项，避免拖动现金滑块时每帧重排全联盟 360 名球员
+  const playersByTeamId = useMemo(() => {
+    const map: Record<string, Player[]> = {};
+    for (const p of Object.values(league.players)) {
+      (map[p.teamId] ??= []).push(p);
+    }
+    for (const list of Object.values(map)) {
+      list.sort((a, b) => b.ovr - a.ovr);
+    }
+    return map;
+  }, [league.players]);
+
+  const picksByTeamId = useMemo(() => {
+    const map: Record<string, typeof league.picks> = {};
+    for (const pk of league.picks) {
+      (map[pk.ownerTeamId] ??= []).push(pk);
+    }
+    for (const list of Object.values(map)) {
+      list.sort((a, b) => a.year - b.year || a.round - b.round);
+    }
+    return map;
+  }, [league.picks]);
+
+  const sortedTeamsForPartner = useMemo(
+    () =>
+      Object.values(league.teams).sort(
+        (a, b) => b.wins - a.wins || a.losses - b.losses
+      ),
+    [league.teams]
+  );
+
+  // 按参与交易的球队组合缓存每个槽位的目标下家选项数组，避免现金滑块拖动时击穿 TradePlayerRow 的 React.memo
+  const slotTeamIdsKey = tradeDraft.teams.map((t) => t.teamId).join(',');
+  const otherTeamOptionsByTeamId = useMemo(() => {
+    const ids = slotTeamIdsKey ? slotTeamIdsKey.split(',') : [];
+    const map: Record<string, { id: string; name: string }[]> = {};
+    for (const tid of ids) {
+      map[tid] = ids
+        .filter((otherId) => otherId !== tid)
+        .map((otherId) => league.teams[otherId])
+        .filter(Boolean)
+        .map((t) => ({ id: t.id, name: t.name }));
+    }
+    return map;
+  }, [slotTeamIdsKey, league.teams]);
+
+  return (
+    <div className="space-y-4 min-w-0">
+      {/* 顶部模式横幅与操作工具栏 */}
+      <section className="gm-panel p-3.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          {mode === 'simple' ? (
+            <div className="flex items-center gap-2.5">
+              <span className="w-7 h-7 rounded-lg bg-[#5896F7]/15 border border-[#5896F7]/35 flex items-center justify-center shrink-0">
+                <Sparkles className="w-4 h-4 text-[#8AB4FA]" />
+              </span>
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-[var(--text-primary)]">
+                  自由交易模式：系统自动配平薪资，你只需判断球员价值
+                </div>
+                <div className="text-xs text-[var(--text-secondary)]">
+                  支持单换单或单换多（可附加选秀权）；双模式共享完全一致的客观 TradeValue 估值体系。
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2.5">
+              <span className="w-7 h-7 rounded-lg bg-[var(--accent-gold-soft)] border border-[var(--border-gold)] flex items-center justify-center shrink-0">
+                <Scale className="w-4 h-4 text-[var(--accent-gold)]" />
+              </span>
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-[var(--accent-gold-hover)]">
+                  专业模式（联盟 CBA 合规校验）：最多支持 4 队交易 · 实时校验{' '}
+                  <Term id="salary-matching">薪资配平</Term>、<Term id="first-apron">土豪线</Term>、
+                  <Term id="no-trade-clause">合同条款</Term>与{' '}
+                  <Term id="stepien-rule">Stepien 规则</Term>
+                </div>
+                <div className="text-xs text-[var(--text-secondary)]">
+                  所有违规条目均附带可点击术语词条，点击即可在右侧面板查阅本游戏精确计算公式。
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <Button
+            variant={finderOpen ? 'gold' : 'secondary'}
+            size="sm"
+            onClick={() => setFinderOpen((o) => !o)}
+          >
+            <Search className="w-3.5 h-3.5" />
+            <span>AI 寻找报价</span>
+          </Button>
+          {mode === 'pro' && tradeDraft.teams.length < 4 && (
+            <Button variant="secondary" size="sm" onClick={addTradeTeamSlot}>
+              <Plus className="w-3.5 h-3.5" />
+              <span>添加参与球队 ({tradeDraft.teams.length}/4)</span>
+            </Button>
+          )}
+          <Button variant="ghost" size="sm" onClick={resetTradeDraft}>
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>重置筹码</span>
+          </Button>
+          <Button
+            variant="gold"
+            size="sm"
+            disabled={!canSubmit}
+            title={submitDisabledReason}
+            onClick={commitCurrentTrade}
+          >
+            <ArrowLeftRight className="w-3.5 h-3.5" />
+            <span>提交交易</span>
+          </Button>
+        </div>
+      </section>
+
+      {/* NBA 2K Trade Finder 报价雷达面板 */}
+      {finderOpen && (
+        <section className="gm-panel p-4 border-[var(--border-gold)]/55 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="text-sm font-semibold text-[var(--accent-gold-hover)]">
+                NBA 2K 交易查找器（Trade Finder · 实时扫描 29 支球队）
+              </div>
+              <div className="text-xs text-[var(--text-secondary)]">
+                {hasDraftPackage
+                  ? `正按你在下方勾选的完整筹码包（${activeFinderPackage?.playerIds.length ?? 0} 名球员${
+                      (activeFinderPackage?.picks.length ?? 0) > 0
+                        ? ` + ${activeFinderPackage?.picks.length} 枚选秀权`
+                        : ''
+                    } · 总价值 TV ${activePackageTotalValue}）向全联盟 29 队寻价`
+                  : `在下方勾选任意多名球员/选秀权可打包寻价，或从右侧快选单名球员兜售`}
+              </div>
+            </div>
+            {!hasDraftPackage ? (
+              <CustomSelect
+                size="sm"
+                value={effectiveFinderId}
+                options={userRoster.map((p) => ({
+                  value: p.id,
+                  label: `兜售 ${p.name} (OVR ${p.ovr} · TV ${evaluatePlayerValue(p, league.capRules.salaryCap)})`,
+                }))}
+                onChange={setFinderPlayerId}
+                className="w-64"
+              />
+            ) : (
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                {activeFinderPackage?.playerIds.map((pid) => {
+                  const pl = league.players[pid];
+                  if (!pl) return null;
+                  return (
+                    <span
+                      key={pid}
+                      className="px-2 py-0.5 rounded-md bg-[var(--accent-gold-soft)] border border-[var(--border-gold)]/60 text-[var(--accent-gold-hover)] font-medium"
+                    >
+                      {pl.name} (TV {evaluatePlayerValue(pl, league.capRules.salaryCap)})
+                    </span>
+                  );
+                })}
+                {activeFinderPackage?.picks.map((pk) => (
+                  <span
+                    key={pk.id}
+                    className="px-2 py-0.5 rounded-md bg-white/[0.06] border border-white/15 text-[var(--text-primary)] font-mono-code"
+                  >
+                    {pk.year} {pk.round === 1 ? '首轮' : '次轮'} (TV {evaluatePickValue(pk, league.seasonYear)})
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {finderOffers.length === 0 ? (
+            <div className="rounded-lg bg-black/40 border border-white/8 p-4 text-xs text-[var(--text-muted)] text-center">
+              暂无满足当前模式规则的直接报价（若筹码包内含 NTC、新签约冷冻期球员或薪资总额过高，可调整下方勾选筹码或切至简易模式对比）。
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {finderOffers.map((offer) => (
+                <div
+                  key={offer.id}
+                  className="rounded-xl bg-black/45 border border-white/12 p-3 flex flex-col justify-between gap-2.5 text-xs"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="font-semibold text-[var(--text-primary)]">
+                        {offer.partnerTeamName}
+                      </span>
+                      <span className="font-display text-sm font-bold text-[var(--accent-gold)] tabular-nums">
+                        送出 {offer.outgoingValue} ⇄ 回报 {offer.incomingValue}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-[var(--accent-gold-hover)] mt-1">
+                      {offer.pitch}
+                    </div>
+                    <div className="text-[11px] text-[var(--text-secondary)] mt-1">
+                      {offer.partnerPlayers
+                        .map((p) => `${p.name}(${p.ovr}, ${formatMoney(p.contract.currentSalary)})`)
+                        .join(' + ')}
+                      {offer.partnerPicks.length > 0 &&
+                        ` + ${offer.partnerPicks.map((pk) => `${pk.year}${pk.round === 1 ? '首轮' : '次轮'}`).join('、')}`}
+                    </div>
+                  </div>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      loadProposalIntoDraft(offer.proposal);
+                      setFinderOpen(false);
+                    }}
+                  >
+                    一键载入交易机 →
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* 简易模式全局硬规则阻断提示（交易截止日/季后赛封窗、8-18人名单边界等） */}
+      {mode === 'simple' && blockingViolations.length > 0 && (
+        <section
+          aria-label="交易规则阻断提示"
+          className="rounded-lg border p-3.5 bg-[#EB5E5E]/10 border-[#EB5E5E]/40"
+        >
+          <div className="flex items-center gap-2 text-xs font-semibold text-[#F69494]">
+            <ShieldAlert className="w-4 h-4 text-[#EB5E5E]" />
+            <span>发现 {blockingViolations.length} 项联盟硬性阻断条件（无法提交交易）</span>
+          </div>
+          <ul className="mt-2 space-y-1.5 list-none p-0 m-0">
+            {blockingViolations.map((v, idx) => {
+              const glossary = getGlossaryEntry(v.ruleId);
+              return (
+                <li
+                  key={`simple-${v.ruleId}-${idx}`}
+                  className="rounded-md bg-[#0B0D11]/70 border border-[#EB5E5E]/35 px-3 py-2 text-xs flex flex-wrap items-center gap-2"
+                >
+                  <span className="px-1.5 py-0.5 rounded bg-[#EB5E5E]/20 text-[#FCA5A5] font-semibold shrink-0">
+                    <Term id={v.ruleId}>{glossary?.term ?? v.ruleId}</Term>
+                  </span>
+                  <span className="text-[#FEE2E2] leading-relaxed">{v.message}</span>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
+
+      {/* 专业模式专属：实时 CBA 违规与合规诊断区 */}
+      {mode === 'pro' && (
+        <section
+          aria-label="CBA 合规诊断"
+          className={`rounded-lg border p-3.5 ${
+            blockingViolations.length > 0
+              ? 'bg-[#EB5E5E]/10 border-[#EB5E5E]/40'
+              : validation.valid
+                ? 'bg-[#3FB97A]/10 border-[#3FB97A]/35'
+                : 'bg-[var(--bg-panel)] border-[var(--border-subtle)]'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold">
+              {blockingViolations.length > 0 ? (
+                <>
+                  <ShieldAlert className="w-4 h-4 text-[#EB5E5E]" />
+                  <span className="text-[#F69494]">
+                    发现 {blockingViolations.length} 项 CBA 阻断违规（点击术语标签查看精确公式）
+                  </span>
+                </>
+              ) : validation.valid ? (
+                <>
+                  <CheckCircle2 className="w-4 h-4 text-[var(--status-success)]" />
+                  <span className="text-[var(--status-success)]">
+                    CBA 合规校验通过：满足薪资配平、土豪线、合同条款与 Stepien 规则
+                  </span>
+                </>
+              ) : (
+                <>
+                  <Scale className="w-4 h-4 text-[var(--accent-gold)]" />
+                  <span className="text-[var(--text-secondary)]">
+                    请在下方各球队栏勾选要送出的球员、选秀权、现金或{' '}
+                    <Term id="traded-player-exception">交易特例（TPE）</Term>
+                  </span>
+                </>
+              )}
+            </div>
+            <span className="text-[11px] text-[var(--text-muted)]">
+              <Term id="trade-deadline">交易截止日</Term>：{league.tradeDeadlineDate}
+            </span>
+          </div>
+
+          {(blockingViolations.length > 0 || warningViolations.length > 0) && (
+            <ul className="mt-2.5 space-y-1.5 list-none p-0 m-0">
+              {blockingViolations.map((v, idx) => {
+                const glossary = getGlossaryEntry(v.ruleId);
+                return (
+                  <li
+                    key={`${v.ruleId}-${idx}`}
+                    className="rounded-md bg-[#0B0D11]/70 border border-[#EB5E5E]/35 px-3 py-2 text-xs flex flex-wrap items-center gap-2"
+                  >
+                    <span className="px-1.5 py-0.5 rounded bg-[#EB5E5E]/20 text-[#FCA5A5] font-semibold shrink-0">
+                      <Term id={v.ruleId}>{glossary?.term ?? v.ruleId}</Term>
+                    </span>
+                    <span className="text-[#FEE2E2] leading-relaxed">{v.message}</span>
+                  </li>
+                );
+              })}
+              {warningViolations.map((v, idx) => {
+                const glossary = getGlossaryEntry(v.ruleId);
+                return (
+                  <li
+                    key={`warn-${v.ruleId}-${idx}`}
+                    className="rounded-md bg-[#0B0D11]/70 border border-[#E0A938]/35 px-3 py-2 text-xs flex flex-wrap items-center gap-2"
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5 text-[#E0A938] shrink-0" />
+                    <span className="px-1.5 py-0.5 rounded bg-[#E0A938]/20 text-[#FDE68A] font-semibold shrink-0">
+                      <Term id={v.ruleId}>{glossary?.term ?? v.ruleId}</Term>
+                    </span>
+                    <span className="text-[var(--text-primary)] leading-relaxed">{v.message}</span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      )}
+
+      {/* 球队交易构建网格：始终保持 2 列排版（3–4 队自动 2×2 排列），确保 1280×720 绝对无横向滚动条 */}
+      <section className="grid grid-cols-1 md:grid-cols-2 gap-4 min-w-0">
+        {tradeDraft.teams.map((slot, slotIdx) => {
+          const team = league.teams[slot.teamId];
+          const summary = validation.teamSummaries.find((s) => s.teamId === slot.teamId);
+          if (!team || !summary) return null;
+
+          const isUser = slotIdx === 0;
+          const teamPlayers = playersByTeamId[team.id] ?? [];
+          const teamPicks = picksByTeamId[team.id] ?? [];
+
+          const otherTeams = tradeDraft.teams
+            .filter((ot) => ot.teamId !== team.id)
+            .map((ot) => league.teams[ot.teamId])
+            .filter(Boolean);
+
+          const partnerOptions = sortedTeamsForPartner.map((t) => ({
+            value: t.id,
+            label: `${t.city}${t.name}`,
+            sublabel: `${t.wins}-${t.losses}`,
+            accentColor: t.colors.primary,
+            disabled: usedTeamIds.has(t.id) && t.id !== team.id,
+          }));
+
+          const postTierInfo = getCapTierLabel(summary.postTradeTier);
+          const maxTeamTpe = team.exceptions.tpes
+            .filter((t) => t.expiresYear >= league.seasonYear)
+            .reduce((m, t) => Math.max(m, t.amount), 0);
+
+          return (
+            <div
+              key={`${team.id}-${slotIdx}`}
+              className="gm-panel flex flex-col min-w-0 overflow-hidden"
+            >
+              {/* 球队顶头与主题色标 */}
+              <div
+                className="px-3.5 py-2.5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2"
+                style={{
+                  background: `linear-gradient(90deg, ${team.colors.softTint} 0%, rgba(19,23,32,0.4) 75%)`,
+                }}
+              >
+                <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <TeamLogo
+                    abbr={team.abbr}
+                    name={`${team.city}${team.name}`}
+                    primaryColor={team.colors.primary}
+                    size="sm"
+                  />
+                  {isUser ? (
+                    <div className="min-w-0">
+                      <span className="font-display text-base font-bold text-[var(--text-primary)]">
+                        {team.city}
+                        {team.name}
+                      </span>
+                      <span className="ml-1.5 text-[11px] px-1.5 py-0.5 rounded bg-[var(--accent-gold-soft)] text-[var(--accent-gold-hover)]">
+                        你的球队
+                      </span>
+                    </div>
+                  ) : (
+                    <CustomSelect
+                      value={team.id}
+                      options={partnerOptions}
+                      onChange={(val) => setTradePartnerTeam(slotIdx, val)}
+                      size="sm"
+                      ariaLabel={`选择第 ${slotIdx + 1} 支交易球队`}
+                      className="w-44"
+                    />
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {!isUser && (
+                    <span
+                      className={`text-[11px] px-2 py-0.5 rounded font-medium border ${
+                        summary.aiAccepted
+                          ? 'bg-[#3FB97A]/15 text-[#6EE7A8] border-[#3FB97A]/35'
+                          : 'bg-white/5 text-[var(--text-secondary)] border-[var(--border-subtle)]'
+                      }`}
+                    >
+                      AI 意愿 {summary.aiScore}%
+                    </span>
+                  )}
+                  {slotIdx >= 2 && (
+                    <button
+                      type="button"
+                      aria-label="移除该交易球队"
+                      onClick={() => removeTradeTeamSlot(slotIdx)}
+                      className="w-7 h-7 rounded-md inline-flex items-center justify-center text-[var(--text-muted)] hover:text-[#EB5E5E] hover:bg-[#EB5E5E]/10 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* 价值汇总（双模式完全一致） + 专业模式合规信息栏 */}
+              <div className="px-3.5 py-2.5 bg-[var(--bg-deep)]/65 border-b border-[var(--border-subtle)] space-y-2 text-xs">
+                {/* 客观资产价值对比（双模式共享） */}
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[var(--text-secondary)]">
+                    客观资产价值：送出{' '}
+                    <strong className="text-[var(--text-primary)] tabular-nums">
+                      {summary.outgoingValue}
+                    </strong>{' '}
+                    → 接收{' '}
+                    <strong className="text-[var(--accent-gold-hover)] tabular-nums">
+                      {summary.incomingValue}
+                    </strong>
+                  </span>
+                  <span
+                    className={`font-display text-sm font-bold tabular-nums ${
+                      summary.valueDelta >= 0
+                        ? 'text-[var(--status-success)]'
+                        : 'text-[#F69494]'
+                    }`}
+                  >
+                    {summary.valueDelta >= 0 ? `+${summary.valueDelta}` : summary.valueDelta}
+                  </span>
+                </div>
+
+                {/* 仅专业模式：实时薪资配平、土豪线档位与现金/TPE 控件 */}
+                {mode === 'pro' && (
+                  <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <span className="text-[var(--text-secondary)] tabular-nums">
+                        送出薪资 <strong className="text-[var(--text-primary)]">{formatMoney(summary.outgoingSalary)}</strong> ·
+                        接收 <strong className="text-[var(--text-primary)]">{formatMoney(summary.incomingMatchingSalary)}</strong>
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--accent-gold-hover)]">
+                        交易后：<Term id={postTierInfo.glossaryId}>{postTierInfo.label}</Term>
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5 pt-1">
+                      <div className="rounded-md bg-[var(--bg-panel)] border border-[var(--border-subtle)] px-2.5 py-1.5">
+                        <div className="flex items-center justify-between text-[11px] mb-1">
+                          <span className="text-[var(--text-secondary)]">送出现金</span>
+                          <span className="font-mono-code text-[var(--text-primary)] tabular-nums">
+                            {formatMoney(slot.cashOut)}
+                          </span>
+                        </div>
+                        <CustomSlider
+                          value={slot.cashOut}
+                          min={0}
+                          max={Math.max(0, team.cashAvailable)}
+                          step={Math.max(
+                            50_000,
+                            Math.round(league.capRules.maxCashPerSeason / 15 / 10_000) * 10_000
+                          )}
+                          onChange={(v) => setTeamCashOut(team.id, v)}
+                          ariaLabel={`${team.name}送出现金`}
+                        />
+                        {tradeDraft.teams.length >= 3 && slot.cashOut > 0 && (() => {
+                          const otherSlots = tradeDraft.teams.filter((ot) => ot.teamId !== team.id);
+                          const effectiveDest =
+                            slot.cashDestination && otherSlots.some((ot) => ot.teamId === slot.cashDestination)
+                              ? slot.cashDestination
+                              : otherSlots[0]?.teamId ?? '';
+                          return (
+                            <div className="mt-1.5 flex items-center justify-between gap-1.5">
+                              <span className="text-[10px] text-[var(--text-muted)] shrink-0">现金接收方</span>
+                              <div className="w-[120px]">
+                                <CustomSelect
+                                  value={effectiveDest}
+                                  onChange={(destId) => setCashDestination(team.id, destId)}
+                                  size="sm"
+                                  ariaLabel={`${team.name}现金接收方`}
+                                  options={otherSlots.map((ot) => ({
+                                    value: ot.teamId,
+                                    label: `→ ${league.teams[ot.teamId]?.name ?? ot.teamId}`,
+                                  }))}
+                                />
+                              </div>
+                            </div>
+                          );
+                        })()}
+                      </div>
+
+                      <div className="rounded-md bg-[var(--bg-panel)] border border-[var(--border-subtle)] px-2.5 py-1.5 flex flex-col justify-between">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="text-[var(--text-secondary)]">
+                            <Term id="traded-player-exception">TPE 额度</Term>
+                          </span>
+                          <span className="font-mono-code text-[var(--text-muted)] tabular-nums">
+                            可用 {formatMoney(maxTeamTpe)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between mt-1">
+                          <span className="text-[11px] text-[var(--text-primary)] tabular-nums">
+                            {slot.tpeUsed ? `已启用 ${formatMoney(slot.tpeUsed)}` : '未使用'}
+                          </span>
+                          {maxTeamTpe > 0 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setTeamTpeUsed(team.id, slot.tpeUsed ? 0 : maxTeamTpe)
+                              }
+                              className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--accent-gold-soft)] text-[var(--accent-gold-hover)] border border-[var(--border-gold)] cursor-pointer"
+                            >
+                              {slot.tpeUsed ? '关闭' : '启用'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {!isUser && (
+                  <div
+                    className="text-[11px] text-[var(--text-secondary)] line-clamp-2 leading-relaxed"
+                    title={summary.aiFeedback}
+                  >
+                    对方态度：{summary.aiFeedback}
+                  </div>
+                )}
+              </div>
+
+              {/* 球员列表（双模式共用同一套球员卡片与 TradeValue 展示） */}
+              <div className="p-3 space-y-1.5 max-h-[300px] overflow-y-auto">
+                <div className="text-[11px] font-semibold text-[var(--text-muted)] uppercase tracking-wider mb-1">
+                  可交易球员（勾选加入筹码 · 点击姓名看档案）
+                </div>
+                {teamPlayers.map((player) => {
+                  const selected = slot.playersOut.includes(player.id);
+                  const rawDest = slot.playerDestinations?.[player.id];
+                  const validDest =
+                    rawDest && otherTeams.some((ot) => ot.id === rawDest)
+                      ? rawDest
+                      : otherTeams[0]?.id ?? '';
+                  return (
+                    <TradePlayerRow
+                      key={player.id}
+                      teamId={team.id}
+                      player={player}
+                      teamColor={team.colors.primary}
+                      salaryCap={league.capRules.salaryCap}
+                      selected={selected}
+                      showDestination={mode === 'pro' && tradeDraft.teams.length > 2 && selected}
+                      destinationId={validDest}
+                      otherTeams={otherTeamOptionsByTeamId[team.id] ?? []}
+                      onToggle={togglePlayerInTrade}
+                      onInspect={openPlayer}
+                      onChangeDest={setPlayerDestination}
+                    />
+                  );
+                })}
+              </div>
+
+              {/* 选秀权资产区 */}
+              <div className="px-3 pb-3 pt-2 border-t border-[var(--border-subtle)] bg-[var(--bg-deep)]/40">
+                <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)] mb-1.5">
+                  <span>
+                    可交易选秀权（{teamPicks.length} 枚）
+                  </span>
+                  {mode === 'pro' && (
+                    <span>
+                      支持 <Term id="pick-protection">保护条款</Term> 与{' '}
+                      <Term id="pick-swap">互换权</Term>
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                  {teamPicks.map((pick) => {
+                    const selectedPick = slot.picksOut.find((p) => p.id === pick.id);
+                    const isSelected = Boolean(selectedPick);
+                    const val = evaluatePickValue(selectedPick ?? pick, league.seasonYear);
+                    return (
+                      <div
+                        key={pick.id}
+                        className={`rounded-md border px-2 py-1 text-[11px] flex items-center gap-1.5 transition-colors ${
+                          isSelected
+                            ? 'bg-[var(--accent-gold-soft)] border-[var(--border-gold)] text-[var(--text-primary)]'
+                            : 'bg-[var(--bg-panel)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => togglePickInTrade(team.id, pick)}
+                          className="inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <span className="font-mono-code font-semibold">
+                            {pick.year} {pick.round === 1 ? '首轮' : '次轮'}
+                          </span>
+                          <span className="text-[10px] text-[var(--text-muted)]">
+                            ({pick.originalTeamId})
+                          </span>
+                          <span className="font-display text-xs text-[var(--accent-gold)]">
+                            {val}
+                          </span>
+                        </button>
+
+                        {mode === 'pro' && isSelected && pick.round === 1 && selectedPick && (
+                          <div className="flex items-center gap-1 pl-1 border-l border-[var(--border-gold)]/50">
+                            <button
+                              type="button"
+                              onClick={() => togglePickSwapInTrade(team.id, pick.id)}
+                              className={`px-1 py-0.5 rounded text-[10px] cursor-pointer ${
+                                selectedPick.isSwap
+                                  ? 'bg-[var(--accent-gold)] text-[#0B0D11] font-semibold'
+                                  : 'bg-[var(--bg-deep)] text-[var(--text-secondary)]'
+                              }`}
+                            >
+                              {selectedPick.isSwap ? '互换' : '直给'}
+                            </button>
+                            {!selectedPick.isSwap && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const order: PickProtection[] = [
+                                    'unprotected',
+                                    'top-3',
+                                    'top-5',
+                                    'top-10',
+                                    'lottery',
+                                  ];
+                                  const next =
+                                    order[(order.indexOf(selectedPick.protection) + 1) % order.length];
+                                  setPickProtectionInTrade(team.id, pick.id, next);
+                                }}
+                                className="px-1 py-0.5 rounded bg-[var(--bg-deep)] text-[10px] text-[var(--accent-gold-hover)] cursor-pointer"
+                                title="点击循环切换选秀权保护范围"
+                              >
+                                {PROTECTION_OPTIONS.find((o) => o.value === selectedPick.protection)?.label}
+                              </button>
+                            )}
+                          </div>
+                        )}
+
+                        {mode === 'pro' && isSelected && otherTeams.length > 1 && (
+                          <div className="flex items-center gap-0.5 pl-1 border-l border-white/15">
+                            {otherTeams.map((ot) => {
+                              const rawPickDest = slot.pickDestinations?.[pick.id];
+                              const effectivePickDest =
+                                rawPickDest && otherTeams.some((t) => t.id === rawPickDest)
+                                  ? rawPickDest
+                                  : otherTeams[0]?.id;
+                              const activeDest = effectivePickDest === ot.id;
+                              return (
+                                <button
+                                  key={ot.id}
+                                  type="button"
+                                  onClick={() => setPickDestination(team.id, pick.id, ot.id)}
+                                  className={`px-1 py-0.5 rounded text-[9px] cursor-pointer ${
+                                    activeDest
+                                      ? 'bg-[var(--accent-gold)] text-[#090C12] font-bold'
+                                      : 'bg-[var(--bg-deep)] text-[var(--text-muted)]'
+                                  }`}
+                                  title={`将该选秀权送往 ${ot.name}`}
+                                >
+                                  →{ot.abbr}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </section>
+
+      {/* 已完成交易日志 */}
+      {tradeHistory.length > 0 && (
+        <section className="gm-panel p-3.5">
+          <div className="text-xs font-semibold text-[var(--text-secondary)] mb-2">
+            本档交易记录
+          </div>
+          <div className="space-y-1.5">
+            {tradeHistory.map((item) => (
+              <div
+                key={item.id}
+                className="flex items-center justify-between text-xs rounded-md bg-[var(--bg-deep)] border border-[var(--border-subtle)] px-3 py-1.5"
+              >
+                <span className="text-[var(--text-primary)]">{item.summary}</span>
+                <div className="flex items-center gap-2 shrink-0 ml-2">
+                  <span className="text-[11px] text-[var(--text-muted)]">
+                    {item.date} · {item.mode === 'pro' ? '专业模式' : '简易模式'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      exportPosterPng({
+                        kicker: `BLOCKBUSTER TRADE · ${item.mode === 'pro' ? 'NBA CBA COMPLIANT' : 'FREE TRADE'}`,
+                        title: '联盟重磅官宣大交易',
+                        subtitle: item.summary,
+                        accentHex: league.teams[league.userTeamId]?.colors.primary ?? '#D4AF37',
+                        highlights: [
+                          { label: '交易日期', value: item.date },
+                          { label: '规则模式', value: item.mode === 'pro' ? '专业 CBA 合规' : '简易自由交易' },
+                          { label: '执掌球队', value: league.teams[league.userTeamId]?.name ?? '' },
+                        ],
+                        footerNote: `DYNASTY GM · ${league.capRules.seasonLabel}`,
+                        filename: `dynasty-${league.seasonYear}-trade-${item.date}.png`,
+                      })
+                    }
+                    className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded bg-[var(--accent-gold-soft)] border border-[var(--border-gold)] text-[var(--accent-gold-hover)] cursor-pointer hover:bg-[var(--accent-gold)]/25"
+                  >
+                    <Download className="w-3 h-3" /> 海报
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+};
+
+/* ================= 双模式共用球员筹码卡片 ================= */
+const TradePlayerRow: React.FC<{
+  teamId: string;
+  player: Player;
+  teamColor: string;
+  salaryCap: number;
+  selected: boolean;
+  showDestination: boolean;
+  destinationId: string;
+  otherTeams: { id: string; name: string }[];
+  onToggle: (teamId: string, playerId: string) => void;
+  onInspect: (playerId: string) => void;
+  onChangeDest: (teamId: string, playerId: string, destId: string) => void;
+}> = React.memo(({
+  teamId,
+  player,
+  teamColor,
+  salaryCap,
+  selected,
+  showDestination,
+  destinationId,
+  otherTeams,
+  onToggle,
+  onInspect,
+  onChangeDest,
+}) => {
+  const tradeVal = evaluatePlayerValue(player, salaryCap);
+
+  return (
+    <div
+      onClick={() => onToggle(teamId, player.id)}
+      className={`rounded-lg border px-2.5 py-2 flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+        selected
+          ? 'bg-[var(--accent-gold-soft)] border-[var(--border-gold)]'
+          : 'bg-[var(--bg-deep)]/65 border-[var(--border-subtle)] hover:border-[var(--border-strong)]'
+      }`}
+    >
+      <div className="flex items-center gap-2 min-w-0 flex-1">
+        {/* 自定义复选按钮（禁止默认 HTML checkbox） */}
+        <button
+          type="button"
+          role="checkbox"
+          aria-checked={selected}
+          aria-label={`选择交易 ${player.name}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggle(teamId, player.id);
+          }}
+          className={`w-4 h-4 rounded flex items-center justify-center border shrink-0 cursor-pointer transition-colors ${
+            selected
+              ? 'bg-[var(--accent-gold)] border-[var(--accent-gold)] text-[#0B0D11]'
+              : 'bg-[var(--bg-panel)] border-[var(--border-strong)] hover:border-[var(--border-gold)]'
+          }`}
+        >
+          {selected && <span className="text-[10px] font-bold leading-none">✓</span>}
+        </button>
+
+        <PlayerAvatar
+          name={player.name}
+          englishName={player.englishName}
+          position={player.position}
+          jersey={player.jersey}
+          ovr={player.ovr}
+          accentColor={teamColor}
+          size="xs"
+        />
+
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onInspect(player.id);
+              }}
+              className="text-xs font-semibold text-[var(--text-primary)] hover:text-[var(--accent-gold-hover)] truncate cursor-pointer"
+            >
+              {player.name}
+            </button>
+            <span className="text-[10px] text-[var(--text-muted)] shrink-0">
+              {player.position} · {player.age}岁
+            </span>
+            {player.contract.noTradeClause && (
+              <span
+                onClick={(e) => e.stopPropagation()}
+                className="text-[10px] px-1 rounded bg-[#EB5E5E]/20 text-[#FCA5A5] shrink-0"
+              >
+                <Term id="no-trade-clause">NTC</Term>
+              </span>
+            )}
+            {player.contract.tradeKickerPct ? (
+              <span
+                onClick={(e) => e.stopPropagation()}
+                className="text-[10px] px-1 rounded bg-[var(--accent-gold-soft)] text-[var(--accent-gold-hover)] shrink-0"
+              >
+                <Term id="trade-kicker">+{player.contract.tradeKickerPct}%</Term>
+              </span>
+            ) : null}
+            {player.contract.isOneYearBirdConsent && (
+              <span
+                onClick={(e) => e.stopPropagation()}
+                className="text-[10px] px-1 rounded bg-[#E0A938]/20 text-[#FDE68A] shrink-0"
+              >
+                <Term id="one-year-bird-consent">1Y鸟</Term>
+              </span>
+            )}
+          </div>
+
+          {showDestination && otherTeams.length > 1 && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="mt-1 flex items-center gap-1 text-[10px] text-[var(--text-secondary)]"
+            >
+              <span>送往：</span>
+              {otherTeams.map((ot) => (
+                <button
+                  key={ot.id}
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onChangeDest(teamId, player.id, ot.id);
+                  }}
+                  className={`px-1.5 py-0.5 rounded cursor-pointer ${
+                    destinationId === ot.id
+                      ? 'bg-[var(--accent-gold)] text-[#0B0D11] font-semibold'
+                      : 'bg-[var(--bg-panel)] text-[var(--text-secondary)]'
+                  }`}
+                >
+                  {ot.name}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* 薪资 + OVR + 客观 TradeValue（双模式完全一致） */}
+      <div className="flex items-center gap-2.5 shrink-0 tabular-nums text-right">
+        <div>
+          <div className="font-mono-code text-[11px] text-[var(--text-primary)]">
+            {formatMoney(player.contract.currentSalary)}
+          </div>
+          <div className="text-[10px] text-[var(--text-muted)]">
+            {player.contract.yearsRemaining}年
+          </div>
+        </div>
+        <div className="w-8 text-center">
+          <div className="font-display text-sm font-bold text-[var(--text-primary)] leading-none">
+            {player.ovr}
+          </div>
+          <div className="text-[9px] text-[var(--text-muted)]">OVR</div>
+        </div>
+        <div className="w-10 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] py-0.5 text-center">
+          <div className="font-display text-sm font-bold text-[var(--accent-gold)] leading-none">
+            {tradeVal}
+          </div>
+          <div className="text-[9px] text-[var(--text-muted)]">价值</div>
+        </div>
+      </div>
+    </div>
+  );
+});

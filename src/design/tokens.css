@@ -1,0 +1,269 @@
+@import "tailwindcss";
+
+:root {
+  /* === 核心表面层深（黑曜石 + 玻璃态层深） === */
+  --bg-deep: #05070b;
+  --bg-panel: rgba(13, 17, 26, 0.82);
+  --bg-elevated: rgba(22, 28, 41, 0.92);
+
+  /* === 文字层级（严格保证 ≥ 4.5:1 暗底对比度） === */
+  --text-primary: #f3f5f9;
+  --text-secondary: #a5b0c4;
+  --text-muted: #78849b;
+
+  /* === 强调色与香槟金品牌色 === */
+  --accent-gold: #d4af37;
+  --accent-gold-hover: #ebca5e;
+  --accent-gold-soft: rgba(212, 175, 55, 0.14);
+
+  /* === 球队动态主题色（冷启动中性香槟金，进入球队后由 themeInjector 动态注入） === */
+  --accent-team: #d4af37;
+  --accent-team-secondary: #f5e1a4;
+  --accent-team-soft: rgba(212, 175, 55, 0.16);
+
+  /* === 边框与高光阴影 === */
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --border-gold: rgba(212, 175, 55, 0.48);
+
+  /* === 语义状态色 === */
+  --status-success: #3fd085;
+  --status-warning: #eab33d;
+  --status-danger: #f06060;
+  --status-info: #5c9cff;
+
+  --surface-hover: rgba(255, 255, 255, 0.055);
+  --surface-pressed: rgba(255, 255, 255, 0.095);
+  --shadow-modal: 0 28px 68px rgba(0, 0, 0, 0.78), 0 0 0 1px var(--border-strong);
+  --shadow-popover: 0 14px 36px rgba(0, 0, 0, 0.72), 0 0 0 1px var(--border-gold);
+
+  /* === 全局统一 Z-Index 图层体系（严禁浮层被 .gm-panel backdrop-blur 隔离遮挡） === */
+  --z-backdrop: 0;
+  --z-content: 10;
+  --z-header: 30;
+  --z-modal: 50;
+  --z-submodal: 60;
+  --z-drawer: 70;
+  --z-command: 75;
+  --z-popover: 80;
+  --z-inspector: 85;
+  --z-tooltip: 90;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-deep);
+  color: var(--text-primary);
+  font-family: 'Inter', 'PingFang SC', 'Noto Sans SC', system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 纪念碑式奢华衬线标题（Bienville 风格开场） */
+.font-editorial {
+  font-family: 'Cormorant Garamond', 'Noto Serif SC', Georgia, serif;
+  letter-spacing: 0.02em;
+}
+
+/* 力量感赛事比分与数字字体 */
+.font-display {
+  font-family: 'Barlow Condensed', 'Oswald', 'DIN Condensed', 'Noto Sans SC', sans-serif;
+  letter-spacing: 0.03em;
+}
+
+.font-mono-code {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 极细暗色自定义滚动条 */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(212, 175, 55, 0.5);
+}
+
+/* 术语词条：克制 1px 虚线下划线，悬停亮金 */
+.term-trigger {
+  display: inline;
+  color: inherit;
+  border-bottom: 1px dashed color-mix(in srgb, currentColor 46%, transparent);
+  padding-bottom: 1px;
+  cursor: help;
+  transition: color 140ms ease, border-color 140ms ease;
+  border-radius: 2px;
+}
+
+.term-trigger:hover {
+  color: var(--accent-gold-hover);
+  border-bottom-color: var(--accent-gold);
+}
+
+.term-trigger:focus-visible {
+  outline: 2px solid var(--accent-gold);
+  outline-offset: 2px;
+  color: var(--accent-gold-hover);
+}
+
+/* 次世代玻璃态游戏 HUD 面板（告别传统后台边框盒子） */
+.gm-panel {
+  background: linear-gradient(
+    180deg,
+    rgba(22, 28, 42, 0.72) 0%,
+    rgba(12, 15, 23, 0.84) 100%
+  );
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 12px 32px rgba(0, 0, 0, 0.36);
+  border-radius: 14px;
+}
+
+.gm-elevated {
+  background: linear-gradient(
+    180deg,
+    rgba(30, 37, 54, 0.92) 0%,
+    rgba(16, 21, 32, 0.96) 100%
+  );
+  backdrop-filter: blur(22px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    0 20px 50px rgba(0, 0, 0, 0.55);
+  border-radius: 14px;
+}
+
+/* 电影级光效与进场动画 */
+@keyframes fadeSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes pulseGold {
+  0%, 100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.95;
+  }
+}
+
+.animate-fade-up {
+  animation: fadeSlideUp 0.65s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-pulse-gold {
+  animation: pulseGold 2.6s ease-in-out infinite;
+}
+
+/* NBA 2K27 MyTEAM 典藏球员卡 3D 倾角、翻转与全息棱镜流光 */
+@keyframes holoSweep {
+  0% {
+    background-position: -140% 0;
+  }
+  100% {
+    background-position: 240% 0;
+  }
+}
+
+.card2k-perspective {
+  perspective: 1100px;
+}
+
+.card2k-tilt {
+  transform-style: preserve-3d;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 220ms ease;
+  will-change: transform;
+}
+
+.card2k-flip-inner {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  transform-style: preserve-3d;
+  transition: transform 620ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.card2k-flip-inner.is-flipped {
+  transform: rotateY(180deg);
+}
+
+.card2k-face {
+  position: absolute;
+  inset: 0;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.card2k-face-back {
+  transform: rotateY(180deg);
+}
+
+.card2k-prism-sweep {
+  background-size: 220% 220%;
+  animation: holoSweep 5.2s linear infinite;
+}
+
+.card2k-chamfer {
+  clip-path: polygon(
+    14px 0%,
+    calc(100% - 14px) 0%,
+    100% 14px,
+    100% calc(100% - 14px),
+    calc(100% - 14px) 100%,
+    14px 100%,
+    0% calc(100% - 14px),
+    0% 14px
+  );
+}
+
+.card2k-chamfer-sm {
+  clip-path: polygon(
+    10px 0%,
+    calc(100% - 10px) 0%,
+    100% 10px,
+    100% calc(100% - 10px),
+    calc(100% - 10px) 100%,
+    10px 100%,
+    0% calc(100% - 10px),
+    0% 10px
+  );
+}
+
+button:focus-visible,
+input:focus-visible,
+[role="button"]:focus-visible,
+[role="tab"]:focus-visible {
+  outline: 2px solid var(--accent-gold);
+  outline-offset: 2px;
+}

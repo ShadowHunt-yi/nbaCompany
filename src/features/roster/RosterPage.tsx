@@ -1,0 +1,1006 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Award,
+  Crown,
+  Database,
+  FileSignature,
+  LayoutGrid,
+  List,
+  Search,
+  Sparkles,
+  Trash2,
+  Users,
+} from 'lucide-react';
+import {
+  evaluatePlayerValue,
+  formatMoney,
+  type HistoricalEra,
+  type Position,
+} from '@/domain';
+import { HISTORICAL_ERA_LABELS, HISTORICAL_PLAYERS } from '@/data/historicalPlayers';
+import type { OfficialNbaIndexEntry } from '@/data/liveHydrator';
+import { getSuggestedExtensionSalary } from '@/engine/livingLeague';
+import { useGameStore } from '@/store/useGameStore';
+import { Term } from '@/components/glossary/Term';
+import { PlayerAvatar } from '@/components/visuals/PlayerAvatar';
+import { PlayerCard2K, PlayerCardInspectorModal } from '@/components/visuals/PlayerCard2K';
+import {
+  buildCardDataFromLegend,
+  buildCardDataFromPlayer,
+  CARD_GEM_ORDER,
+  CARD_GEM_THEMES,
+  getPlayerCardGemTier,
+  type CardGemTierId,
+  type UnifiedPlayerCardData,
+} from '@/components/visuals/playerCardTheme';
+
+const ERA_LIST: HistoricalEra[] = [
+  '1950s-pioneers',
+  '1960s-dynasty',
+  '1970s-merger',
+  '1980s-showtime',
+  '1990s-golden',
+  '2000s-iso',
+  '2010s-pace',
+  '2020s-modern',
+];
+
+export const RosterPage: React.FC = () => {
+  const league = useGameStore((s) => s.league);
+  const openPlayer = useGameStore((s) => s.openPlayer);
+  const openLegend = useGameStore((s) => s.openLegend);
+  const extendPlayer = useGameStore((s) => s.extendPlayer);
+  const waivePlayer = useGameStore((s) => s.waivePlayer);
+
+  const [tab, setTab] = useState<'active' | 'legends' | 'official-index' | 'hof-records'>('active');
+  const [activeViewMode, setActiveViewMode] = useState<'cards' | 'table'>('cards');
+  const [legendViewMode, setLegendViewMode] = useState<'cards' | 'list'>('cards');
+  const [gemFilter, setGemFilter] = useState<CardGemTierId | 'all'>('all');
+  const [inspectedCard, setInspectedCard] = useState<UnifiedPlayerCardData | null>(null);
+  const [legendSearch, setLegendSearch] = useState('');
+  const [legendEra, setLegendEra] = useState<HistoricalEra | 'all'>('all');
+  const [legendPos, setLegendPos] = useState<Position | 'all'>('all');
+  const [onlyNba75, setOnlyNba75] = useState(false);
+  const [legendPageSize, setLegendPageSize] = useState(24);
+
+  const [indexQuery, setIndexQuery] = useState('');
+  const [indexStatus, setIndexStatus] = useState<'all' | 'active' | 'retired'>('all');
+  const [indexPageSize, setIndexPageSize] = useState(60);
+  const [officialNbaIndex, setOfficialNbaIndex] = useState<OfficialNbaIndexEntry[]>([]);
+  const [indexLoading, setIndexLoading] = useState(false);
+
+  // 按需懒加载 5,198 名官方全历史 NBA 球员索引，降低首屏 bundle 体积
+  useEffect(() => {
+    if (tab !== 'official-index' || officialNbaIndex.length > 0) return;
+    let active = true;
+    setIndexLoading(true);
+    import('@/data/generated/nba_all_players_index.json')
+      .then((mod) => {
+        if (active) {
+          setOfficialNbaIndex(mod.default as OfficialNbaIndexEntry[]);
+          setIndexLoading(false);
+        }
+      })
+      .catch(() => {
+        if (active) setIndexLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [tab, officialNbaIndex.length]);
+
+  const team = league.teams[league.userTeamId];
+  const roster = useMemo(
+    () =>
+      Object.values(league.players)
+        .filter((p) => p.teamId === team.id)
+        .sort((a, b) => b.ovr - a.ovr),
+    [league.players, team.id]
+  );
+
+  // 若交易/裁员后所选宝石分档已无球员，自动回退为全队视图，避免空白筛选态
+  const effectiveGemFilter: CardGemTierId | 'all' = useMemo(() => {
+    if (gemFilter === 'all') return 'all';
+    return roster.some((p) => getPlayerCardGemTier(p.ovr) === gemFilter) ? gemFilter : 'all';
+  }, [gemFilter, roster]);
+
+  const filteredRoster = useMemo(
+    () =>
+      roster.filter(
+        (p) => effectiveGemFilter === 'all' || getPlayerCardGemTier(p.ovr) === effectiveGemFilter
+      ),
+    [roster, effectiveGemFilter]
+  );
+
+  const rosterCardEntries = useMemo(
+    () =>
+      filteredRoster.map((p) => ({
+        player: p,
+        cardData: buildCardDataFromPlayer(
+          p,
+          team,
+          league.capRules.seasonLabel,
+          `${formatMoney(p.contract.currentSalary)} · ${p.contract.yearsRemaining}年`
+        ),
+      })),
+    [filteredRoster, team, league.capRules.seasonLabel]
+  );
+
+  const filteredLegends = useMemo(() => {
+    const q = legendSearch.trim().toLowerCase();
+    return HISTORICAL_PLAYERS.filter((lg) => {
+      if (legendEra !== 'all' && lg.era !== legendEra) return false;
+      if (legendPos !== 'all' && lg.position !== legendPos) return false;
+      if (onlyNba75 && !lg.isNBA75) return false;
+      if (!q) return true;
+      return (
+        lg.name.toLowerCase().includes(q) ||
+        lg.englishName.toLowerCase().includes(q) ||
+        lg.accoladesSummary.toLowerCase().includes(q) ||
+        lg.teamsPlayed.some((t) => t.toLowerCase().includes(q))
+      );
+    });
+  }, [legendSearch, legendEra, legendPos, onlyNba75]);
+
+  // 筛选条件变动时重置传奇卡墙分页，防止一次性挂载 106 张全息动画卡片
+  useEffect(() => {
+    setLegendPageSize(24);
+  }, [legendSearch, legendEra, legendPos, onlyNba75]);
+
+  const legendCardEntries = useMemo(
+    () =>
+      filteredLegends.slice(0, legendPageSize).map((lg) => ({
+        legend: lg,
+        cardData: buildCardDataFromLegend(lg),
+      })),
+    [filteredLegends, legendPageSize]
+  );
+
+  // 英文名 -> 详档（现役球员 / 百大名宿）快速索引
+  const detailLookup = useMemo(() => {
+    const legendByEng = new Map<string, string>();
+    for (const lg of HISTORICAL_PLAYERS) {
+      legendByEng.set(lg.englishName.toLowerCase(), lg.id);
+    }
+    const activeByEng = new Map<string, string>();
+    for (const p of Object.values(league.players)) {
+      activeByEng.set(p.englishName.toLowerCase(), p.id);
+    }
+    return { legendByEng, activeByEng };
+  }, [league.players]);
+
+  const filteredOfficialIndex = useMemo(() => {
+    const q = indexQuery.trim().toLowerCase();
+    return officialNbaIndex.filter((item) => {
+      if (indexStatus === 'active' && !item.isActive) return false;
+      if (indexStatus === 'retired' && item.isActive) return false;
+      if (!q) return true;
+      return (
+        item.fullName.toLowerCase().includes(q) || String(item.id).includes(q)
+      );
+    });
+  }, [officialNbaIndex, indexQuery, indexStatus]);
+
+  return (
+    <div className="space-y-4">
+      {/* 顶部页签切换 */}
+      <section className="gm-panel p-4 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="font-display text-2xl font-bold text-[var(--text-primary)]">
+            {tab === 'active'
+              ? `${team.city}${team.name} · ${league.capRules.seasonLabel} 现役大名单（${roster.length} 人）`
+              : tab === 'legends'
+                ? `NBA 历史传奇名宿详档（${HISTORICAL_PLAYERS.length} 人 · 含完整 NBA 75 大）`
+                : tab === 'hof-records'
+                  ? `本档退役名人堂（${league.hallOfFame.length} 人）与联盟纪录簿`
+                  : `nba_api 官方 NBA 全历史球员总库（${(officialNbaIndex.length || 5198).toLocaleString()} 人）`}
+          </h1>
+          <p className="text-xs text-[var(--text-secondary)] mt-0.5 m-0">
+            {tab === 'active'
+              ? activeViewMode === 'cards'
+                ? '点击任意典藏卡在右侧展开六维雷达、徽章热区与合同详档，或点击「3D赏析/导出」高清收藏。'
+                : '点击任意球员行在右侧上下文面板查看六维雷达图、合同条款与客观交易价值。'
+              : tab === 'legends'
+                ? '横跨 1950s–2020s 八大纪元，完整收录 NBA 75 周年官方 76 大巨星与殿堂传奇。'
+                : tab === 'hof-records'
+                  ? '归档本王朝所有退役名人堂传奇球衣号码、生涯场均履历以及单场/单季联盟历史纪录。'
+                  : '数据直接由 scripts/sync_nba_data.py 从 nba_api 官方静态库同步，覆盖 1946 年至今全部 NBA 注册球员。'}
+          </p>
+        </div>
+
+        <div className="inline-flex flex-wrap items-center p-0.5 rounded-xl bg-black/50 border border-white/12 text-xs">
+          <button
+            type="button"
+            onClick={() => setTab('active')}
+            className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-lg cursor-pointer transition-colors ${
+              tab === 'active'
+                ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] font-semibold'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <Users className="w-3.5 h-3.5 text-[var(--accent-team)]" />
+            <span>本队现役</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('legends')}
+            className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-lg cursor-pointer transition-colors ${
+              tab === 'legends'
+                ? 'bg-[var(--accent-gold-soft)] text-[var(--accent-gold-hover)] font-semibold border border-[var(--border-gold)]'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <Award className="w-3.5 h-3.5 text-[var(--accent-gold)]" />
+            <span>传奇名宿 ({HISTORICAL_PLAYERS.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('hof-records')}
+            className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-lg cursor-pointer transition-colors ${
+              tab === 'hof-records'
+                ? 'bg-[#8B5CF6]/20 text-[#DDD6FE] font-semibold border border-[#A78BFA]/45'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <Crown className="w-3.5 h-3.5 text-[#C4B5FD]" />
+            <span>本档名人堂 & 纪录</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('official-index')}
+            className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-lg cursor-pointer transition-colors ${
+              tab === 'official-index'
+                ? 'bg-[#5C9CFF]/18 text-[#93C0FF] font-semibold border border-[#5C9CFF]/40'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <Database className="w-3.5 h-3.5 text-[#5C9CFF]" />
+            <span>官方全历史 ({officialNbaIndex.length || 5198})</span>
+          </button>
+        </div>
+      </section>
+
+      {/* ==================== TAB 1: 本队现役大名单（支持 2K27 典藏卡墙 / 精简数据表双视图） ==================== */}
+      {tab === 'active' && (
+        <div className="space-y-3">
+          <section className="gm-panel p-3 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span className="inline-flex items-center gap-1 text-[var(--text-secondary)] mr-1">
+                <Sparkles className="w-3.5 h-3.5 text-[var(--accent-gold)]" />
+                <span>宝石筛选：</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setGemFilter('all')}
+                className={`px-2 py-1 rounded-md border cursor-pointer transition-colors ${
+                  effectiveGemFilter === 'all'
+                    ? 'bg-[var(--accent-gold-soft)] border-[var(--border-gold)] text-[var(--accent-gold-hover)] font-semibold'
+                    : 'bg-black/35 border-white/10 text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                全队 ({roster.length})
+              </button>
+              {CARD_GEM_ORDER.map((gid) => {
+                const cnt = roster.filter((p) => getPlayerCardGemTier(p.ovr) === gid).length;
+                if (cnt === 0) return null;
+                const th = CARD_GEM_THEMES[gid];
+                return (
+                  <button
+                    key={gid}
+                    type="button"
+                    onClick={() => setGemFilter(gid)}
+                    className={`px-2 py-1 rounded-md border cursor-pointer transition-colors ${
+                      effectiveGemFilter === gid
+                        ? 'font-semibold text-white'
+                        : 'bg-black/35 border-white/10 text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                    style={
+                      effectiveGemFilter === gid
+                        ? {
+                            background: `${th.borderHex}2E`,
+                            borderColor: th.borderHex,
+                            color: th.accentHex,
+                          }
+                        : undefined
+                    }
+                  >
+                    {th.labelZh} ({cnt})
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="inline-flex items-center p-0.5 rounded-lg bg-black/50 border border-white/12 text-xs">
+              <button
+                type="button"
+                onClick={() => setActiveViewMode('cards')}
+                className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md cursor-pointer transition-colors ${
+                  activeViewMode === 'cards'
+                    ? 'bg-[var(--accent-gold)] text-[#05070B] font-bold'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+                <span>2K 球员卡墙</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveViewMode('table')}
+                className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md cursor-pointer transition-colors ${
+                  activeViewMode === 'table'
+                    ? 'bg-[var(--accent-gold)] text-[#05070B] font-bold'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <List className="w-3.5 h-3.5" />
+                <span>合同与数据表</span>
+              </button>
+            </div>
+          </section>
+
+          {activeViewMode === 'cards' ? (
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3.5">
+              {rosterCardEntries.map(({ player: p, cardData }) => (
+                <div key={p.id} className="flex flex-col gap-1.5">
+                  <PlayerCard2K
+                    data={cardData}
+                    variant="grid"
+                    onClick={() => openPlayer(p.id)}
+                  />
+                  <div className="flex items-center justify-between gap-1 px-0.5 text-[10px]">
+                    <button
+                      type="button"
+                      onClick={() => setInspectedCard(cardData)}
+                      className="text-[var(--accent-gold-hover)] hover:underline cursor-pointer"
+                    >
+                      ✦ 3D赏析/导出
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openPlayer(p.id)}
+                      className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                    >
+                      详档 →
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+        <section className="gm-panel overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-white/[0.04] border-b border-white/10 text-[var(--text-secondary)]">
+                  <th className="py-2.5 px-3 font-medium">球员</th>
+                  <th className="py-2.5 px-2 font-medium">位置</th>
+                  <th className="py-2.5 px-2 font-medium text-right">年龄</th>
+                  <th className="py-2.5 px-2 font-medium text-right">OVR</th>
+                  <th className="py-2.5 px-2 font-medium text-right">
+                    <Term id="player-potential">潜力</Term>
+                  </th>
+                  <th className="py-2.5 px-2 font-medium text-right">场均数据</th>
+                  <th className="py-2.5 px-2 font-medium text-right">本季薪资</th>
+                  <th className="py-2.5 px-2 font-medium">
+                    <Term id="bird-rights">鸟权</Term> / 条款
+                  </th>
+                  <th className="py-2.5 px-2 font-medium text-right">
+                    <Term id="morale">士气</Term>
+                  </th>
+                  <th className="py-2.5 px-3 font-medium text-right">TradeValue</th>
+                  <th className="py-2.5 px-2.5 font-medium text-right">合同操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/[0.06]">
+                {filteredRoster.map((p) => {
+                  const tv = evaluatePlayerValue(p, league.capRules.salaryCap);
+                  const birdId =
+                    p.contract.birdRights === 'full'
+                      ? 'bird-rights'
+                      : p.contract.birdRights === 'early'
+                        ? 'early-bird-rights'
+                        : 'non-bird-rights';
+                  const birdText =
+                    p.contract.birdRights === 'full'
+                      ? '全鸟权'
+                      : p.contract.birdRights === 'early'
+                        ? '早鸟权'
+                        : p.contract.birdRights === 'non'
+                          ? '非鸟权'
+                          : '无';
+
+                  return (
+                    <tr
+                      key={p.id}
+                      onClick={() => openPlayer(p.id)}
+                      className="hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
+                    >
+                      <td className="py-2.5 px-3">
+                        <div className="flex items-center gap-2.5">
+                          <PlayerAvatar
+                            name={p.name}
+                            englishName={p.englishName}
+                            position={p.position}
+                            jersey={p.jersey}
+                            ovr={p.ovr}
+                            accentColor={team.colors.primary}
+                            size="sm"
+                          />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
+                              <span className="truncate">{p.name}</span>
+                              <span className="text-[10px] text-[var(--text-muted)] font-normal shrink-0">
+                                #{p.jersey}
+                              </span>
+                              {p.injury && (
+                                <span
+                                  className={`text-[9px] px-1 rounded shrink-0 ${
+                                    p.injury.playable
+                                      ? 'bg-[#EAB33D]/20 text-[#FDE68A]'
+                                      : 'bg-[#F06060]/25 text-[#FCA5A5]'
+                                  }`}
+                                >
+                                  {p.injury.playable ? '带伤' : `伤停${p.injury.gamesRemaining}场`}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] text-[var(--text-muted)] flex items-center gap-2">
+                              <span>{p.archetype}</span>
+                              <span className="text-[var(--accent-gold-hover)]">
+                                {(() => {
+                                  const legCnt = p.traits.filter((t) => t.tier === 'legend').length;
+                                  const hofCnt = p.traits.filter((t) => t.tier === 'hof').length;
+                                  if (legCnt > 0) return `🔥${legCnt}传奇·${p.traits.length}徽章`;
+                                  if (hofCnt > 0) return `✦${hofCnt}HOF·${p.traits.length}徽章`;
+                                  return `${p.traits.length}徽章`;
+                                })()}
+                              </span>
+                              <span className={100 - p.fatigue < 55 ? 'text-[#F06060]' : 'text-[#3FD085]'}>
+                                体能{100 - p.fatigue}%
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-2 font-mono-code text-[var(--text-secondary)]">
+                        {p.position}
+                      </td>
+                      <td className="py-2.5 px-2 text-right tabular-nums text-[var(--text-secondary)]">
+                        {p.age}
+                      </td>
+                      <td className="py-2.5 px-2 text-right font-display text-base font-bold text-[var(--accent-gold)] tabular-nums">
+                        {p.ovr}
+                      </td>
+                      <td className="py-2.5 px-2 text-right font-display text-sm text-[var(--text-primary)] tabular-nums">
+                        {p.pot}
+                      </td>
+                      <td className="py-2.5 px-2 text-right tabular-nums text-[var(--text-secondary)]">
+                        {p.stats.ppg} / {p.stats.rpg} / {p.stats.apg}
+                      </td>
+                      <td className="py-2.5 px-2 text-right font-mono-code tabular-nums text-[var(--text-primary)]">
+                        {formatMoney(p.contract.currentSalary)}
+                        <span className="text-[10px] text-[var(--text-muted)] ml-1">
+                          ({p.contract.yearsRemaining}年)
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-2" onClick={(e) => e.stopPropagation()}>
+                        <div className="flex flex-wrap items-center gap-1">
+                          {p.contract.birdRights !== 'none' && (
+                            <span className="text-[11px] text-[var(--text-secondary)]">
+                              <Term id={birdId}>{birdText}</Term>
+                            </span>
+                          )}
+                          {p.contract.noTradeClause && (
+                            <span className="text-[10px] px-1 rounded bg-[#EB5E5E]/20 text-[#FCA5A5]">
+                              <Term id="no-trade-clause">NTC</Term>
+                            </span>
+                          )}
+                          {p.contract.tradeKickerPct ? (
+                            <span className="text-[10px] px-1 rounded bg-[var(--accent-gold-soft)] text-[var(--accent-gold-hover)]">
+                              <Term id="trade-kicker">+{p.contract.tradeKickerPct}%</Term>
+                            </span>
+                          ) : null}
+                          {p.contract.isRFA && (
+                            <span className="text-[10px] px-1 rounded bg-[#5896F7]/15 text-[#8AB4FA]">
+                              <Term id="restricted-free-agent">RFA</Term>
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-2 text-right tabular-nums text-[var(--status-success)]">
+                        {p.morale}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-display text-base font-bold text-[var(--text-primary)] tabular-nums">
+                        {tv}
+                      </td>
+                      <td
+                        className="py-2.5 px-2.5 text-right whitespace-nowrap"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div className="inline-flex items-center gap-1">
+                          {p.contract.yearsRemaining <= 3 && (
+                            <button
+                              type="button"
+                              disabled={
+                                Boolean(p.contract.signedRecently) ||
+                                league.phase === 'PLAY_IN' ||
+                                league.phase === 'PLAYOFFS' ||
+                                league.phase === 'MORATORIUM' ||
+                                league.phase === 'SEASON_REVIEW'
+                              }
+                              title={
+                                p.contract.signedRecently
+                                  ? '该球员正处于新签约/续约冷冻期内，暂不可重复续约'
+                                  : `按年代市场公允价提前续约 3 年（${formatMoney(
+                                      getSuggestedExtensionSalary(p, league.capRules)
+                                    )}/年）`
+                              }
+                              onClick={() =>
+                                extendPlayer(
+                                  p.id,
+                                  3,
+                                  getSuggestedExtensionSalary(p, league.capRules)
+                                )
+                              }
+                              className="px-1.5 py-0.5 rounded bg-[var(--accent-gold-soft)] border border-[var(--border-gold)]/60 text-[10px] text-[var(--accent-gold-hover)] hover:bg-[var(--accent-gold)]/25 disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-0.5 cursor-pointer"
+                            >
+                              <FileSignature className="w-2.5 h-2.5" />{' '}
+                              {p.contract.signedRecently ? '冷冻期' : '续约'}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={
+                              roster.length <= 8 ||
+                              league.phase === 'PLAY_IN' ||
+                              league.phase === 'PLAYOFFS' ||
+                              league.phase === 'MORATORIUM' ||
+                              league.phase === 'SEASON_REVIEW'
+                            }
+                            title={
+                              roster.length <= 8
+                                ? '球队已达 8 人联盟最低名单下限，不可继续裁员'
+                                : '裁员延伸条款（释放名额，进入买断池）'
+                            }
+                            onClick={() => waivePlayer(p.id)}
+                            className="px-1.5 py-0.5 rounded bg-[#EB5E5E]/12 border border-[#EB5E5E]/35 text-[10px] text-[#FCA5A5] hover:bg-[#EB5E5E]/25 disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-0.5 cursor-pointer"
+                          >
+                            <Trash2 className="w-2.5 h-2.5" /> 裁员
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+          )}
+        </div>
+      )}
+
+      {/* ==================== TAB 4: 本档名人堂（退役球衣）& 联盟纪录簿 ==================== */}
+      {tab === 'hof-records' && (
+        <div className="space-y-4">
+          <section className="gm-panel p-4 space-y-3">
+            <h2 className="font-display text-lg font-bold text-[var(--accent-gold-hover)]">
+              本档王朝历史纪录簿（实时随每场比赛刷新）
+            </h2>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              {[
+                { label: '单场最高得分纪录', val: `${league.records.singleGamePts.value} 分`, who: `${league.records.singleGamePts.playerName} (${league.teams[league.records.singleGamePts.teamId]?.name ?? ''})`, date: league.records.singleGamePts.date },
+                { label: '单场最高篮板纪录', val: `${league.records.singleGameReb.value} 板`, who: `${league.records.singleGameReb.playerName} (${league.teams[league.records.singleGameReb.teamId]?.name ?? ''})`, date: league.records.singleGameReb.date },
+                { label: '单场最高助攻纪录', val: `${league.records.singleGameAst.value} 助`, who: `${league.records.singleGameAst.playerName} (${league.teams[league.records.singleGameAst.teamId]?.name ?? ''})`, date: league.records.singleGameAst.date },
+                { label: '单季场均得分王纪录', val: `${league.records.seasonPpg.value} 分`, who: `${league.records.seasonPpg.playerName} (${league.teams[league.records.seasonPpg.teamId]?.name ?? ''})`, date: league.records.seasonPpg.seasonLabel },
+              ].map((rec) => (
+                <div
+                  key={rec.label}
+                  className="rounded-xl bg-black/45 border border-[var(--border-gold)]/40 p-3.5 space-y-1"
+                >
+                  <div className="text-[10px] text-[var(--text-muted)]">{rec.label}</div>
+                  <div className="font-display text-3xl font-extrabold text-[var(--accent-gold)] tabular-nums">
+                    {rec.val}
+                  </div>
+                  <div className="font-semibold text-[var(--text-primary)]">{rec.who}</div>
+                  <div className="text-[10px] font-mono-code text-[var(--text-muted)]">{rec.date}</div>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          <section className="gm-panel p-4 space-y-3">
+            <h2 className="font-display text-lg font-bold text-[var(--text-primary)]">
+              本档退役名人堂与高挂球衣殿堂（Hall of Fame）
+            </h2>
+            {league.hallOfFame.length === 0 ? (
+              <div className="rounded-xl bg-black/40 border border-white/10 p-6 text-center text-xs text-[var(--text-muted)]">
+                本档暂未有老将退役入选名人堂。随着跨赛季推进，37–40 岁功勋球星退役后将自动入选此殿堂并高挂退役球衣！
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                {league.hallOfFame.map((h) => (
+                  <div
+                    key={h.id}
+                    className="rounded-xl bg-[var(--accent-gold-soft)]/30 border border-[var(--border-gold)] p-3.5 space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-sm text-[var(--text-primary)]">
+                        {h.name} · #{h.jerseyRetired} 球衣退役
+                      </span>
+                      <span className="font-display text-lg font-bold text-[var(--accent-gold)]">
+                        巅峰 {h.peakOvr}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-[var(--text-secondary)]">
+                      {h.retiredYear} 年退役 · {league.teams[h.primaryTeamId]?.name ?? h.primaryTeamId} ·{' '}
+                      {h.rings} 冠 · {h.allStars} 全明星 · {h.allNba} 最佳阵
+                    </div>
+                    <div className="font-mono-code text-[11px] text-[var(--accent-gold-hover)]">
+                      生涯场均：{h.careerPpg}分 / {h.careerRpg}板 / {h.careerApg}助（{h.seasonsPlayed}季）
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* ==================== TAB 2: NBA 历史百大传奇详档 ==================== */}
+      {tab === 'legends' && (
+        <div className="space-y-3">
+          <section className="gm-panel p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="relative flex-1 min-w-[220px]">
+                <Search className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={legendSearch}
+                  onChange={(e) => setLegendSearch(e.target.value)}
+                  placeholder="搜索传奇球星姓名、英文名、荣誉或队标（如 乔丹 / Jordan / LAL / 11 冠）..."
+                  className="w-full h-9 pl-9 pr-3 rounded-lg bg-black/45 border border-white/15 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setOnlyNba75((v) => !v)}
+                className={`h-9 px-3 rounded-lg text-xs font-medium border cursor-pointer transition-colors ${
+                  onlyNba75
+                    ? 'bg-[var(--accent-gold-soft)] border-[var(--border-gold)] text-[var(--accent-gold-hover)]'
+                    : 'bg-black/45 border-white/15 text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                仅看 NBA 75 大球星 (76人)
+              </button>
+
+              <div className="inline-flex items-center p-0.5 rounded-lg bg-black/45 border border-white/10 text-xs">
+                {(['all', 'PG', 'SG', 'SF', 'PF', 'C'] as const).map((pos) => (
+                  <button
+                    key={pos}
+                    type="button"
+                    onClick={() => setLegendPos(pos)}
+                    className={`h-8 px-2 rounded-md cursor-pointer transition-colors ${
+                      legendPos === pos
+                        ? 'bg-[var(--bg-elevated)] text-[var(--accent-gold-hover)] font-semibold'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {pos === 'all' ? '全位置' : pos}
+                  </button>
+                ))}
+              </div>
+              <div className="inline-flex items-center p-0.5 rounded-lg bg-black/45 border border-white/10 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setLegendViewMode('cards')}
+                  className={`inline-flex items-center gap-1 h-8 px-2.5 rounded-md cursor-pointer transition-colors ${
+                    legendViewMode === 'cards'
+                      ? 'bg-[var(--accent-gold)] text-[#05070B] font-bold'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                  <span>典藏卡墙</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLegendViewMode('list')}
+                  className={`inline-flex items-center gap-1 h-8 px-2.5 rounded-md cursor-pointer transition-colors ${
+                    legendViewMode === 'list'
+                      ? 'bg-[var(--accent-gold)] text-[#05070B] font-bold'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <List className="w-3.5 h-3.5" />
+                  <span>名录</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => setLegendEra('all')}
+                className={`px-2.5 py-1 rounded text-xs border cursor-pointer transition-colors ${
+                  legendEra === 'all'
+                    ? 'bg-[var(--accent-gold-soft)] border-[var(--border-gold)] text-[var(--accent-gold-hover)]'
+                    : 'bg-black/40 border-white/10 text-[var(--text-secondary)]'
+                }`}
+              >
+                全部年代 ({HISTORICAL_PLAYERS.length})
+              </button>
+              {ERA_LIST.map((era) => (
+                <button
+                  key={era}
+                  type="button"
+                  onClick={() => setLegendEra(era)}
+                  className={`px-2.5 py-1 rounded text-xs border cursor-pointer transition-colors ${
+                    legendEra === era
+                      ? 'bg-[var(--accent-gold-soft)] border-[var(--border-gold)] text-[var(--accent-gold-hover)]'
+                      : 'bg-black/40 border-white/10 text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {HISTORICAL_ERA_LABELS[era]}
+                </button>
+              ))}
+            </div>
+          </section>
+
+          {filteredLegends.length === 0 ? (
+            <div className="gm-panel p-8 text-center space-y-2">
+              <div className="text-sm font-semibold text-[var(--text-primary)]">
+                未找到符合条件的传奇名宿
+              </div>
+              <p className="text-xs text-[var(--text-muted)] m-0">
+                请尝试清空关键词，或切换年代、位置与 NBA 75 大筛选条件。
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setLegendSearch('');
+                  setLegendEra('all');
+                  setLegendPos('all');
+                  setOnlyNba75(false);
+                }}
+                className="mt-1 px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] border border-white/15 text-xs text-[var(--accent-gold-hover)] cursor-pointer"
+              >
+                重置全部筛选
+              </button>
+            </div>
+          ) : legendViewMode === 'cards' ? (
+            <>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3.5">
+                {legendCardEntries.map(({ legend: lg, cardData: lgCard }) => (
+                  <div key={lg.id} className="flex flex-col gap-1.5">
+                    <PlayerCard2K
+                      data={lgCard}
+                      variant="grid"
+                      onClick={() => openLegend(lg.id)}
+                    />
+                    <div className="flex items-center justify-between gap-1 px-0.5 text-[10px]">
+                      <button
+                        type="button"
+                        onClick={() => setInspectedCard(lgCard)}
+                        className="text-[var(--accent-gold-hover)] hover:underline cursor-pointer"
+                      >
+                        ✦ 3D赏析/导出
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openLegend(lg.id)}
+                        className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                      >
+                        名宿详档 →
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              {filteredLegends.length > legendPageSize && (
+                <div className="text-center pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setLegendPageSize((s) => s + 24)}
+                    className="px-4 py-2 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] border border-white/15 text-xs text-[var(--text-primary)] cursor-pointer"
+                  >
+                    加载更多传奇卡（剩余 {filteredLegends.length - legendPageSize} 张）
+                  </button>
+                </div>
+              )}
+            </>
+          ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {filteredLegends.map((lg) => (
+              <button
+                key={lg.id}
+                type="button"
+                onClick={() => openLegend(lg.id)}
+                className="gm-panel p-3.5 text-left hover:border-[var(--border-gold)] hover:bg-white/[0.06] transition-all cursor-pointer flex flex-col justify-between gap-2"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <PlayerAvatar
+                      name={lg.name}
+                      englishName={lg.englishName}
+                      position={lg.position}
+                      ovr={lg.peakOvr}
+                      accentColor="#D4AF37"
+                      size="sm"
+                    />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-semibold text-sm text-[var(--text-primary)] truncate">
+                          {lg.name}
+                        </span>
+                        {lg.isNBA75 && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--accent-gold-soft)] text-[var(--accent-gold-hover)] border border-[var(--border-gold)] shrink-0">
+                            75大
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-[var(--text-muted)] truncate">
+                        {lg.englishName} · {lg.position} · {lg.activeYears}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div className="font-display text-xl font-bold text-[var(--accent-gold)] leading-none tabular-nums">
+                      {lg.peakOvr}
+                    </div>
+                    <div className="text-[9px] text-[var(--text-muted)]">PEAK</div>
+                  </div>
+                </div>
+
+                <div className="text-[11px] text-[var(--text-secondary)] line-clamp-1">
+                  {lg.accoladesSummary}
+                </div>
+
+                <div className="flex items-center justify-between pt-1.5 border-t border-white/8 text-[11px] tabular-nums text-[var(--text-secondary)]">
+                  <span>
+                    {lg.careerPpg}分 · {lg.careerRpg}板 · {lg.careerApg}助
+                  </span>
+                  <span className="text-[var(--accent-gold-hover)] font-medium">
+                    {lg.championships} 冠 · {lg.mvps} MVP
+                  </span>
+                </div>
+              </button>
+            ))}
+          </div>
+          )}
+        </div>
+      )}
+
+      {/* ==================== TAB 3: nba_api 官方全历史 5,198 人名录 ==================== */}
+      {tab === 'official-index' && (
+        <div className="space-y-3">
+          <section className="gm-panel p-3.5 flex flex-wrap items-center gap-2.5">
+            <div className="relative flex-1 min-w-[240px]">
+              <Search className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={indexQuery}
+                onChange={(e) => {
+                  setIndexQuery(e.target.value);
+                  setIndexPageSize(60);
+                }}
+                placeholder="检索 1946 至今 5,198 名 NBA 官方注册球员（英文名或官方 NBA Person ID）..."
+                className="w-full h-9 pl-9 pr-3 rounded-lg bg-black/45 border border-white/15 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+              />
+            </div>
+
+            <div className="inline-flex items-center p-0.5 rounded-lg bg-black/45 border border-white/10 text-xs">
+              {(
+                [
+                  { id: 'all', label: `全部 (${officialNbaIndex.length || 5198})` },
+                  { id: 'active', label: '现役注册' },
+                  { id: 'retired', label: '历史退役' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setIndexStatus(opt.id)}
+                  className={`h-8 px-2.5 rounded-md cursor-pointer transition-colors ${
+                    indexStatus === opt.id
+                      ? 'bg-[var(--bg-elevated)] text-[var(--accent-gold-hover)] font-semibold'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </section>
+
+          <div className="text-xs text-[var(--text-muted)] px-1 flex items-center justify-between">
+            <span>
+              {indexLoading
+                ? '正在按需加载 5,198 名官方全历史 NBA 球员索引...'
+                : `匹配 ${filteredOfficialIndex.length.toLocaleString()} 名 NBA 官方球员（带金色标记条目可直接点击展开六维雷达详档）`}
+            </span>
+            <span className="font-mono-code text-[11px]">SOURCE: nba_api static db (lazy)</span>
+          </div>
+
+          {!indexLoading && filteredOfficialIndex.length === 0 ? (
+            <div className="gm-panel p-8 text-center space-y-2">
+              <div className="text-sm font-semibold text-[var(--text-primary)]">
+                未匹配到官方历史球员
+              </div>
+              <p className="text-xs text-[var(--text-muted)] m-0">
+                请检查英文拼写或 NBA Person ID，或切换现役 / 历史状态筛选。
+              </p>
+            </div>
+          ) : (
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+            {filteredOfficialIndex.slice(0, indexPageSize).map((item) => {
+              const key = item.fullName.toLowerCase();
+              const activePlayerId = detailLookup.activeByEng.get(key);
+              const legendId = detailLookup.legendByEng.get(key);
+              const hasRichCard = Boolean(activePlayerId || legendId);
+
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  disabled={!hasRichCard}
+                  onClick={() => {
+                    if (activePlayerId) openPlayer(activePlayerId);
+                    else if (legendId) openLegend(legendId);
+                  }}
+                  className={`rounded-xl px-3 py-2 text-left border transition-all text-xs flex items-center justify-between gap-2 ${
+                    hasRichCard
+                      ? 'bg-[#121622]/85 border-[var(--border-gold)]/45 hover:border-[var(--accent-gold)] cursor-pointer'
+                      : 'bg-black/35 border-white/8 cursor-default'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="font-medium text-[var(--text-primary)] truncate">
+                      {item.fullName}
+                    </div>
+                    <div className="text-[10px] font-mono-code text-[var(--text-muted)]">
+                      ID #{item.id}
+                    </div>
+                  </div>
+                  <div className="flex flex-col items-end gap-0.5 shrink-0">
+                    <span
+                      className={`text-[10px] px-1.5 py-0.5 rounded ${
+                        item.isActive
+                          ? 'bg-[#3FD085]/15 text-[#6EE7A8]'
+                          : 'bg-white/6 text-[var(--text-muted)]'
+                      }`}
+                    >
+                      {item.isActive ? '现役' : '历史'}
+                    </span>
+                    {hasRichCard && (
+                      <span className="text-[9px] text-[var(--accent-gold-hover)]">详档 →</span>
+                    )}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+          )}
+
+          {filteredOfficialIndex.length > indexPageSize && (
+            <div className="text-center pt-2">
+              <button
+                type="button"
+                onClick={() => setIndexPageSize((s) => s + 80)}
+                className="px-4 py-2 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] border border-white/15 text-xs text-[var(--text-primary)] cursor-pointer"
+              >
+                加载更多（剩余 {(filteredOfficialIndex.length - indexPageSize).toLocaleString()} 名）
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      <PlayerCardInspectorModal
+        data={inspectedCard}
+        onClose={() => setInspectedCard(null)}
+      />
+    </div>
+  );
+};

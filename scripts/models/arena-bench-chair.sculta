@@ -1,0 +1,23 @@
+# NBA Courtside Padded Folding Arena Bench Chair Module (reused 10x: 5 Away + 5 Home seats)
+# Sculta Z-up -> glTF Y-up: width X ~0.52m, depth Y ~0.52m (+Y facing court), height Z ~0.90m
+
+# 1. Tubular steel X-frame side legs & structural lower crossbar
+leg_fl = tube([(-0.22, 0.20, 0.00), (-0.22, -0.16, 0.44), (-0.22, -0.22, 0.86)], r=0.018) | mat("chair_frame", color=(0.16, 0.20, 0.28), roughness=0.32, metallic=0.82)
+leg_fr = tube([(0.22, 0.20, 0.00), (0.22, -0.16, 0.44), (0.22, -0.22, 0.86)], r=0.018) | mat("chair_frame", color=(0.16, 0.20, 0.28), roughness=0.32, metallic=0.82)
+leg_bl = tube([(-0.22, -0.20, 0.00), (-0.22, 0.16, 0.42)], r=0.018) | mat("chair_frame", color=(0.16, 0.20, 0.28), roughness=0.32, metallic=0.82)
+leg_br = tube([(0.22, -0.20, 0.00), (0.22, 0.16, 0.42)], r=0.018) | mat("chair_frame", color=(0.16, 0.20, 0.28), roughness=0.32, metallic=0.82)
+crossbar = tube([(-0.22, -0.05, 0.18), (0.22, -0.05, 0.18)], r=0.015) | mat("chair_frame", color=(0.16, 0.20, 0.28), roughness=0.32, metallic=0.82)
+
+# 2. Thick beveled padded leather seat cushion
+seat_pad = box(0.46, 0.44, 0.085, at=(0, 0.02, 0.44))
+  | bevel("all", 0.024, segs=2)
+  | smooth(40)
+  | mat("chair_cushion", color=(0.12, 0.16, 0.24), roughness=0.52, metallic=0.08)
+
+# 3. Contoured reclining padded backrest mounted flush on the rear upright posts
+back_pad = box(0.46, 0.085, 0.36)
+  | bevel("all", 0.024, segs=2)
+  | rot(9, 0, 0)
+  | move(0, -0.195, 0.69)
+  | smooth(40)
+  | mat("chair_accent", color=(0.82, 0.65, 0.24), roughness=0.45, metallic=0.15)

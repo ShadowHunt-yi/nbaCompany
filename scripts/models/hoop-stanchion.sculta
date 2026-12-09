@@ -1,0 +1,53 @@
+# NBA 2K27 Pro Hydraulic Hoop Stanchion Module (reused 2x mirrored Left & Right court ends)
+# Local origin (0,0,0) aligns directly under the rim center (x=side*HOOP_X, y=0, z=0)
+# Court extends toward -X; stanchion extends backward toward +X (in Sculta: X is court-depth, Y is court-width, Z is height)
+
+# 1. Heavy beveled anti-collision padded base block
+base_pad = box(1.18, 1.06, 1.48, at=(1.82, 0, 0.74))
+  | bevel("vertical", 0.12, segs=2)
+  | bevel("top_rim", 0.06, segs=2)
+  | smooth(35)
+  | mat("stanchion_pad", color=(0.07, 0.10, 0.17), roughness=0.72, metallic=0.08)
+
+# 2. Gold/metallic base floor plinth & side accent trim
+base_plinth = box(1.32, 1.18, 0.14, at=(1.82, 0, 0.07))
+  | bevel("vertical", 0.08, segs=2)
+  | mat("stanchion_steel", color=(0.14, 0.18, 0.26), roughness=0.35, metallic=0.78)
+
+# 3. Sloped hydraulic main support column (rearing up from base pad)
+main_mast = tube([(1.78, 0, 1.38), (1.58, 0, 2.55), (1.36, 0, 3.32)], r=0.16)
+  | smooth(40)
+  | mat("stanchion_steel", color=(0.14, 0.18, 0.26), roughness=0.32, metallic=0.80)
+
+# 4. Angled gooseneck steel extension boom reaching to backboard rear
+boom_arm = tube([(1.40, 0, 3.28), (0.86, 0, 3.38), (0.50, 0, 3.38)], r=0.115)
+  | smooth(40)
+  | mat("stanchion_steel", color=(0.14, 0.18, 0.26), roughness=0.32, metallic=0.80)
+
+# 5. Twin angled hydraulic stabilizer pistons (left & right symmetry)
+piston_l = tube([(1.54, -0.24, 1.46), (1.02, -0.18, 3.24)], r=0.048)
+  | smooth(35)
+  | mat("stanchion_chrome", color=(0.76, 0.80, 0.86), roughness=0.20, metallic=0.92)
+
+piston_r = tube([(1.54, 0.24, 1.46), (1.02, 0.18, 3.24)], r=0.048)
+  | smooth(35)
+  | mat("stanchion_chrome", color=(0.76, 0.80, 0.86), roughness=0.20, metallic=0.92)
+
+# 6. Padded front neck bumper sleeve on the boom arm
+boom_pad = box(0.68, 0.28, 0.30, at=(0.98, 0, 3.36))
+  | bevel("all", 0.04, segs=2)
+  | mat("stanchion_pad", color=(0.07, 0.10, 0.17), roughness=0.72, metallic=0.08)
+
+# 7. Backboard rear H-frame steel mounting cradle
+h_bar_top = box(0.08, 1.72, 0.09, at=(0.48, 0, 3.92)) | mat("stanchion_steel", color=(0.14, 0.18, 0.26), roughness=0.32, metallic=0.80)
+h_bar_bot = box(0.08, 1.72, 0.09, at=(0.48, 0, 2.94)) | mat("stanchion_steel", color=(0.14, 0.18, 0.26), roughness=0.32, metallic=0.80)
+h_strut_l = box(0.08, 0.09, 1.06, at=(0.48, -0.78, 3.43)) | mat("stanchion_steel", color=(0.14, 0.18, 0.26), roughness=0.32, metallic=0.80)
+h_strut_r = box(0.08, 0.09, 1.06, at=(0.48, 0.78, 3.43)) | mat("stanchion_steel", color=(0.14, 0.18, 0.26), roughness=0.32, metallic=0.80)
+
+# 8. Rear diagonal tension rods anchoring top of backboard to mast
+rod_l = tube([(1.32, -0.14, 3.36), (0.50, -0.76, 3.92)], r=0.028) | mat("stanchion_chrome", color=(0.76, 0.80, 0.86), roughness=0.22, metallic=0.90)
+rod_r = tube([(1.32, 0.14, 3.36), (0.50, 0.76, 3.92)], r=0.028) | mat("stanchion_chrome", color=(0.76, 0.80, 0.86), roughness=0.22, metallic=0.90)
+
+# 9. Shot-clock gooseneck riser stalk atop backboard
+sc_stalk = tube([(0.52, 0, 4.02), (0.58, 0, 4.24)], r=0.042)
+  | mat("stanchion_steel", color=(0.14, 0.18, 0.26), roughness=0.32, metallic=0.80)

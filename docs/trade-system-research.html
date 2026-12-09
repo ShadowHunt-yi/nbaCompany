@@ -1,0 +1,1696 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>篮球模拟游戏交易系统深度调研 · 行业标准 × 领头羊 × nbaCompany 体检</title>
+  <style>
+    :root {
+      --bg-deep: #060911;
+      --bg-surface: #0c1220;
+      --bg-elevated: #121b30;
+      --bg-card: rgba(15, 23, 41, 0.88);
+      --border-subtle: rgba(148, 163, 184, 0.16);
+      --border-strong: rgba(148, 163, 184, 0.30);
+      --border-gold: rgba(229, 193, 88, 0.48);
+      --text-primary: #f1f5f9;
+      --text-secondary: #94a3b8;
+      --text-muted: #64748b;
+      --gold: #e5c158;
+      --gold-soft: rgba(229, 193, 88, 0.14);
+      --blue: #60a5fa;
+      --blue-soft: rgba(96, 165, 250, 0.14);
+      --emerald: #34d399;
+      --emerald-soft: rgba(52, 211, 153, 0.14);
+      --cyan: #38bdf8;
+      --cyan-soft: rgba(56, 189, 248, 0.14);
+      --rose: #fb7185;
+      --rose-soft: rgba(251, 113, 133, 0.14);
+      --purple: #c084fc;
+      --purple-soft: rgba(192, 132, 252, 0.14);
+      --amber: #fbbf24;
+      --amber-soft: rgba(251, 191, 36, 0.14);
+      --shadow-lg: 0 22px 60px rgba(0, 0, 0, 0.55);
+      --radius: 14px;
+    }
+
+    body.light {
+      --bg-deep: #f4f6fb;
+      --bg-surface: #ffffff;
+      --bg-elevated: #f8fafc;
+      --bg-card: #ffffff;
+      --border-subtle: rgba(15, 23, 42, 0.10);
+      --border-strong: rgba(15, 23, 42, 0.22);
+      --border-gold: rgba(180, 128, 22, 0.44);
+      --text-primary: #0f172a;
+      --text-secondary: #475569;
+      --text-muted: #64748b;
+      --gold: #b47b0e;
+      --gold-soft: rgba(217, 155, 38, 0.14);
+      --blue: #2563eb;
+      --blue-soft: rgba(37, 99, 235, 0.10);
+      --emerald: #059669;
+      --emerald-soft: rgba(5, 150, 105, 0.10);
+      --cyan: #0284c7;
+      --cyan-soft: rgba(2, 132, 199, 0.10);
+      --rose: #e11d48;
+      --rose-soft: rgba(225, 29, 72, 0.10);
+      --purple: #7c3aed;
+      --purple-soft: rgba(124, 58, 237, 0.10);
+      --amber: #d97706;
+      --amber-soft: rgba(217, 119, 6, 0.10);
+      --shadow-lg: 0 12px 32px rgba(15, 23, 42, 0.08);
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+      background:
+        radial-gradient(ellipse 80% 45% at 50% -10%, rgba(229, 193, 88, 0.13), transparent 65%),
+        radial-gradient(ellipse 55% 40% at 92% 16%, rgba(56, 189, 248, 0.09), transparent 60%),
+        radial-gradient(ellipse 50% 35% at 8% 40%, rgba(192, 132, 252, 0.06), transparent 60%),
+        var(--bg-deep);
+      color: var(--text-primary);
+      line-height: 1.65;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    code, .mono {
+      font-family: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+      font-size: 0.86em;
+    }
+
+    code {
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: rgba(148, 163, 184, 0.14);
+      color: var(--gold);
+    }
+    body.light code {
+      background: rgba(15, 23, 42, 0.06);
+      color: #9a6700;
+    }
+
+    /* Sticky Topbar */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      backdrop-filter: blur(14px);
+      background: rgba(6, 9, 17, 0.84);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    body.light .topbar {
+      background: rgba(255, 255, 255, 0.88);
+    }
+    .topbar-inner {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 14px;
+      letter-spacing: 0.02em;
+    }
+    .brand-dot {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, var(--gold), #b7851f);
+      color: #090c12;
+      display: grid;
+      place-items: center;
+      font-weight: 900;
+      font-size: 13px;
+      box-shadow: 0 4px 14px rgba(229, 193, 88, 0.35);
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .nav-links a {
+      color: var(--text-secondary);
+      text-decoration: none;
+      font-size: 12.5px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      transition: all 0.16s ease;
+    }
+    .nav-links a:hover, .nav-links a.active {
+      color: var(--gold);
+      background: var(--gold-soft);
+      border-color: var(--border-gold);
+    }
+    .theme-btn {
+      background: var(--bg-elevated);
+      color: var(--text-primary);
+      border: 1px solid var(--border-strong);
+      border-radius: 999px;
+      padding: 6px 13px;
+      font-size: 12px;
+      cursor: pointer;
+      transition: all 0.16s ease;
+    }
+    .theme-btn:hover {
+      border-color: var(--gold);
+      color: var(--gold);
+    }
+
+    /* Container & Sections */
+    .container {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 36px 24px 80px;
+    }
+    section {
+      margin-top: 56px;
+      scroll-margin-top: 76px;
+    }
+
+    /* Hero */
+    .hero {
+      position: relative;
+      padding: 36px 36px 32px;
+      border-radius: 20px;
+      background: linear-gradient(145deg, rgba(16, 25, 46, 0.94), rgba(9, 14, 26, 0.96));
+      border: 1px solid var(--border-gold);
+      box-shadow: var(--shadow-lg);
+      overflow: hidden;
+    }
+    body.light .hero {
+      background: linear-gradient(145deg, #ffffff, #f8fafc);
+    }
+    .hero::after {
+      content: "";
+      position: absolute;
+      right: -80px;
+      top: -80px;
+      width: 340px;
+      height: 340px;
+      border-radius: 50%;
+      border: 1px dashed rgba(229, 193, 88, 0.18);
+      pointer-events: none;
+    }
+    .hero-kicker {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 12px;
+      border-radius: 999px;
+      background: var(--gold-soft);
+      border: 1px solid var(--border-gold);
+      color: var(--gold);
+      font-size: 11.5px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+    .hero h1 {
+      margin: 14px 0 10px;
+      font-size: clamp(26px, 3.2vw, 38px);
+      line-height: 1.22;
+      letter-spacing: -0.02em;
+    }
+    .hero-sub {
+      margin: 0;
+      max-width: 860px;
+      color: var(--text-secondary);
+      font-size: 15px;
+    }
+
+    /* Verdict Banner */
+    .verdict-box {
+      margin-top: 22px;
+      padding: 16px 20px;
+      border-radius: 12px;
+      background: rgba(229, 193, 88, 0.08);
+      border-left: 4px solid var(--gold);
+      font-size: 14px;
+      color: var(--text-primary);
+    }
+    .verdict-box strong { color: var(--gold); }
+
+    /* Scorecard Grid */
+    .score-grid {
+      margin-top: 24px;
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+    }
+    .score-card {
+      padding: 16px;
+      border-radius: 14px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+    .gauge-wrap {
+      width: 62px;
+      height: 62px;
+      flex-shrink: 0;
+    }
+    .score-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text-primary);
+    }
+    .score-desc {
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      margin-top: 3px;
+      line-height: 1.45;
+    }
+
+    /* Section Headers */
+    .sec-head {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 20px;
+      flex-wrap: wrap;
+      border-bottom: 1px solid var(--border-subtle);
+      padding-bottom: 12px;
+    }
+    .sec-num {
+      font-family: ui-monospace, monospace;
+      font-size: 11.5px;
+      color: var(--gold);
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      display: block;
+      margin-bottom: 4px;
+    }
+    .sec-head h2 {
+      margin: 0;
+      font-size: 23px;
+      letter-spacing: -0.01em;
+    }
+    .sec-note {
+      font-size: 13px;
+      color: var(--text-secondary);
+      max-width: 560px;
+    }
+
+    /* Cards & Grids */
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius);
+      padding: 20px 22px;
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.22);
+    }
+    body.light .card {
+      box-shadow: 0 6px 20px rgba(15, 23, 42, 0.05);
+    }
+    .card-gold { border-color: var(--border-gold); }
+    .card-title {
+      margin: 0 0 12px;
+      font-size: 16px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+
+    /* Badges */
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .badge-ok { background: var(--emerald-soft); color: var(--emerald); border: 1px solid rgba(52, 211, 153, 0.35); }
+    .badge-warn { background: var(--amber-soft); color: var(--amber); border: 1px solid rgba(251, 191, 36, 0.35); }
+    .badge-err { background: var(--rose-soft); color: var(--rose); border: 1px solid rgba(251, 113, 133, 0.38); }
+    .badge-blue { background: var(--blue-soft); color: var(--blue); border: 1px solid rgba(96, 165, 250, 0.35); }
+    .badge-purple { background: var(--purple-soft); color: var(--purple); border: 1px solid rgba(192, 132, 252, 0.35); }
+    .badge-gold { background: var(--gold-soft); color: var(--gold); border: 1px solid var(--border-gold); }
+
+    /* SVG Diagram Containers */
+    .diagram-box {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius);
+      padding: 18px;
+      overflow-x: auto;
+    }
+    .diagram-box svg {
+      display: block;
+      margin: 0 auto;
+      max-width: 100%;
+      height: auto;
+    }
+
+    /* Tabs */
+    .tabs {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+    }
+    .tab-btn {
+      padding: 7px 14px;
+      border-radius: 9px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-secondary);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.16s ease;
+    }
+    .tab-btn:hover {
+      border-color: var(--border-strong);
+      color: var(--text-primary);
+    }
+    .tab-btn.active {
+      background: var(--gold-soft);
+      border-color: var(--border-gold);
+      color: var(--gold);
+    }
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; animation: fadeIn 0.2s ease; }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+
+    /* Tables */
+    .table-wrap {
+      overflow-x: auto;
+      border-radius: 12px;
+      border: 1px solid var(--border-subtle);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+      background: var(--bg-surface);
+    }
+    th {
+      text-align: left;
+      padding: 11px 14px;
+      font-size: 11.5px;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--text-secondary);
+      background: var(--bg-elevated);
+      border-bottom: 1px solid var(--border-strong);
+      white-space: nowrap;
+    }
+    td {
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--border-subtle);
+      vertical-align: top;
+    }
+    tbody tr:last-child td { border-bottom: none; }
+    tbody tr:hover td { background: rgba(229, 193, 88, 0.04); }
+
+    /* Interactive Trade Lab */
+    .lab-grid {
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 20px;
+      align-items: start;
+    }
+    .slider-row {
+      display: grid;
+      grid-template-columns: 115px 1fr 68px;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 10px;
+      font-size: 12.5px;
+    }
+    .slider-row input[type="range"] {
+      width: 100%;
+      accent-color: var(--gold);
+      cursor: pointer;
+    }
+    .slider-val {
+      text-align: right;
+      font-family: ui-monospace, monospace;
+      font-weight: 700;
+      color: var(--gold);
+    }
+    .toggle-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      border-radius: 8px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      font-size: 12.5px;
+      cursor: pointer;
+      user-select: none;
+    }
+    .toggle-pill input { accent-color: var(--emerald); width: 15px; height: 15px; cursor: pointer; }
+
+    .sim-result {
+      padding: 14px 16px;
+      border-radius: 12px;
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-elevated);
+      margin-top: 12px;
+    }
+    .vs-bar {
+      display: flex;
+      height: 12px;
+      border-radius: 999px;
+      overflow: hidden;
+      background: rgba(148, 163, 184, 0.16);
+      margin: 10px 0;
+    }
+    .vs-bar-l { background: linear-gradient(90deg, var(--gold), #f59e0b); transition: width 0.25s ease; }
+    .vs-bar-r { background: linear-gradient(90deg, var(--blue), var(--cyan)); transition: width 0.25s ease; }
+
+    /* Audit Cards */
+    .audit-item {
+      padding: 15px 16px;
+      border-radius: 12px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      margin-bottom: 12px;
+    }
+    .audit-item:last-child { margin-bottom: 0; }
+    .audit-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 6px;
+      flex-wrap: wrap;
+    }
+    .audit-title {
+      font-weight: 700;
+      font-size: 14px;
+    }
+    .audit-body {
+      font-size: 13px;
+      color: var(--text-secondary);
+      margin: 0;
+    }
+    .audit-meta {
+      margin-top: 8px;
+      font-size: 12px;
+      color: var(--text-muted);
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    /* Roadmap Steps */
+    .phase-col {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius);
+      padding: 20px;
+      position: relative;
+      overflow: hidden;
+    }
+    .phase-col::before {
+      content: "";
+      position: absolute;
+      top: 0; left: 0; right: 0;
+      height: 3px;
+    }
+    .phase-1::before { background: linear-gradient(90deg, var(--rose), var(--amber)); }
+    .phase-2::before { background: linear-gradient(90deg, var(--gold), var(--cyan)); }
+    .phase-3::before { background: linear-gradient(90deg, var(--purple), var(--emerald)); }
+    .phase-list {
+      margin: 12px 0 0;
+      padding: 0;
+      list-style: none;
+    }
+    .phase-list li {
+      position: relative;
+      padding-left: 18px;
+      margin-bottom: 11px;
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+    .phase-list li::before {
+      content: "▸";
+      position: absolute;
+      left: 0;
+      color: var(--gold);
+      font-weight: 700;
+    }
+    .phase-list li strong { color: var(--text-primary); }
+
+    .formula-box {
+      margin-top: 10px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: rgba(6, 9, 17, 0.65);
+      border: 1px solid var(--border-subtle);
+      font-family: ui-monospace, "SF Mono", monospace;
+      font-size: 11.8px;
+      color: var(--cyan);
+      overflow-x: auto;
+      white-space: pre;
+    }
+    body.light .formula-box {
+      background: #f1f5f9;
+      color: #0369a1;
+    }
+
+    .leader-card {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .leader-tag {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+    }
+    .leader-card ul {
+      margin: 0;
+      padding-left: 18px;
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+    .leader-card li { margin-bottom: 6px; }
+    .leader-card li strong { color: var(--text-primary); }
+
+    footer {
+      margin-top: 64px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border-subtle);
+      text-align: center;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    @media (max-width: 1024px) {
+      .score-grid, .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .grid-3, .lab-grid { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 700px) {
+      .score-grid, .grid-2, .grid-4 { grid-template-columns: 1fr; }
+      .hero { padding: 24px 20px; }
+      .container { padding: 20px 14px 60px; }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Sticky Topbar -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-dot">GM</div>
+        <span>篮球模拟游戏 · 交易系统全景调研</span>
+      </div>
+      <nav class="nav-links" id="navLinks">
+        <a href="#standards">1. 行业标准</a>
+        <a href="#leaders">2. 领头羊拆解</a>
+        <a href="#lab">3. 实时数学实验室</a>
+        <a href="#audit">4. 本项目体检</a>
+        <a href="#roadmap">5. 演进蓝图</a>
+      </nav>
+      <button class="theme-btn" id="themeToggle" type="button">☀ 切换浅色</button>
+    </div>
+  </header>
+
+  <main class="container">
+
+    <!-- HERO & VERDICT -->
+    <div class="hero">
+      <span class="hero-kicker">Industry Research × Source Code Audit · 2026</span>
+      <h1>好的篮球模拟游戏，交易系统是怎么设计的？</h1>
+      <p class="hero-sub">
+        横向拆解 <strong>Basketball GM (ZenGM)</strong>、<strong>NBA 2K MyNBA</strong>、<strong>OOTP</strong> 与 <strong>Football Manager / DDSPB</strong> 的交易引擎架构、CBA 2023 合规规则与防洗劫（Anti-Cheese）设计，并逐行对照本项目 <code>nbaCompany</code> 的 <code>trade.ts</code> / <code>tradeValue.ts</code> / <code>draftRoom.ts</code> / <code>livingLeague.ts</code> 给出代码级诊断与升级路径。
+      </p>
+
+      <div class="verdict-box">
+        <strong>核心结论：</strong>一个顶级的篮球交易系统不是「算术比大小」，而是<strong>「真实 CBA 规则约束 × 非线性动态估值 × 防洗劫经济学 × 有性格的 AI 谈判博弈 × 活联盟流转生态」</strong>五层闭环。本项目 <code>nbaCompany</code> 的 <strong>CBA 硬规则与多队装箱校验已达到商业级水准（甚至超过部分轻度商业作）</strong>，但与真正的一线领头羊相比，短板集中在<strong>「线性求和导致的 4 换 1 聚沙成塔漏洞」「无状态 AI 零试错谈判」「伤病/保护签概率估值失真」以及「缺少 Make-It-Work 反向求解器与 AI 主动竞价」</strong>。
+      </div>
+
+      <!-- 4 Scorecard Gauges -->
+      <div class="score-grid">
+        <div class="score-card">
+          <div class="gauge-wrap">
+            <svg viewBox="0 0 64 64">
+              <circle cx="32" cy="32" r="26" fill="none" stroke="rgba(148,163,184,0.18)" stroke-width="6"/>
+              <circle cx="32" cy="32" r="26" fill="none" stroke="#34d399" stroke-width="6"
+                stroke-dasharray="143.8 163.4" stroke-linecap="round" transform="rotate(-90 32 32)"/>
+              <text x="32" y="36" text-anchor="middle" fill="currentColor" font-size="14" font-weight="800">88</text>
+            </svg>
+          </div>
+          <div>
+            <div class="score-title">CBA 合规引擎</div>
+            <div class="score-desc">4 队定向、第二土豪线 DFS 防聚合、Stepien、TPE、保护顺延均已实装</div>
+          </div>
+        </div>
+
+        <div class="score-card">
+          <div class="gauge-wrap">
+            <svg viewBox="0 0 64 64">
+              <circle cx="32" cy="32" r="26" fill="none" stroke="rgba(148,163,184,0.18)" stroke-width="6"/>
+              <circle cx="32" cy="32" r="26" fill="none" stroke="#e5c158" stroke-width="6"
+                stroke-dasharray="117.6 163.4" stroke-linecap="round" transform="rotate(-90 32 32)"/>
+              <text x="32" y="36" text-anchor="middle" fill="currentColor" font-size="14" font-weight="800">72</text>
+            </svg>
+          </div>
+          <div>
+            <div class="score-title">资产估值模型</div>
+            <div class="score-desc">有 2.45 幂曲线与年代帽归一化，但缺伤病折价、动态保护概率与数量递减</div>
+          </div>
+        </div>
+
+        <div class="score-card">
+          <div class="gauge-wrap">
+            <svg viewBox="0 0 64 64">
+              <circle cx="32" cy="32" r="26" fill="none" stroke="rgba(148,163,184,0.18)" stroke-width="6"/>
+              <circle cx="32" cy="32" r="26" fill="none" stroke="#fb7185" stroke-width="6"
+                stroke-dasharray="88.2 163.4" stroke-linecap="round" transform="rotate(-90 32 32)"/>
+              <text x="32" y="36" text-anchor="middle" fill="currentColor" font-size="14" font-weight="800">54</text>
+            </svg>
+          </div>
+          <div>
+            <div class="score-title">AI 谈判与防洗劫</div>
+            <div class="score-desc">无状态单次判定可无限试探；缺非卖品锁、多换一整合税与 GM 记忆</div>
+          </div>
+        </div>
+
+        <div class="score-card">
+          <div class="gauge-wrap">
+            <svg viewBox="0 0 64 64">
+              <circle cx="32" cy="32" r="26" fill="none" stroke="rgba(148,163,184,0.18)" stroke-width="6"/>
+              <circle cx="32" cy="32" r="26" fill="none" stroke="#60a5fa" stroke-width="6"
+                stroke-dasharray="111.1 163.4" stroke-linecap="round" transform="rotate(-90 32 32)"/>
+              <text x="32" y="36" text-anchor="middle" fill="currentColor" font-size="14" font-weight="800">68</text>
+            </svg>
+          </div>
+          <div>
+            <div class="score-title">交互与联盟生态</div>
+            <div class="score-desc">有 Trade Finder 与术语联动；缺反向求购、货架竞价与 AI 主动报价单</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- SECTION 1: INDUSTRY STANDARDS -->
+    <section id="standards">
+      <div class="sec-head">
+        <div>
+          <span class="sec-num">Section 01 · Industry Architecture &amp; CBA 2023 Standard</span>
+          <h2>行业标准：顶级篮球交易系统的五层引擎架构</h2>
+        </div>
+        <div class="sec-note">真正耐玩的 GM 模拟器，交易必须同时满足「规则硬真实」「估值反套利」「博弈有戏剧性」三大支柱。</div>
+      </div>
+
+      <!-- Handcrafted 5-Layer Architecture SVG -->
+      <div class="diagram-box">
+        <svg viewBox="0 0 1180 420" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="篮球交易系统五层引擎架构图">
+          <defs>
+            <linearGradient id="gGold" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" stop-color="#e5c158" stop-opacity="0.22"/>
+              <stop offset="100%" stop-color="#e5c158" stop-opacity="0.06"/>
+            </linearGradient>
+            <linearGradient id="gBlue" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" stop-color="#60a5fa" stop-opacity="0.22"/>
+              <stop offset="100%" stop-color="#60a5fa" stop-opacity="0.06"/>
+            </linearGradient>
+            <linearGradient id="gEmerald" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" stop-color="#34d399" stop-opacity="0.22"/>
+              <stop offset="100%" stop-color="#34d399" stop-opacity="0.06"/>
+            </linearGradient>
+            <linearGradient id="gRose" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" stop-color="#fb7185" stop-opacity="0.22"/>
+              <stop offset="100%" stop-color="#fb7185" stop-opacity="0.06"/>
+            </linearGradient>
+            <linearGradient id="gPurple" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" stop-color="#c084fc" stop-opacity="0.22"/>
+              <stop offset="100%" stop-color="#c084fc" stop-opacity="0.06"/>
+            </linearGradient>
+            <marker id="arrowGold" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0 1 L9 5 L0 9 Z" fill="#e5c158"/>
+            </marker>
+            <marker id="arrowMuted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M0 1 L9 5 L0 9 Z" fill="#94a3b8"/>
+            </marker>
+          </defs>
+
+          <!-- Background Swimlane Label -->
+          <text x="20" y="24" fill="#94a3b8" font-size="11.5" font-family="ui-monospace, monospace" letter-spacing="1.2">TRADE ENGINE PIPELINE · FROM PROPOSAL TO LEAGUE RIPPLE</text>
+
+          <!-- Layer 1: CBA Rule Gate -->
+          <g transform="translate(20, 44)">
+            <rect width="208" height="310" rx="12" fill="url(#gEmerald)" stroke="#34d399" stroke-opacity="0.55" stroke-width="1.4"/>
+            <text x="16" y="28" fill="#34d399" font-size="11" font-weight="800" font-family="ui-monospace, monospace">LAYER 01 · HARD GATE</text>
+            <text x="16" y="50" fill="currentColor" font-size="15" font-weight="700">CBA 合规拦截层</text>
+            <line x1="16" y1="62" x2="192" y2="62" stroke="#34d399" stroke-opacity="0.25"/>
+            <g font-size="12" fill="var(--text-secondary)">
+              <text x="16" y="86">• 2023 三档阶梯薪资配平</text>
+              <text x="16" y="110">• 1st / 2nd Apron 100% 锁死</text>
+              <text x="16" y="134">• 第二土豪线严禁聚合/现金</text>
+              <text x="16" y="158">• Stepien 7 年滑窗 + 签冻结</text>
+              <text x="16" y="182">• TPE 独立吸收 / 毒药合同</text>
+              <text x="16" y="206">• NTC / 保证金 / 1 年鸟权</text>
+              <text x="16" y="230">• 截止日 / 新签 &amp; 60 天冷却</text>
+            </g>
+            <rect x="16" y="256" width="176" height="38" rx="8" fill="rgba(52,211,153,0.14)" stroke="#34d399" stroke-opacity="0.4"/>
+            <text x="104" y="279" text-anchor="middle" fill="#34d399" font-size="11.5" font-weight="700">本项目完成度：88% ★★★★★</text>
+          </g>
+
+          <!-- Arrow 1 -> 2 -->
+          <line x1="228" y1="198" x2="252" y2="198" stroke="#e5c158" stroke-width="2" marker-end="url(#arrowGold)"/>
+
+          <!-- Layer 2: Valuation Core -->
+          <g transform="translate(254, 44)">
+            <rect width="208" height="310" rx="12" fill="url(#gGold)" stroke="#e5c158" stroke-opacity="0.55" stroke-width="1.4"/>
+            <text x="16" y="28" fill="#e5c158" font-size="11" font-weight="800" font-family="ui-monospace, monospace">LAYER 02 · ASSET MATH</text>
+            <text x="16" y="50" fill="currentColor" font-size="15" font-weight="700">客观资产估值层</text>
+            <line x1="16" y1="62" x2="192" y2="62" stroke="#e5c158" stroke-opacity="0.25"/>
+            <g font-size="12" fill="var(--text-secondary)">
+              <text x="16" y="86">• 超巨指数溢价（非等距）</text>
+              <text x="16" y="110">• 年龄峰值 &amp; 潜力成长曲线</text>
+              <text x="16" y="134">• 合同盈余（Fair Sal - Actual）</text>
+              <text x="16" y="158">• 当前伤病场次实时折价</text>
+              <text x="16" y="182">• 合同年租赁 / 到期清空间价</text>
+              <text x="16" y="206">• 选秀大/小年 + 动态战绩顺位</text>
+              <text x="16" y="230">• 保护触发概率 × 顺延期望值</text>
+            </g>
+            <rect x="16" y="256" width="176" height="38" rx="8" fill="rgba(229,193,88,0.14)" stroke="#e5c158" stroke-opacity="0.4"/>
+            <text x="104" y="279" text-anchor="middle" fill="#e5c158" font-size="11.5" font-weight="700">本项目完成度：72% ★★★☆☆</text>
+          </g>
+
+          <!-- Arrow 2 -> 3 -->
+          <line x1="462" y1="198" x2="486" y2="198" stroke="#e5c158" stroke-width="2" marker-end="url(#arrowGold)"/>
+
+          <!-- Layer 3: Contextual AI Brain -->
+          <g transform="translate(488, 44)">
+            <rect width="208" height="310" rx="12" fill="url(#gRose)" stroke="#fb7185" stroke-opacity="0.55" stroke-width="1.4"/>
+            <text x="16" y="28" fill="#fb7185" font-size="11" font-weight="800" font-family="ui-monospace, monospace">LAYER 03 · ANTI-CHEESE</text>
+            <text x="16" y="50" fill="currentColor" font-size="15" font-weight="700">情景 AI 与防洗劫层</text>
+            <line x1="16" y1="62" x2="192" y2="62" stroke="#fb7185" stroke-opacity="0.25"/>
+            <g font-size="12" fill="var(--text-secondary)">
+              <text x="16" y="86">• 数量边际递减 + 阵容槽位税</text>
+              <text x="16" y="110">• 巨星整合溢价（禁多换一）</text>
+              <text x="16" y="134">• 建队基石 Untouchable 锁</text>
+              <text x="16" y="158">• 争冠/重建/摆烂差异化权重</text>
+              <text x="16" y="182">• 阵容位置缺口与球权冲突</text>
+              <text x="16" y="206">• GM 性格（梭哈/守旧/囤签）</text>
+              <text x="16" y="230">• 下课危机度（Hot Seat）修正</text>
+            </g>
+            <rect x="16" y="256" width="176" height="38" rx="8" fill="rgba(251,113,133,0.14)" stroke="#fb7185" stroke-opacity="0.4"/>
+            <text x="104" y="279" text-anchor="middle" fill="#fb7185" font-size="11.5" font-weight="700">本项目完成度：54% ★★☆☆☆</text>
+          </g>
+
+          <!-- Arrow 3 -> 4 -->
+          <line x1="696" y1="198" x2="720" y2="198" stroke="#e5c158" stroke-width="2" marker-end="url(#arrowGold)"/>
+
+          <!-- Layer 4: Negotiation & Discovery -->
+          <g transform="translate(722, 44)">
+            <rect width="208" height="310" rx="12" fill="url(#gBlue)" stroke="#60a5fa" stroke-opacity="0.55" stroke-width="1.4"/>
+            <text x="16" y="28" fill="#60a5fa" font-size="11" font-weight="800" font-family="ui-monospace, monospace">LAYER 04 · NEGOTIATION</text>
+            <text x="16" y="50" fill="currentColor" font-size="15" font-weight="700">博弈与交互寻价层</text>
+            <line x1="16" y1="62" x2="192" y2="62" stroke="#60a5fa" stroke-opacity="0.25"/>
+            <g font-size="12" fill="var(--text-secondary)">
+              <text x="16" y="86">• Trade Finder（单向寻价）</text>
+              <text x="16" y="110">• Make-It-Work 反向求解器</text>
+              <text x="16" y="134">• 货架 Trade Block 主动收单</text>
+              <text x="16" y="158">• 多轮反报价（Counter-Offer）</text>
+              <text x="16" y="182">• 耐心值消耗 &amp; 拉黑冷却期</text>
+              <text x="16" y="206">• 截止日实时竞价战（抬价）</text>
+              <text x="16" y="230">• 明确拒绝原因与差距提示</text>
+            </g>
+            <rect x="16" y="256" width="176" height="38" rx="8" fill="rgba(96,165,250,0.14)" stroke="#60a5fa" stroke-opacity="0.4"/>
+            <text x="104" y="279" text-anchor="middle" fill="#60a5fa" font-size="11.5" font-weight="700">本项目完成度：65% ★★★☆☆</text>
+          </g>
+
+          <!-- Arrow 4 -> 5 -->
+          <line x1="930" y1="198" x2="954" y2="198" stroke="#e5c158" stroke-width="2" marker-end="url(#arrowGold)"/>
+
+          <!-- Layer 5: League Ripple -->
+          <g transform="translate(956, 44)">
+            <rect width="204" height="310" rx="12" fill="url(#gPurple)" stroke="#c084fc" stroke-opacity="0.55" stroke-width="1.4"/>
+            <text x="16" y="28" fill="#c084fc" font-size="11" font-weight="800" font-family="ui-monospace, monospace">LAYER 05 · ECOSYSTEM</text>
+            <text x="16" y="50" fill="currentColor" font-size="15" font-weight="700">联盟涟漪与后处理层</text>
+            <line x1="16" y1="62" x2="188" y2="62" stroke="#c084fc" stroke-opacity="0.25"/>
+            <g font-size="12" fill="var(--text-secondary)">
+              <text x="16" y="86">• 240 分钟轮换 &amp; 首发自愈</text>
+              <text x="16" y="110">• 选秀室顺位/互换/保护联动</text>
+              <text x="16" y="134">• 化学反应冲击 &amp; 球星士气</text>
+              <text x="16" y="158">• AI 自主 2-3 队大单市场</text>
+              <text x="16" y="182">• 球员公开申请交易（压价）</text>
+              <text x="16" y="206">• 交易评级（A+~F）与回溯</text>
+              <text x="16" y="230">• 老板信任度与球迷票房波动</text>
+            </g>
+            <rect x="16" y="256" width="172" height="38" rx="8" fill="rgba(192,132,252,0.14)" stroke="#c084fc" stroke-opacity="0.4"/>
+            <text x="102" y="279" text-anchor="middle" fill="#c084fc" font-size="11.5" font-weight="700">本项目完成度：72% ★★★☆☆</text>
+          </g>
+
+          <!-- Feedback Loop Arrow Bottom -->
+          <path d="M 1058 354 L 1058 392 L 358 392 L 358 358" fill="none" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#arrowMuted)"/>
+          <rect x="528" y="378" width="356" height="24" rx="12" fill="var(--bg-elevated)" stroke="var(--border-strong)"/>
+          <text x="706" y="394" text-anchor="middle" fill="var(--text-secondary)" font-size="11.5">闭环反馈：成交改变双方战力 → 实时重算未来选秀权顺位与 GM 声誉</text>
+        </svg>
+      </div>
+
+      <!-- Interactive CBA 2023 Rule Checklist Tabs -->
+      <div class="card" style="margin-top: 20px;">
+        <div class="card-title">
+          <span>2023 NBA CBA 交易规则行业标准对照表（点击切换档位）</span>
+          <span class="badge badge-gold">对照本项目 Pro Mode</span>
+        </div>
+        <div class="tabs" id="cbaTabs">
+          <button class="tab-btn active" data-tab="cba-under">帽下空间球队</button>
+          <button class="tab-btn" data-tab="cba-over">帽上非土豪线（三档阶梯）</button>
+          <button class="tab-btn" data-tab="cba-a1">第一土豪线（First Apron）</button>
+          <button class="tab-btn" data-tab="cba-a2">第二土豪线（Second Apron）</button>
+          <button class="tab-btn" data-tab="cba-special">高阶特殊条款</button>
+        </div>
+
+        <div class="tab-panel active" id="cba-under">
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>规则项</th><th>2023 NBA CBA 真实标准</th><th>nbaCompany 现状</th><th>状态</th></tr></thead>
+              <tbody>
+                <tr><td><strong>裸空间直接吃合同</strong></td><td>交易后总薪资 ≤ 工资帽，无需送出匹配薪资，直接用 Cap Space 吃进。</td><td><code>trade.ts L488</code>：<code>postTradePayroll &lt;= salaryCap</code> 自动放行。</td><td><span class="badge badge-ok">✓ 完整实装</span></td></tr>
+                <tr><td><strong>帽下不生成 TPE</strong></td><td>使用薪资空间吃进或跌破工资帽时，不得同时生成交易特例（TPE）。</td><td><code>trade.ts L473</code>：严格要求交易前后均 <code>!== 'under-cap'</code> 才生成 TPE。</td><td><span class="badge badge-ok">✓ 完整实装</span></td></tr>
+                <tr><td><strong>Room Exception / 虚拟占位</strong></td><td>动用空间中产或保留自由球员鸟权占位（Cap Hold）会计入帽下可用空间。</td><td><code>tradeValue.ts L90</code> 计入 <code>capHoldsTotal + deadCapTotal</code>。</td><td><span class="badge badge-ok">✓ 已计入</span></td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="tab-panel" id="cba-over">
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>规则项</th><th>2023 NBA CBA 真实标准</th><th>nbaCompany 现状</th><th>状态</th></tr></thead>
+              <tbody>
+                <tr><td><strong>小合同档（≤ $7.25M）</strong></td><td>最多接回 <strong>200% + $250K</strong>（新秀/底薪配平灵活性极高）。</td><td>统一采用单一 <code>125% + $100K</code>（按年代工资帽缩放），小合同配平偏紧。</td><td><span class="badge badge-warn">◐ 简化版</span></td></tr>
+                <tr><td><strong>中合同档（$7.25M–$29M）</strong></td><td>最多接回 <strong>送出薪资 + $7.5M</strong>（2023 CBA 新放宽，方便中产升级）。</td><td>同上，被统一简化为 <code>125% + 缓冲</code>。</td><td><span class="badge badge-warn">◐ 简化版</span></td></tr>
+                <tr><td><strong>大合同档（&gt; $29M）</strong></td><td>最多接回 <strong>125% + $250K</strong>。</td><td>与现有 <code>STANDARD_MATCHING_RATIO = 1.25</code> 基本吻合。</td><td><span class="badge badge-ok">✓ 基本对齐</span></td></tr>
+                <tr><td><strong>TPE 独立吸收铁律</strong></td><td>TPE 严禁与送出球员薪资叠加配平，仅能单独吃进目标合同（1 年有效）。</td><td><code>trade.ts L667</code> 严厉拦截叠加，且支持跨季有效期与余额扣减。</td><td><span class="badge badge-ok">✓ 完整实装</span></td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="tab-panel" id="cba-a1">
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>规则项</th><th>2023 NBA CBA 真实标准</th><th>nbaCompany 现状</th><th>状态</th></tr></thead>
+              <tbody>
+                <tr><td><strong>配平收紧为 100%</strong></td><td>超过第一土豪线（或交易后跨过）接收薪资不得超过送出薪资 100%。</td><td><code>trade.ts L581</code>：<code>incomingMatchingSalary &gt; outgoingSalary</code> 直接阻断。</td><td><span class="badge badge-ok">✓ 完整实装</span></td></tr>
+                <tr><td><strong>硬帽红线（Hard Cap）</strong></td><td>使用全额中产 / 双年特例 / 先签后换接收球员后，全季锁死不得超第一土豪线。</td><td><code>trade.ts L544</code>：校验 <code>team.hardCappedAtFirstApron</code>。</td><td><span class="badge badge-ok">✓ 完整实装</span></td></tr>
+                <tr><td><strong>禁用往季留存 TPE</strong></td><td>超第一土豪线球队不得动用之前赛季留存的 TPE。</td><td><code>trade.ts L681</code>：直接阻断。</td><td><span class="badge badge-ok">✓ 完整实装</span></td></tr>
+                <tr><td><strong>禁止先签后换（S&amp;T）接人</strong></td><td>超第一土豪线不得通过 Sign-and-Trade 接收自由球员。</td><td>自由市场尚未单独实装先签后换交易流。</td><td><span class="badge badge-err">✗ 缺失</span></td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="tab-panel" id="cba-a2">
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>规则项</th><th>2023 NBA CBA 真实标准</th><th>nbaCompany 现状</th><th>状态</th></tr></thead>
+              <tbody>
+                <tr><td><strong>严禁聚合多份合同配平</strong></td><td>不能把 2 份小合同捆在一起换 1 份大合同（允许 1 换多拆分）。</td><td><code>trade.ts L82</code> 写了 <strong>DFS 装箱算法</strong>，连 <code>$20M+$5M → $15M+$10M</code> 都能精确抓出！</td><td><span class="badge badge-ok">✓ 业界顶尖实现</span></td></tr>
+                <tr><td><strong>严禁交易送出现金</strong></td><td>任何交易中禁止包含 Cash Considerations。</td><td><code>trade.ts L628</code>：直接阻断。</td><td><span class="badge badge-ok">✓ 完整实装</span></td></tr>
+                <tr><td><strong>7 年后首轮签冻结（Frozen Pick）</strong></td><td>跨入第二土豪线即冻结 7 年后自有首轮签禁止交易；5 年内 3 次超线自动跌至第 30 顺位。</td><td>目前仅校验 Stepien，未冻结 7 年外首轮签及顺位惩罚。</td><td><span class="badge badge-err">✗ 缺失</span></td></tr>
+                <tr><td><strong>禁止合并换回 TPE</strong></td><td>不能用自己过往 TPE，且接人不得超送出 100%。</td><td>已覆盖 100% 与 TPE 禁用。</td><td><span class="badge badge-ok">✓ 完整实装</span></td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="tab-panel" id="cba-special">
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>规则项</th><th>2023 NBA CBA 真实标准</th><th>nbaCompany 现状</th><th>状态</th></tr></thead>
+              <tbody>
+                <tr><td><strong>Stepien 规则 + 互换权</strong></td><td>未来 7 年不得连续两年无首轮签；可用首轮互换权（Pick Swap）合法规避。</td><td><code>trade.ts L231</code> + <code>draftRoom.ts L599</code> 完整闭环校验与选秀日结算！</td><td><span class="badge badge-ok">✓ 完整实装</span></td></tr>
+                <tr><td><strong>交易否决权 / 保证金 / 1年鸟</strong></td><td>NTC 需本人同意；Trade Kicker 计入接收方配平薪资（受顶薪上限封顶）。</td><td><code>trade.ts L692–738</code> 全部实装，含 35% 顶薪防误降薪保护。</td><td><span class="badge badge-ok">✓ 完整实装</span></td></tr>
+                <tr><td><strong>毒药合同（Poison Pill）</strong></td><td>新秀提前续约在生效前被交易：送出方按旧年薪算、接收方按新旧总均薪算。</td><td>未实装送出/接收双口径薪资差。</td><td><span class="badge badge-err">✗ 缺失</span></td></tr>
+                <tr><td><strong>60 天打包重卖冷却（Aggregation Hold）</strong></td><td>刚交易得来的球员 2 个月内可单独重卖，但禁止与其他球员打包聚合交易。</td><td>目前仅有自由市场签约 <code>signedRecently</code>，缺少交易后 60 天聚合锁。</td><td><span class="badge badge-err">✗ 缺失</span></td></tr>
+                <tr><td><strong>保护签顺延（Conveyance）</strong></td><td>保护触发后按约定顺延次年更宽保护，最终转次轮签。</td><td><code>draftRoom.ts L491–587</code> 已实装顺延次年无保护或转次轮，但 UI 未明示且估值未耦合顺位概率。</td><td><span class="badge badge-warn">◐ 结算有 / 估值弱</span></td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 2: INDUSTRY LEADERS -->
+    <section id="leaders">
+      <div class="sec-head">
+        <div>
+          <span class="sec-num">Section 02 · Benchmark Analysis</span>
+          <h2>领头羊拆解：四类标杆产品是怎么做出「上头又难刷」的交易系统？</h2>
+        </div>
+        <div class="sec-note">Web 篮球 GM 看 <strong>BBGM</strong>，CBA 真实度看 <strong>NBA 2K</strong>，防洗劫与谈判深度跨界看 <strong>OOTP &amp; FM</strong>。</div>
+      </div>
+
+      <div class="grid-2" style="margin-bottom: 20px;">
+        <!-- BBGM -->
+        <div class="card leader-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span class="leader-tag" style="color:var(--emerald);">Web 开源天花板 · ZenGM</span>
+            <span class="badge badge-ok">最值得直接抄作业</span>
+          </div>
+          <h3 style="margin:0;font-size:18px;">Basketball GM (BBGM)</h3>
+          <ul>
+            <li><strong>客户端纯 TS 估值体系：</strong>用非线性 OVR 幂函数 + 精细年龄段系数 + 合同净盈余（<code>getContractValue</code>）+ <strong>伤病剩余场次折价</strong>，完全在浏览器毫秒级运行。</li>
+            <li><strong>选秀权动态推算：</strong>不是死读静态顺位，而是融合「球队当前胜率 + 阵容真实战力」预测未来签位，并用时间贴现平滑远期不确定性。</li>
+            <li><strong>灵魂功能 <code>What would make this work?</code>：</strong>玩家选中想挖的球星，算法计算价值缺口，迭代扫描己方未受保护的球员/选秀权，直接吐出合法且对方接受的补价方案。</li>
+            <li><strong>Trading Block（交易货架）：</strong>把筹码挂上货架，29 队一次性发来竞争性报价，极大减少手动逐队试探的枯燥感。</li>
+          </ul>
+        </div>
+
+        <!-- NBA 2K -->
+        <div class="card leader-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span class="leader-tag" style="color:var(--gold);">3A NBA 真实规则标杆</span>
+            <span class="badge badge-gold">CBA &amp; 交互参考</span>
+          </div>
+          <h3 style="margin:0;font-size:18px;">NBA 2K MyNBA (2K25 / 2K26)</h3>
+          <ul>
+            <li><strong>最完整的 NBA 2023 CBA 还原：</strong>第一/第二土豪线、硬帽、禁止聚合、冻结 7 年后首轮签、毒药合同、最多 4 队复杂路由全部落地。</li>
+            <li><strong>球队身份状态机：</strong>区分 <code>Contending / Buying / Selling / Rebuilding</code> 四态，配合 <strong>Untouchables（非卖品名单）</strong> 防止核心被轻易挖角。</li>
+            <li><strong>球员闹交易（Trade Demand）：</strong>当球星士气跌穿公开喊卖身，全联盟估值自动打折，逼迫经理在「提前卖个好价」和「强留掉价」间做抉择。</li>
+            <li><strong>反面教训（业界公认短板）：</strong>2K 的 Trade Finder 经常出现位置盲区（囤积 4 个同位置大前锋），且容易被玩家用边角料打包反复洗劫，老玩家普遍要调高 Trade Difficulty 滑块。</li>
+          </ul>
+        </div>
+
+        <!-- OOTP -->
+        <div class="card leader-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span class="leader-tag" style="color:var(--rose);">硬核防洗劫天花板</span>
+            <span class="badge badge-err">Anti-Cheese 教科书</span>
+          </div>
+          <h3 style="margin:0;font-size:18px;">Out of the Park Baseball (OOTP)</h3>
+          <ul>
+            <li><strong>彻底封死「多换一聚沙成塔」：</strong>引入<strong>边际数量递减 + 阵容槽位替换税</strong>——你塞给我 4 个板凳末端，我必须裁掉 3 个现有轮换，这部分负价值直接从你的报价里扣光。</li>
+            <li><strong>GM 性格与关系记忆：</strong>每个 AI 经理有「激进 / 守旧 / 囤苗子」基因和「下课危机度（Hot Seat）」；如果你反复发垃圾侮辱报价，对方声誉降级、拉黑冷却、下次要价暴涨。</li>
+            <li><strong>Hard Mode 交易难度：</strong>独立可调「AI 偏向即战力 vs 潜力」以及「交易严苛度」，让硬核玩家无法靠刷数值公式轻松建立十连冠王朝。</li>
+          </ul>
+        </div>
+
+        <!-- FM & DDSPB -->
+        <div class="card leader-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span class="leader-tag" style="color:var(--blue);">谈判戏剧性与临场感标杆</span>
+            <span class="badge badge-blue">体验升级灵感</span>
+          </div>
+          <h3 style="margin:0;font-size:18px;">Football Manager &amp; Draft Day Sports</h3>
+          <ul>
+            <li><strong>多轮拉锯谈判（Negotiation Loop）：</strong>报价不是「通过/失败」二元开关，而是进入谈判室：你可以锁死某筹码（Lock）、对方反提加 1 枚次轮或放宽保护，同时消耗<strong>谈判耐心条</strong>。</li>
+            <li><strong>截止日狂欢（Deadline Day）：</strong>交易截止日最后 24 小时按小时推进，多队抢同一名 3D 侧翼触发竞价战，新闻弹窗实时滚屏，情绪价值拉满。</li>
+            <li><strong>经纪人与承诺系统：</strong>球星会主动找经理施压「给我找帮手否则夏天走人」，交易不再是冰冷的数学题，而是串联更衣室与长期王朝的故事引擎。</li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- Radar SVG + Comparison Matrix -->
+      <div class="grid-2" style="align-items: stretch;">
+        <!-- Custom Handcrafted 6-Axis Radar SVG -->
+        <div class="card">
+          <div class="card-title">
+            <span>六维能力雷达对比（领头羊 vs 本项目）</span>
+            <span class="badge badge-blue">定量评估</span>
+          </div>
+          <div class="diagram-box" style="padding:12px;">
+            <svg viewBox="0 0 460 360" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="六维能力雷达图">
+              <!-- Center: 230, 175, Radius: 120 -->
+              <!-- Grid Polygons (25%, 50%, 75%, 100%) -->
+              <g fill="none" stroke="rgba(148,163,184,0.2)" stroke-width="1">
+                <polygon points="230,145 256,160 256,190 230,205 204,190 204,160"/>
+                <polygon points="230,115 282,145 282,205 230,235 178,205 178,145"/>
+                <polygon points="230,85 308,130 308,220 230,265 152,220 152,130"/>
+                <polygon points="230,55 334,115 334,235 230,295 126,235 126,115"/>
+                <!-- Axes -->
+                <line x1="230" y1="175" x2="230" y2="55"/>
+                <line x1="230" y1="175" x2="334" y2="115"/>
+                <line x1="230" y1="175" x2="334" y2="235"/>
+                <line x1="230" y1="175" x2="230" y2="295"/>
+                <line x1="230" y1="175" x2="126" y2="235"/>
+                <line x1="230" y1="175" x2="126" y2="115"/>
+              </g>
+
+              <!-- Axis Labels -->
+              <g font-size="11.5" font-weight="700" fill="currentColor">
+                <text x="230" y="42" text-anchor="middle">CBA 规则真实度</text>
+                <text x="344" y="114" text-anchor="start">估值与防洗劫</text>
+                <text x="344" y="242" text-anchor="start">AI 谈判博弈</text>
+                <text x="230" y="314" text-anchor="middle">选秀权与保护</text>
+                <text x="116" y="242" text-anchor="end">找单/反推工具</text>
+                <text x="116" y="114" text-anchor="end">联盟活生态</text>
+              </g>
+
+              <!-- NBA 2K (Blue dashed): CBA 96, AntiCheese 62, Nego 68, Picks 85, Tools 82, Eco 84 -->
+              <polygon points="230,60 294,138 301,216 230,277 145,224 143,125"
+                fill="rgba(96,165,250,0.10)" stroke="#60a5fa" stroke-width="1.8" stroke-dasharray="5 3"/>
+
+              <!-- BBGM / OOTP Composite Leader (Emerald): CBA 76, AntiCheese 92, Nego 88, Picks 90, Tools 95, Eco 86 -->
+              <polygon points="230,84 326,120 321,228 230,283 131,232 141,123"
+                fill="rgba(52,211,153,0.12)" stroke="#34d399" stroke-width="2"/>
+
+              <!-- nbaCompany Current (Gold solid): CBA 88, AntiCheese 56, Nego 45, Picks 78, Tools 70, Eco 62 -->
+              <polygon points="230,69 288,141 277,202 230,269 157,217 166,138"
+                fill="rgba(229,193,88,0.24)" stroke="#e5c158" stroke-width="2.5"/>
+
+              <!-- Legend -->
+              <g transform="translate(42, 336)" font-size="11.5" fill="var(--text-secondary)">
+                <rect x="0" y="-8" width="14" height="4" rx="2" fill="#e5c158"/>
+                <text x="20" y="-2" fill="currentColor" font-weight="700">本项目 nbaCompany</text>
+                <rect x="155" y="-8" width="14" height="4" rx="2" fill="#34d399"/>
+                <text x="175" y="-2">BBGM + OOTP 标杆</text>
+                <rect x="305" y="-8" width="14" height="4" rx="2" fill="#60a5fa"/>
+                <text x="325" y="-2">NBA 2K MyNBA</text>
+              </g>
+            </svg>
+          </div>
+        </div>
+
+        <!-- Detailed Feature Matrix -->
+        <div class="card">
+          <div class="card-title">
+            <span>关键子系统横向对照矩阵</span>
+            <span class="badge badge-gold">一目了然看短板</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>核心能力</th>
+                  <th>BBGM</th>
+                  <th>NBA 2K</th>
+                  <th>OOTP / FM</th>
+                  <th>本项目</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>2023 双土豪线 &amp; 防聚合</strong></td>
+                  <td><span class="badge badge-warn">简化</span></td>
+                  <td><span class="badge badge-ok">完整</span></td>
+                  <td>N/A</td>
+                  <td><span class="badge badge-ok">完整 (DFS)</span></td>
+                </tr>
+                <tr>
+                  <td><strong>3–4 队多方交易</strong></td>
+                  <td><span class="badge badge-err">无</span></td>
+                  <td><span class="badge badge-ok">4 队</span></td>
+                  <td><span class="badge badge-warn">有限</span></td>
+                  <td><span class="badge badge-ok">4 队定向</span></td>
+                </tr>
+                <tr>
+                  <td><strong>多换一防洗劫税</strong></td>
+                  <td><span class="badge badge-ok">强</span></td>
+                  <td><span class="badge badge-warn">偏弱</span></td>
+                  <td><span class="badge badge-ok">极强</span></td>
+                  <td><span class="badge badge-err">线性求和</span></td>
+                </tr>
+                <tr>
+                  <td><strong>伤病 / 租赁折价</strong></td>
+                  <td><span class="badge badge-ok">实时</span></td>
+                  <td><span class="badge badge-ok">实时</span></td>
+                  <td><span class="badge badge-ok">实时</span></td>
+                  <td><span class="badge badge-err">未计入</span></td>
+                </tr>
+                <tr>
+                  <td><strong>Make-It-Work 反推</strong></td>
+                  <td><span class="badge badge-ok">招牌</span></td>
+                  <td><span class="badge badge-warn">仅 Finder</span></td>
+                  <td><span class="badge badge-ok">完整</span></td>
+                  <td><span class="badge badge-warn">仅单向 Finder</span></td>
+                </tr>
+                <tr>
+                  <td><strong>GM 性格与耐心记忆</strong></td>
+                  <td><span class="badge badge-warn">轻度</span></td>
+                  <td><span class="badge badge-warn">信任度</span></td>
+                  <td><span class="badge badge-ok">极深</span></td>
+                  <td><span class="badge badge-err">无状态</span></td>
+                </tr>
+                <tr>
+                  <td><strong>货架 &amp; AI 主动发单</strong></td>
+                  <td><span class="badge badge-ok">完整</span></td>
+                  <td><span class="badge badge-ok">完整</span></td>
+                  <td><span class="badge badge-ok">完整</span></td>
+                  <td><span class="badge badge-err">仅成交新闻</span></td>
+                </tr>
+                <tr>
+                  <td><strong>保护签顺延 &amp; 互换</strong></td>
+                  <td><span class="badge badge-warn">无保护</span></td>
+                  <td><span class="badge badge-ok">完整</span></td>
+                  <td>N/A</td>
+                  <td><span class="badge badge-ok">选秀日真结算</span></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 3: INTERACTIVE MATH LAB (LIVE REPRODUCTION OF tradeValue.ts) -->
+    <section id="lab">
+      <div class="sec-head">
+        <div>
+          <span class="sec-num">Section 03 · Interactive Valuation &amp; Exploit Lab</span>
+          <h2>实时数学实验室：复现 <code>tradeValue.ts</code> 公式与「聚沙成塔」漏洞</h2>
+        </div>
+        <div class="sec-note">直接按你仓库里的真实 TypeScript 数学公式实时渲染，拖动滑块可直观看到当前估值曲线与「3 换 1 洗劫超巨」为何能成立。</div>
+      </div>
+
+      <div class="lab-grid">
+        <!-- Left: Live OVR -> TradeValue Curve SVG + Controls -->
+        <div class="card">
+          <div class="card-title">
+            <span>球员客观 TradeValue 曲线（复现 <code>evaluatePlayerValue</code>）</span>
+            <span class="badge badge-gold" id="tvReadout">当前 TV：465</span>
+          </div>
+
+          <div class="diagram-box" style="padding:12px 14px; margin-bottom:14px;">
+            <svg id="curveSvg" viewBox="0 0 600 245" xmlns="http://www.w3.org/2000/svg"></svg>
+          </div>
+
+          <div class="slider-row">
+            <span>能力值 OVR</span>
+            <input type="range" id="slOvr" min="65" max="98" value="93" />
+            <span class="slider-val" id="valOvr">93</span>
+          </div>
+          <div class="slider-row">
+            <span>年龄 Age</span>
+            <input type="range" id="slAge" min="19" max="39" value="26" />
+            <span class="slider-val" id="valAge">26 岁</span>
+          </div>
+          <div class="slider-row">
+            <span>潜力 POT</span>
+            <input type="range" id="slPot" min="65" max="99" value="93" />
+            <span class="slider-val" id="valPot">93</span>
+          </div>
+          <div class="slider-row">
+            <span>年薪 Salary</span>
+            <input type="range" id="slSal" min="2" max="62" value="50" />
+            <span class="slider-val" id="valSal">$50M</span>
+          </div>
+          <div style="font-size:12px; color:var(--text-secondary); margin-top:6px;">
+            <strong>公式发现：</strong>在 <code>tradeValue.ts L33</code> 中，<code>fairSalaryM = ((ovr-66)/33)^2.1 × 58</code>。当一名 <strong>93 OVR 一阵超巨</strong> 拿着真实市场 <strong>$50M 顶薪</strong> 时，系统认为他的「合理薪资」仅 <strong>$38.1M</strong>，导致每年被倒扣约 <strong>-40 分合同负溢价</strong>，让超级顶薪巨星在交易机里异常便宜！
+          </div>
+        </div>
+
+        <!-- Right: 3-for-1 Consolidation Exploit Simulator -->
+        <div class="card card-gold">
+          <div class="card-title">
+            <span>现场验证：3 换 1「聚沙成塔」洗劫超巨</span>
+            <span class="badge badge-err" id="exploitBadge">当前代码：可洗劫！</span>
+          </div>
+
+          <p style="font-size:13px; color:var(--text-secondary); margin-top:0;">
+            设定场景：用户拿 <strong>N 名 24 岁 80 OVR 轮换（$12M/年，潜力 83，1 银徽章）</strong>，去强换 <strong>非争冠/普通球队的 26 岁 93 OVR 超级巨星（$50M 顶薪，1 名人堂 + 1 金徽章）</strong>。
+          </p>
+
+          <div class="slider-row">
+            <span>打包轮换人数</span>
+            <input type="range" id="slCount" min="1" max="5" value="3" />
+            <span class="slider-val" id="valCount">3 人</span>
+          </div>
+          <div class="slider-row">
+            <span>附加次轮签数</span>
+            <input type="range" id="slSeconds" min="0" max="4" value="0" />
+            <span class="slider-val" id="valSeconds">0 枚</span>
+          </div>
+
+          <div style="display:flex; gap:10px; flex-wrap:wrap; margin-top:10px;">
+            <label class="toggle-pill">
+              <input type="checkbox" id="chkAntiCheese" />
+              <span>开启建议修复：边际递减 + 槽位税 + 巨星溢价</span>
+            </label>
+          </div>
+
+          <div class="sim-result" id="exploitResult"></div>
+
+          <div class="formula-box">// 建议补丁：边际数量递减 + 阵容槽位税（OOTP / BBGM 思路）
+const sortedIn = [...inAssets].sort((a, b) =&gt; b.val - a.val);
+// 1. 按排序位置递减权重：主筹码 100%, 次筹码 88%, 第3个 72%, 第4个 55%...
+const effectiveSum = sortedIn.reduce((s, a, i) =&gt; s + a.val * Math.pow(0.84, i), 0);
+// 2. 净增人数槽位成本：每多接 1 名平庸球员，扣本队末位轮换替换值 (约 65 TV)
+const slotTax = Math.max(0, inPlayers.length - outPlayers.length) * 65;
+// 3. 巨星整合溢价：送出 OVR≥90 核心且未换回 OVR≥87 核心，目标值 ×1.28</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 4: PROJECT DEEP AUDIT -->
+    <section id="audit">
+      <div class="sec-head">
+        <div>
+          <span class="sec-num">Section 04 · nbaCompany Code-Level Audit</span>
+          <h2>本项目交易系统深度体检：7 大硬核亮点 vs 8 大结构短板</h2>
+        </div>
+        <div class="sec-note">全部基于 <code>src/domain/trade.ts</code>（1378 行）、<code>tradeValue.ts</code>、<code>draftRoom.ts</code>、<code>livingLeague.ts</code> 与 <code>TradePage.tsx</code> 源码实测。</div>
+      </div>
+
+      <div class="grid-2">
+        <!-- Strengths -->
+        <div class="card">
+          <div class="card-title">
+            <span style="color:var(--emerald);">✓ 已达商业级水准的 7 大亮点</span>
+            <span class="badge badge-ok">领先多数 Web 竞品</span>
+          </div>
+
+          <div class="audit-item">
+            <div class="audit-head">
+              <span class="audit-title">1. 第二土豪线「严禁聚合」真·回溯装箱算法</span>
+              <span class="badge badge-ok">trade.ts L82</span>
+            </div>
+            <p class="audit-body">用 <code>canMatchWithoutAggregation</code> 4000 节点 DFS 装箱，不仅拦截常规 2 换 1，连 <code>$20M+$5M 换 $15M+$10M</code> 暗度陈仓也能精准抓出，硬核度极高。</p>
+          </div>
+
+          <div class="audit-item">
+            <div class="audit-head">
+              <span class="audit-title">2. 选秀权保护触发顺延 &amp; 互换权选秀日真结算</span>
+              <span class="badge badge-ok">draftRoom.ts L491</span>
+            </div>
+            <p class="audit-body">不只是交易机里的装饰文字：选秀抽签时真正判定保护区间，命中则归还原队并自动顺延次年无保护首轮或转化真实次轮签；Pick Swap 也真实按顺位互换所有权。</p>
+          </div>
+
+          <div class="audit-item">
+            <div class="audit-head">
+              <span class="audit-title">3. 4 队多方定向路由 + Stepien 7 年滑窗</span>
+              <span class="badge badge-ok">trade.ts L231 / L647</span>
+            </div>
+            <p class="audit-body">支持球员、选秀权、现金逐项指定下家，拦截多队空手挂名、重复筹码与自交易；Stepien 自动区分选秀前/后年份窗口，并允许用首轮互换权合法绕开。</p>
+          </div>
+
+          <div class="audit-item">
+            <div class="audit-head">
+              <span class="audit-title">4. 完整的 TPE 与合同特殊条款矩阵</span>
+              <span class="badge badge-ok">trade.ts L664–738</span>
+            </div>
+            <p class="audit-body">覆盖 TPE 独立吸收（禁与球员薪资叠加）、超第一土豪线禁用往季 TPE、NTC 争冠劝说、Trade Kicker 35% 顶薪保护、1 年伯德条款及交易窗口/Moratorium 拦截。</p>
+          </div>
+
+          <div class="audit-item">
+            <div class="audit-head">
+              <span class="audit-title">5. 多年代工资帽归一化估值 + 违规直链术语库</span>
+              <span class="badge badge-ok">tradeValue.ts L32</span>
+            </div>
+            <p class="audit-body">合同性价比、TPE 门槛和配平缓冲均随 <code>salaryCap / 164.96M</code> 等比缩放，兼容 1984 历史模式与 2035+ 长档；每条违规绑定 <code>GlossaryEntry.id</code>，兼顾硬核与新手教学。</p>
+          </div>
+
+          <div class="audit-item">
+            <div class="audit-head">
+              <span class="audit-title">6. 完整筹码包 Trade Finder</span>
+              <span class="badge badge-ok">trade.ts L1185</span>
+            </div>
+            <p class="audit-body">不仅支持单人兜售，还能读取交易机已勾选的多人+选秀权完整筹码包扫描 29 队，尝试单星、双人打包和三人配平组合，自动过滤不合规和超低回本报价。</p>
+          </div>
+
+          <div class="audit-item">
+            <div class="audit-head">
+              <span class="audit-title">7. 交易后状态一致性强自愈</span>
+              <span class="badge badge-ok">trade.ts L963–1149</span>
+            </div>
+            <p class="audit-body">成交瞬间自动解除跨队 Ghost Duo 羁绊、同步选秀室未选顺位、重排首发五虎并严格归一化 240 分钟轮换、清理锁防指派与老将导师残留 ID，工程防呆非常扎实。</p>
+          </div>
+        </div>
+
+        <!-- Gaps & Exploits -->
+        <div class="card">
+          <div class="card-title">
+            <span style="color:var(--rose);">✗ 必须正视的 8 大差距与洗劫盲区</span>
+            <span class="badge badge-err">按严重度排序</span>
+          </div>
+
+          <div class="audit-item">
+            <div class="audit-head">
+              <span class="audit-title">P0-1 · 资产简单线性相加 → 3~4 换 1 轻松洗劫超巨</span>
+              <span class="badge badge-err">P0 致命漏洞</span>
+            </div>
+            <p class="audit-body"><code>trade.ts L510</code> 直接累加所有送出资产估值，缺少边际数量递减和阵容槽位成本。配合 <code>fairSalaryM</code> 低估顶薪球星，3 名 80 OVR 轮换就能轻松吃下 93 OVR 顶薪巨星。</p>
+          </div>
+
+          <div class="audit-item">
+            <div class="audit-head">
+              <span class="audit-title">P0-2 · 估值完全忽略当前伤病（大伤球星按满血算）</span>
+              <span class="badge badge-err">P0 逻辑盲区</span>
+            </div>
+            <p class="audit-body">通读 <code>tradeValue.ts L10–50</code>，未引用 <code>player.injury</code>！玩家可以在球星赛季报销后，按 100% 满血估值甩卖给 AI 争冠队，零损换回健康球星。</p>
+          </div>
+
+          <div class="audit-item">
+            <div class="audit-head">
+              <span class="audit-title">P0-3 · 缺少「非卖品（Untouchables）」与重建基石锁</span>
+              <span class="badge badge-err">P0 严重出戏</span>
+            </div>
+            <p class="audit-body">仅对 <code>contender</code> 做了 <code>maxOutOvr &gt;= 86</code> 加 <code>+0.12</code> 门槛；重建队（如马刺/雷霆）的 21 岁 89 OVR 建队核心完全没有非卖品保护，极易被打包套走。</p>
+          </div>
+
+          <div class="audit-item">
+            <div class="audit-head">
+              <span class="audit-title">P1-4 · 无状态 AI 零试错成本（可无限微调榨干 AI）</span>
+              <span class="badge badge-warn">P1 博弈缺失</span>
+            </div>
+            <p class="audit-body">每次点击即刻计算并明牌告诉你「还差约 X 价值分」，没有谈判耐心值、拉黑冷却、GM 性格差异或多轮反报价，交易体验像在做数学填空而非经理谈判。</p>
+          </div>
+
+          <div class="audit-item">
+            <div class="audit-head">
+              <span class="audit-title">P1-5 · 保护签静态折价 + 静态 <code>projectedSlot</code> 失真</span>
+              <span class="badge badge-warn">P1 数学失真</span>
+            </div>
+            <p class="audit-body"><code>tradeValue.ts L52</code> 给第 2 顺位乐透保护签和第 28 顺位前 3 保护签乘固定系数，未结合落入保护区概率与顺延价值；且抽走弱队核心后，其未来首轮顺位未随交易动态重估。</p>
+          </div>
+
+          <div class="audit-item">
+            <div class="audit-head">
+              <span class="audit-title">P1-6 · 缺「反向求购（Make-It-Work）」与「交易货架」</span>
+              <span class="badge badge-warn">P1 交互体验</span>
+            </div>
+            <p class="audit-body">目前 <code>findTradeOffers</code> 只支持「卖我方筹码找下家」；玩家看中某位敌队巨星时，无法一键让 AI 反向列出「你出哪套方案我才放人」，也没有挂牌等 29 队来竞价的货架。</p>
+          </div>
+
+          <div class="audit-item">
+            <div class="audit-head">
+              <span class="audit-title">P2-7 · AI 自主交易过于机械 &amp; 缺少主动向玩家发单</span>
+              <span class="badge badge-blue">P2 联盟生态</span>
+            </div>
+            <p class="audit-body"><code>livingLeague.ts L250</code> 的 AI 互交仅限 <code>ovr 78–88</code> 的 1 换 1（+1 签），按薪资最接近配对且不看位置需求；收件箱的 <code>trade-offer</code> 仅播报 AI 已成交新闻，未给玩家发可点开的真实报价单。</p>
+          </div>
+
+          <div class="audit-item">
+            <div class="audit-head">
+              <span class="audit-title">P2-8 · CBA 2023 五项细节待补齐</span>
+              <span class="badge badge-blue">P2 深度拟真</span>
+            </div>
+            <p class="audit-body">缺帽上三档阶梯配平（<code>200%+$250K</code> / <code>+$7.5M</code> / <code>125%+$250K</code>）、第二土豪线 7 年后首轮签冻结、毒药合同双口径、刚交易球员 60 天聚合锁，以及到期烂合同「清空间溢价」。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 5: ACTIONABLE ROADMAP -->
+    <section id="roadmap">
+      <div class="sec-head">
+        <div>
+          <span class="sec-num">Section 05 · Engineering Roadmap for nbaCompany</span>
+          <h2>三阶段演进蓝图：从「硬核计算器」进化为「顶级 GM 谈判桌」</h2>
+        </div>
+        <div class="sec-note">无需推倒重来，直接复用你已有的 <code>validateTrade</code> / <code>executeTrade</code> 底座，分三期平滑拉齐行业领头羊。</div>
+      </div>
+
+      <div class="grid-3">
+        <!-- Phase 1 -->
+        <div class="phase-col phase-1">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span class="badge badge-err">Phase 1 · 1–2 天</span>
+            <span class="mono" style="font-size:11px;color:var(--text-muted);">ROI 最高</span>
+          </div>
+          <h3 style="margin:10px 0 4px;">堵死洗劫漏洞 &amp; 校准估值</h3>
+          <p style="font-size:12.5px;color:var(--text-secondary);margin:0;">直接改动 <code>tradeValue.ts</code> 与 <code>trade.ts</code> 核心判定，立刻让 AI 变聪明。</p>
+          <ul class="phase-list">
+            <li><strong>引入边际数量递减 + 槽位税：</strong>按资产价值降序赋予衰减系数 <code>0.84^i</code>，净增人数每多 1 人扣 <code>65 TV</code> 槽位替换成本；送出 OVR≥90 核心若未换回 OVR≥87，门槛提高至 <code>1.28×</code>。</li>
+            <li><strong>修正超巨合理薪资曲线：</strong>把 <code>fairSalaryM</code> 在 OVR 90–99 区间拉升至工资帽 <code>30%–35%</code>，避免真超巨因拿顶薪被倒扣价值。</li>
+            <li><strong>加入伤病实时折价：</strong>按 <code>injury.gamesRemaining</code> 阶梯打折（缺阵 40+ 场打 0.65 折，争冠队接伤号再额外惩罚），顺带区分 1 年到期合同的租赁折价与重建队吃烂合同换签需求。</li>
+            <li><strong>动态概率保护签估值：</strong>根据 <code>projectedSlot</code> 估算落入保护区概率 <code>p</code>，估值改为 <code>(1-p)*当年值 + p*顺延期望值</code>，并把顺延规则写进选秀权悬浮提示。</li>
+            <li><strong>补齐非卖品锁 + CBA 2023 三档配平：</strong>自动将 ≤25 岁且 OVR/POT≥88 的核心标为 <code>Untouchable</code>（溢价 <code>1.45×</code>）；帽上配平拆为真实三档，新增 60 天交易后聚合锁与第二土豪线 7 年签冻结。</li>
+          </ul>
+        </div>
+
+        <!-- Phase 2 -->
+        <div class="phase-col phase-2">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span class="badge badge-gold">Phase 2 · 3–5 天</span>
+            <span class="mono" style="font-size:11px;color:var(--text-muted);">体验质变</span>
+          </div>
+          <h3 style="margin:10px 0 4px;">BBGM 反向求解 &amp; 多轮谈判桌</h3>
+          <p style="font-size:12.5px;color:var(--text-secondary);margin:0;">升级 <code>TradePage.tsx</code> 交互与 AI 状态机，让每一笔大交易都有博弈爽感。</p>
+          <ul class="phase-list">
+            <li><strong>「还差什么能成交？」（Make-It-Work）：</strong>玩家勾选对方球星点一键反推，算法计算净缺口与薪资配平差，从己方非保护名单中贪心组合出 3 套合法方案（全选秀权流 / 潜力流 / 战力互换流）。</li>
+            <li><strong>谈判耐心条 &amp; Counter-Offer：</strong>每支 AI 球队维护对玩家的 <code>patience (0–100)</code> 与关系分；报价低于 0.75 倍直接扣 35 耐心，归零则 14 天拒绝接听电话；报价在 0.88–1.02 之间时，AI 主动反提「再加一枚次轮/取消前 3 保护即可成交」。</li>
+            <li><strong>GM 性格基因（4 类原型）：</strong>为 29 支 AI 分配 <code>Win-Now 梭哈 / Asset Hoarder 囤签 / Balanced 稳健 / Star Hunter 追星</code>，影响估值权重与报价话术，不再千人一面。</li>
+            <li><strong>交易货架（Trade Block）：</strong>在球员卡片增加「摆上货架」开关，推进日程时匹配需求的 2–4 支 AI 主动发来交互式 <code>inbox</code> 报价单，点击「载入交易机」即可二次还价。</li>
+          </ul>
+        </div>
+
+        <!-- Phase 3 -->
+        <div class="phase-col phase-3">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span class="badge badge-purple">Phase 3 · 1 周+</span>
+            <span class="mono" style="font-size:11px;color:var(--text-muted);">长期王朝魅力</span>
+          </div>
+          <h3 style="margin:10px 0 4px;">活联盟大事件 &amp; 截止日竞价战</h3>
+          <p style="font-size:12.5px;color:var(--text-secondary);margin:0;">打通 <code>livingLeague.ts</code>、士气、舆论与老板目标，形成真正鲜活的 NBA 江湖。</p>
+          <ul class="phase-list">
+            <li><strong>球星交易申请（Trade Demand）：</strong>当核心长期低士气或球队连败偏离争冠承诺，触发公开申请交易，该球星交易估值折价 15%–20%，全联盟多队立即发起抢人大战。</li>
+            <li><strong>交易截止日倒计时竞价战：</strong>截止日前 3 天开放「截止日战争室」，当玩家与另一支 AI 争抢同一球星时，对手临时抬价并弹窗警告「凯尔特人刚加码了 2029 首轮，是否跟进？」。</li>
+            <li><strong>AI 自主 2–3 队位置补强交易：</strong>重构 <code>simulateAiLeagueTrades</code>，先扫描争冠队位置短板（如缺护筐中锋或 3D 侧翼），允许引入重建队当第三吃薪方促成真正重磅 3 队交易。</li>
+            <li><strong>交易事后评级 &amp; 3 年回溯战报：</strong>交易达成先出媒体即时评级（A+~F），3 个赛季后自动回溯双方筹码后续表现，给出「年度最佳打劫 / 历史级冤大头」王朝纪念徽章。</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      Generated by Custom Research &amp; Code Audit · Sources: NBA 2023 CBA / ZenGM Basketball GM / NBA 2K MyNBA / OOTP / FM &amp; <code>nbaCompany</code> Repository
+    </footer>
+  </main>
+
+  <script>
+    // 1. Theme Toggle
+    const themeBtn = document.getElementById('themeToggle');
+    themeBtn.addEventListener('click', () => {
+      const isLight = document.body.classList.toggle('light');
+      themeBtn.textContent = isLight ? '🌙 切换深色' : '☀ 切换浅色';
+      renderCurve();
+    });
+
+    // 2. CBA Tabs
+    document.querySelectorAll('#cbaTabs .tab-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('#cbaTabs .tab-btn').forEach((b) => b.classList.remove('active'));
+        document.querySelectorAll('#standards .tab-panel').forEach((p) => p.classList.remove('active'));
+        btn.classList.add('active');
+        document.getElementById(btn.dataset.tab).classList.add('active');
+      });
+    });
+
+    // 3. Exact Reproduction of src/domain/tradeValue.ts
+    function evalPlayerTV(ovr, age, pot, salaryM, years = 3, traitBonus = 0, fixSuperstarCap = false) {
+      const normalizedOvr = Math.max(0, (ovr - 58) / 41);
+      const onCourtScore = Math.pow(normalizedOvr, 2.45) * 680;
+      const upside = Math.max(0, pot - ovr);
+      const ageFactor =
+        age <= 22 ? 1.35 :
+        age <= 25 ? 1.15 :
+        age <= 29 ? 1.0 :
+        age <= 32 ? 0.82 :
+        age <= 35 ? 0.62 : 0.45;
+      const upsideScore = upside * (age <= 24 ? 11.5 : age <= 27 ? 6.5 : 1.5);
+      // Optional fix: realistic superstar fair salary curve up to $58M by OVR 93-95
+      const fairSalaryM = fixSuperstarCap
+        ? Math.max(2.5, Math.pow(Math.max(0, (ovr - 64) / 31), 2.05) * 58)
+        : Math.max(2.5, Math.pow(Math.max(0, (ovr - 66) / 33), 2.1) * 58);
+      const annualSurplusM = fairSalaryM - salaryM;
+      const yearsWeight = Math.min(4, Math.max(1, years));
+      const contractAdj = Math.max(-130, Math.min(110, annualSurplusM * 3.2 * (0.7 + yearsWeight * 0.12)));
+      const raw = onCourtScore * ageFactor + upsideScore + contractAdj + traitBonus;
+      return {
+        tv: Math.round(Math.max(15, Math.min(1000, raw))),
+        fairSalaryM: Number(fairSalaryM.toFixed(1)),
+        contractAdj: Math.round(contractAdj)
+      };
+    }
+
+    // 4. Interactive SVG Curve Renderer
+    const slOvr = document.getElementById('slOvr');
+    const slAge = document.getElementById('slAge');
+    const slPot = document.getElementById('slPot');
+    const slSal = document.getElementById('slSal');
+    const curveSvg = document.getElementById('curveSvg');
+
+    function renderCurve() {
+      const ovr = Number(slOvr.value);
+      const age = Number(slAge.value);
+      const pot = Math.max(ovr, Number(slPot.value));
+      const sal = Number(slSal.value);
+
+      document.getElementById('valOvr').textContent = ovr;
+      document.getElementById('valAge').textContent = age + ' 岁';
+      document.getElementById('valPot').textContent = pot;
+      document.getElementById('valSal').textContent = '$' + sal + 'M';
+
+      const cur = evalPlayerTV(ovr, age, pot, sal, 3, ovr >= 90 ? 44 : 10, false);
+      document.getElementById('tvReadout').textContent = `当前 TV：${cur.tv}（合同修正 ${cur.contractAdj >= 0 ? '+' : ''}${cur.contractAdj}）`;
+
+      const isLight = document.body.classList.contains('light');
+      const gridColor = isLight ? 'rgba(15,23,42,0.1)' : 'rgba(148,163,184,0.15)';
+      const textColor = isLight ? '#475569' : '#94a3b8';
+
+      const padL = 48, padR = 20, padT = 20, padB = 34;
+      const W = 600, H = 245;
+      const plotW = W - padL - padR;
+      const plotH = H - padT - padB;
+      const xOf = (o) => padL + ((o - 65) / 33) * plotW;
+      const yOf = (v) => padT + plotH - (Math.min(900, v) / 900) * plotH;
+
+      // Curve 1: Current model with given age & realistic salary scaling
+      let ptsCur = [];
+      let ptsYouth = [];
+      for (let o = 65; o <= 98; o++) {
+        const autoSal = Math.min(58, Math.max(3, Math.round(Math.pow((o - 64) / 32, 2.2) * 55)));
+        const r1 = evalPlayerTV(o, age, Math.max(o, pot - (ovr - o)), autoSal, 3, o >= 90 ? 44 : 10, false);
+        const r2 = evalPlayerTV(o, 21, Math.min(99, o + 6), Math.min(14, autoSal), 3, 10, false);
+        ptsCur.push(`${xOf(o).toFixed(1)},${yOf(r1.tv).toFixed(1)}`);
+        ptsYouth.push(`${xOf(o).toFixed(1)},${yOf(r2.tv).toFixed(1)}`);
+      }
+
+      const cx = xOf(ovr);
+      const cy = yOf(cur.tv);
+
+      curveSvg.innerHTML = `
+        <g stroke="${gridColor}" stroke-width="1">
+          ${[0, 200, 400, 600, 800].map(v => `
+            <line x1="${padL}" y1="${yOf(v)}" x2="${W - padR}" y2="${yOf(v)}" />
+            <text x="${padL - 8}" y="${yOf(v) + 4}" text-anchor="end" fill="${textColor}" stroke="none" font-size="10.5" font-family="ui-monospace,monospace">${v}</text>
+          `).join('')}
+          ${[65, 75, 80, 85, 90, 95, 98].map(o => `
+            <line x1="${xOf(o)}" y1="${padT}" x2="${xOf(o)}" y2="${H - padB}" stroke-dasharray="3 3"/>
+            <text x="${xOf(o)}" y="${H - 14}" text-anchor="middle" fill="${textColor}" stroke="none" font-size="10.5" font-family="ui-monospace,monospace">${o}</text>
+          `).join('')}
+        </g>
+        <text x="${padL + plotW / 2}" y="${H - 1}" text-anchor="middle" fill="${textColor}" font-size="10.5">球员能力值 OVR</text>
+        <polyline fill="none" stroke="#34d399" stroke-width="2" stroke-dasharray="5 3" points="${ptsYouth.join(' ')}"/>
+        <polyline fill="none" stroke="#e5c158" stroke-width="2.8" points="${ptsCur.join(' ')}"/>
+        <line x1="${cx}" y1="${padT}" x2="${cx}" y2="${H - padB}" stroke="rgba(229,193,88,0.4)" stroke-dasharray="3 3"/>
+        <circle cx="${cx}" cy="${cy}" r="6.5" fill="#e5c158" stroke="#060911" stroke-width="2"/>
+        <g transform="translate(${Math.min(430, Math.max(56, cx - 72))}, ${Math.max(24, cy - 36)})">
+          <rect width="154" height="24" rx="6" fill="rgba(15,23,41,0.92)" stroke="#e5c158" stroke-opacity="0.7"/>
+          <text x="77" y="16" text-anchor="middle" fill="#f8fafc" font-size="11" font-weight="700">OVR ${ovr} · $${sal}M → TV ${cur.tv}</text>
+        </g>
+        <g transform="translate(56, 28)" font-size="10.5">
+          <rect x="0" y="-7" width="12" height="3" fill="#e5c158"/><text x="17" y="-2" fill="${textColor}">当前年龄 (${age}岁) 随 OVR 曲线</text>
+          <rect x="172" y="-7" width="12" height="3" fill="#34d399"/><text x="189" y="-2" fill="${textColor}">21 岁新秀红利曲线 (潜力 +6)</text>
+        </g>
+      `;
+    }
+
+    [slOvr, slAge, slPot, slSal].forEach((el) => el.addEventListener('input', renderCurve));
+
+    // 5. Exploit Simulator
+    const slCount = document.getElementById('slCount');
+    const slSeconds = document.getElementById('slSeconds');
+    const chkAntiCheese = document.getElementById('chkAntiCheese');
+    const exploitResult = document.getElementById('exploitResult');
+    const exploitBadge = document.getElementById('exploitBadge');
+
+    function renderExploit() {
+      const count = Number(slCount.value);
+      const seconds = Number(slSeconds.value);
+      const anti = chkAntiCheese.checked;
+      document.getElementById('valCount').textContent = count + ' 人';
+      document.getElementById('valSeconds').textContent = seconds + ' 枚';
+
+      // Star: 93 OVR, 26yo, 93 POT, $50M, 3yr, HOF+Gold (+44)
+      const star = evalPlayerTV(93, 26, 93, 50, 3, 44, anti);
+      // Role player: 80 OVR, 24yo, 83 POT, $12M, 3yr, Silver (+10)
+      const role = evalPlayerTV(80, 24, 83, 12, 3, 10, anti);
+      const secondPickVal = 45;
+
+      const rawUserPackage = count * role.tv + seconds * secondPickVal;
+      let aiEffectiveIn = rawUserPackage;
+      let requiredRatio = 1.02; // Pro mode non-contender baseline
+      let notes = [];
+
+      if (anti) {
+        // Diminishing returns + slot tax + star consolidation tax
+        const assets = [
+          ...Array.from({ length: count }, () => role.tv),
+          ...Array.from({ length: seconds }, () => secondPickVal),
+        ].sort((a, b) => b - a);
+        const decayed = assets.reduce((s, v, idx) => s + v * Math.pow(0.84, idx), 0);
+        const slotTax = Math.max(0, count - 1) * 65;
+        aiEffectiveIn = Math.max(0, Math.round(decayed - slotTax));
+        requiredRatio = 1.28; // Superstar consolidation premium
+        notes.push(`边际衰减后 ${Math.round(decayed)} − 槽位税 ${slotTax} = 有效值 ${aiEffectiveIn}`);
+        notes.push(`93 OVR 超巨合理薪资校准至 $${star.fairSalaryM}M，且触发 1.28× 巨星整合门槛`);
+      } else {
+        notes.push(`直接线性累加：${count} × ${role.tv} + ${seconds} × ${secondPickVal} = ${rawUserPackage}`);
+        notes.push(`AI 接受线：超巨 TV ${star.tv} × 1.02 = ${Math.round(star.tv * requiredRatio)}（未扣槽位税与整合税）`);
+      }
+
+      const threshold = Math.round(star.tv * requiredRatio);
+      const accepted = aiEffectiveIn >= threshold;
+      const totalBar = Math.max(1, aiEffectiveIn + threshold);
+      const leftPct = Math.round((aiEffectiveIn / totalBar) * 100);
+
+      exploitBadge.className = accepted ? 'badge badge-err' : 'badge badge-ok';
+      exploitBadge.textContent = accepted
+        ? (anti ? '仍满足溢价：可成交' : '漏洞复现：AI 秒同意！')
+        : '已拦截：拒绝零钱换整钞';
+
+      exploitResult.innerHTML = `
+        <div style="display:flex;justify-content:space-between;font-size:12.5px;font-weight:700;">
+          <span style="color:var(--gold);">我方有效出价：${aiEffectiveIn} TV</span>
+          <span style="color:var(--blue);">AI 最低要价：${threshold} TV</span>
+        </div>
+        <div class="vs-bar">
+          <div class="vs-bar-l" style="width:${leftPct}%"></div>
+          <div class="vs-bar-r" style="width:${100 - leftPct}%"></div>
+        </div>
+        <div style="font-size:12px;color:var(--text-secondary);line-height:1.6;">
+          <div>• 93 OVR 顶薪超巨基础 TV：<strong>${star.tv}</strong>（每名 80 OVR 轮换 TV：<strong>${role.tv}</strong>）</div>
+          ${notes.map(n => `<div>• ${n}</div>`).join('')}
+          <div style="margin-top:6px;font-weight:700;color:${accepted ? 'var(--rose)' : 'var(--emerald)'};">
+            ${accepted
+              ? `结果：超出门槛 +${aiEffectiveIn - threshold} 分 —— 用 ${count} 名普通轮换成功洗劫 93 OVR 超级巨星！`
+              : `结果：缺口 ${threshold - aiEffectiveIn} 分 —— AI 拒绝用基石巨星换一堆平庸轮换。`}
+          </div>
+        </div>
+      `;
+    }
+
+    [slCount, slSeconds, chkAntiCheese].forEach((el) => el.addEventListener('input', renderExploit));
+    chkAntiCheese.addEventListener('change', renderExploit);
+
+    // 6. Scroll Spy for Nav Links
+    const sections = document.querySelectorAll('main section[id]');
+    const navLinks = document.querySelectorAll('#navLinks a');
+    window.addEventListener('scroll', () => {
+      let current = '';
+      sections.forEach((sec) => {
+        if (window.scrollY >= sec.offsetTop - 110) current = sec.id;
+      });
+      navLinks.forEach((a) => {
+        a.classList.toggle('active', a.getAttribute('href') === '#' + current);
+      });
+    }, { passive: true });
+
+    // Init
+    renderCurve();
+    renderExploit();
+  </script>
+</body>
+</html>

@@ -1,0 +1,32 @@
+# NBA 2K27 Overhead 4-Sided Arena Jumbotron Structural Frame Module
+# Local origin centered at screen center (mounted at y=10.6m above midcourt)
+# Live 4-sided CanvasTexture screens (5.2 x 2.0m) sit cleanly flush against the 4 bays!
+
+# 1. Core dark chassis box (slightly inset behind live screen planes at +-2.62m)
+core_body = box(5.10, 5.10, 2.10, at=(0, 0, 0))
+  | bevel("vertical", 0.36, segs=2)
+  | mat("jumbo_chassis", color=(0.06, 0.09, 0.15), roughness=0.48, metallic=0.45)
+
+# 2. Stepped lower LED/gold architectural bezel ring
+lower_crown = box(5.56, 5.56, 0.34, at=(0, 0, -1.20))
+  | bevel("vertical", 0.48, segs=2)
+  | bevel("bottom_rim", 0.08, segs=2)
+  | mat("jumbo_trim", color=(0.86, 0.70, 0.28), roughness=0.28, metallic=0.78)
+
+lower_skirt = box(4.65, 4.65, 0.26, at=(0, 0, -1.48))
+  | bevel("vertical", 0.42, segs=2)
+  | mat("jumbo_chassis", color=(0.06, 0.09, 0.15), roughness=0.48, metallic=0.45)
+
+# 3. Stepped upper crown canopy & illuminated gold halo trim
+upper_crown = box(5.68, 5.68, 0.36, at=(0, 0, 1.22))
+  | bevel("vertical", 0.50, segs=2)
+  | bevel("top_rim", 0.08, segs=2)
+  | mat("jumbo_trim", color=(0.86, 0.70, 0.28), roughness=0.28, metallic=0.78)
+
+upper_cap = box(4.80, 4.80, 0.42, at=(0, 0, 1.58))
+  | bevel("vertical", 0.44, segs=2)
+  | mat("jumbo_chassis", color=(0.08, 0.11, 0.18), roughness=0.42, metallic=0.55)
+
+# 4. Instanced 4 corner steel roof suspension cables (reusing 1 cable prototype 4x!)
+_cable = cyl(0.045, 5.2, segs=10) | mat("jumbo_cable", color=(0.32, 0.38, 0.48), roughness=0.35, metallic=0.88)
+cables = inst(_cable, at=[(-1.85, -1.85, 4.1), (1.85, -1.85, 4.1), (1.85, 1.85, 4.1), (-1.85, 1.85, 4.1)])

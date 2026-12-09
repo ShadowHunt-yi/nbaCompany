@@ -1,0 +1,27 @@
+# NBA Courtside Broadcast Scorer's Table Module (reused centerpiece w/ 3x instanced monitors)
+# Sculta Z-up -> glTF Y-up: width X = 4.6m, depth Y = 0.82m (+Y faces court), height Z = 0.88m
+
+# 1. Main beveled structural counter body & recessed toe kick
+desk_body = box(4.56, 0.72, 0.72, at=(0, 0, 0.40))
+  | bevel("vertical", 0.05, segs=2)
+  | mat("desk_chassis", color=(0.08, 0.11, 0.18), roughness=0.52, metallic=0.35)
+
+base_kick = box(4.40, 0.64, 0.08, at=(0, 0, 0.04))
+  | mat("desk_trim", color=(0.14, 0.18, 0.28), roughness=0.36, metallic=0.72)
+
+# 2. Sleek overhanging desktop worktop with champagne-gold front lip
+counter_top = box(4.70, 0.86, 0.065, at=(0, 0.02, 0.79))
+  | bevel("all", 0.018, segs=2)
+  | mat("desk_top", color=(0.12, 0.16, 0.24), roughness=0.38, metallic=0.45)
+
+front_fascia = box(4.58, 0.06, 0.56, at=(0, 0.37, 0.42))
+  | bevel("vertical", 0.02, segs=1)
+  | mat("desk_accent", color=(0.86, 0.70, 0.28), roughness=0.28, metallic=0.75)
+
+# 3. 3x Instanced broadcast stat monitors perched along the scorer's desk (shared prototype!)
+_monitor = box(0.46, 0.055, 0.28, at=(0, 0, 0.18))
+  | bevel("all", 0.012, segs=1)
+  | add(box(0.08, 0.08, 0.10, at=(0, -0.02, 0.05)))
+  | mat("desk_monitor", color=(0.10, 0.15, 0.25), roughness=0.24, metallic=0.68)
+
+monitors = inst(_monitor, at=[(-1.45, -0.14, 0.82), (0.00, -0.14, 0.82), (1.45, -0.14, 0.82)])

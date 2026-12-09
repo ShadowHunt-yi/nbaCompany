@@ -1,0 +1,449 @@
+import type {
+  DefenseFocus,
+  DefenseScheme,
+  OffenseFocus,
+  OffenseScheme,
+  Player,
+  Position,
+  Team,
+} from '@/domain';
+
+export const POSITION_ORDER: Position[] = ['PG', 'SG', 'SF', 'PF', 'C'];
+
+const POS_INDEX: Record<Position, number> = {
+  PG: 0,
+  SG: 1,
+  SF: 2,
+  PF: 3,
+  C: 4,
+};
+
+export interface SlotFitReport {
+  slot: Position;
+  player: Player | null;
+  fitScore: number; // 62 - 100
+  fitLabel: '完美契合' | '副位置适配' | '全能组织' | '五小中锋' | '全能摇摆' | '轻微错位' | '严重错位' | '空缺';
+  injuryWarning?: string;
+}
+
+export interface LineupTacticsReport {
+  starters: SlotFitReport[];
+  systemProficiencyAvg: number; // 0-99
+  spacingScore: number;         // 0-100 空间拉开指数
+  rimDefenseScore: number;      // 0-100 护框尺寸指数
+  playmakingScore: number;      // 0-100 组织梳理指数
+  coachOffenseMatch: boolean;
+  coachDefenseMatch: boolean;
+  overallGrade: 'S' | 'A+' | 'A' | 'B+' | 'B' | 'C' | 'D';
+  /** 直接馈入模拟引擎的真实攻防修正 */
+  offenseEffMod: number;        // 如 +0.032 / -0.025
+  defenseEffMod: number;        // 如 +0.028 / -0.020
+  spacingRimBonus: number;      // 空间拉开对突破终结的增益或拥堵惩罚
+  avgStarterFatigue: number;
+  insights: { type: 'bonus' | 'warning'; text: string }[];
+}
+
+export interface MatchupCounterEffect {
+  threeMod: number;
+  rimMod: number;
+  midMod: number;
+  tovMod: number;
+  orbMod: number;
+  staminaDrainMod: number;
+  summary: string;
+}
+
+/**
+ * 判断球员是否符合出任某首发位置的 NBA 位置资格：
+ * 1. 本职位置 / 副位置 / 相邻 1 格客串：始终允许；
+ * 2. 跨 2 格及以上：仅极少数真正全能型球员解锁（如控锋/组织中锋打 PG 需 playmaking >= 86 或 floor_general；死亡五小 SF 打 C 需篮板+防守均 >= 80；全能摇摆人需 OVR>=86 且组织/防守俱佳）；
+ * 3. 纯传统中锋绝不允许正常出任 PG，纯矮个控卫绝不允许正常出任 C！
+ */
+export function canPlayerPlaySlot(player: Player, slot: Position): boolean {
+  if (player.position === slot || player.secondaryPosition === slot) return true;
+  const dist = Math.abs(POS_INDEX[player.position] - POS_INDEX[slot]);
+  if (dist === 1) return true;
+  if (slot === 'PG') {
+    const hasFloorGeneral = player.traits.some((t) => t.id === 'floor_general');
+    return player.ratings.playmaking >= 86 || (hasFloorGeneral && player.ratings.playmaking >= 80);
+  }
+  if (slot === 'C') {
+    return (
+      player.position === 'SF' &&
+      player.ratings.rebounding >= 80 &&
+      player.ratings.defense >= 80
+    );
+  }
+  if (dist === 2) {
+    return (
+      player.ovr >= 86 &&
+      player.ratings.playmaking >= 80 &&
+      player.ratings.defense >= 78
+    );
+  }
+  return false;
+}
+
+export function getPositionFit(
+  player: Player,
+  slot: Position
+): { score: number; label: SlotFitReport['fitLabel'] } {
+  if (player.position === slot) return { score: 100, label: '完美契合' };
+  if (player.secondaryPosition === slot) return { score: 96, label: '副位置适配' };
+  const dist = Math.abs(POS_INDEX[player.position] - POS_INDEX[slot]);
+  if (dist === 1) return { score: 89, label: '轻微错位' };
+  if (canPlayerPlaySlot(player, slot)) {
+    if (slot === 'PG') return { score: 90, label: '全能组织' };
+    if (slot === 'C') return { score: 88, label: '五小中锋' };
+    return { score: 86, label: '全能摇摆' };
+  }
+  return { score: 62, label: '严重错位' };
+}
+
+/**
+ * 为指定位置筛选合格候选球员（按位置契合度优先，再按 OVR 排序）；
+ * 仅当因严重伤病导致该位置连 1 名健康合格人选都没有时，才降级放开全队紧急客串！
+ */
+export function getSlotEligiblePlayers(
+  roster: Player[],
+  slot: Position,
+  currentAssignedId?: string | null
+): { players: Player[]; isEmergencyFallback: boolean } {
+  const eligible = roster.filter((p) => canPlayerPlaySlot(p, slot));
+  const healthyEligible = eligible.filter((p) => !p.injury || p.injury.playable);
+  const isEmergencyFallback = healthyEligible.length === 0;
+  const baseList = isEmergencyFallback ? [...roster] : [...eligible];
+
+  // 若当前已在该槽位的球员因旧存档/特殊状态不在列表内，保留其显示避免下拉空白
+  if (currentAssignedId && !baseList.some((p) => p.id === currentAssignedId)) {
+    const cur = roster.find((p) => p.id === currentAssignedId);
+    if (cur) baseList.push(cur);
+  }
+
+  baseList.sort((a, b) => {
+    const fitDiff = getPositionFit(b, slot).score - getPositionFit(a, slot).score;
+    if (Math.abs(fitDiff) >= 6) return fitDiff;
+    return b.ovr - a.ovr;
+  });
+
+  return { players: baseList, isEmergencyFallback };
+}
+
+/**
+ * 2K27 逻辑：综合评估主教练理念 × 攻防体系 × 首发站位适配 × 场上空间 × 护框尺寸 × 伤病与疲劳
+ */
+export function evaluateLineupTactics(team: Team, roster: Player[]): LineupTacticsReport {
+  const byId = new Map(roster.map((p) => [p.id, p]));
+  const healthyPool = roster
+    .filter((p) => !p.injury || p.injury.playable)
+    .sort((a, b) => b.ovr - a.ovr);
+  const fullSortedPool = [...roster].sort((a, b) => b.ovr - a.ovr);
+
+  const usedIds = new Set<string>();
+  const starters: SlotFitReport[] = POSITION_ORDER.map((slot) => {
+    const assignedId = team.tactics.startingLineup?.[slot];
+    let player = assignedId ? byId.get(assignedId) ?? null : null;
+    let injuryWarning: string | undefined;
+
+    if (player && usedIds.has(player.id)) {
+      player = null;
+    }
+
+    if (player && player.injury && !player.injury.playable) {
+      injuryWarning = `${player.name} 因「${player.injury.type}」伤停（余 ${player.injury.gamesRemaining} 场），已自动由替补顶上`;
+      player = null;
+    }
+
+    if (!player) {
+      player =
+        healthyPool.find(
+          (p) => !usedIds.has(p.id) && (p.position === slot || p.secondaryPosition === slot)
+        ) ??
+        healthyPool.find((p) => !usedIds.has(p.id) && canPlayerPlaySlot(p, slot)) ??
+        healthyPool.find((p) => !usedIds.has(p.id)) ??
+        fullSortedPool.find((p) => !usedIds.has(p.id)) ??
+        null;
+    }
+
+    if (player) {
+      usedIds.add(player.id);
+      if (player.injury && player.injury.playable) {
+        injuryWarning = `${player.name} 带伤出战（${player.injury.type}，能力 -${player.injury.ovrPenalty}）`;
+      }
+      const fit = getPositionFit(player, slot);
+      return { slot, player, fitScore: fit.score, fitLabel: fit.label, injuryWarning };
+    }
+
+    return { slot, player: null, fitScore: 0, fitLabel: '空缺', injuryWarning };
+  });
+
+  const activeStarters = starters.map((s) => s.player).filter((p): p is Player => Boolean(p));
+  const count = Math.max(1, activeStarters.length);
+
+  // 1. 体系熟练度均值
+  const scheme = team.tactics.offenseScheme;
+  const systemProficiencyAvg = Math.round(
+    activeStarters.reduce((sum, p) => sum + (p.systemProficiency?.[scheme] ?? 78), 0) / count
+  );
+
+  // 2. 空间拉开指数（统计首发具备外线威胁的球员数量与徽章）
+  let shooters = 0;
+  let spacingRaw = 0;
+  for (const p of activeStarters) {
+    const hasShootBadge = p.traits.some((t) =>
+      ['limitless_range', 'deadeye', 'set_shot', 'three_and_d'].includes(t.id)
+    );
+    if (p.ratings.shooting >= 81 || hasShootBadge) shooters += 1;
+    spacingRaw +=
+      p.ratings.shooting * 0.9 +
+      (p.traits.some((t) => t.id === 'limitless_range') ? 14 : hasShootBadge ? 6 : 0);
+  }
+  const spacingScore = Math.max(30, Math.min(99, Math.round(spacingRaw / count)));
+
+  // 3. 护框与篮板尺寸指数
+  const rimAnchor = activeStarters.reduce((best, p) => {
+    const score =
+      p.ratings.defense * 0.55 +
+      p.ratings.rebounding * 0.45 +
+      (p.traits.some((t) => t.id === 'rim_protector') ? 14 : 0) +
+      (p.position === 'C' ? 8 : p.position === 'PF' ? 4 : -6);
+    return Math.max(best, score);
+  }, 55);
+  const rimDefenseScore = Math.max(35, Math.min(99, Math.round(rimAnchor)));
+
+  // 4. 组织梳理指数
+  const topPlaymaker = activeStarters.reduce(
+    (best, p) =>
+      Math.max(
+        best,
+        p.ratings.playmaking + (p.traits.some((t) => t.id === 'floor_general') ? 8 : 0)
+      ),
+    60
+  );
+  const playmakingScore = Math.max(40, Math.min(99, Math.round(topPlaymaker)));
+
+  // 5. 站位错位惩罚
+  const avgFit = starters.reduce((s, x) => s + x.fitScore, 0) / 5;
+  const outOfPosPenalty = avgFit < 94 ? ((94 - avgFit) / 100) * 0.16 : 0;
+
+  // 6. 教练 × 战术契合
+  const coachOffenseMatch = team.coach.preferredOffense === team.tactics.offenseScheme;
+  const coachDefenseMatch = team.coach.preferredDefense === team.tactics.defenseScheme;
+
+  let offenseEffMod = ((systemProficiencyAvg - 80) / 100) * 0.11 - outOfPosPenalty;
+  let defenseEffMod = ((rimDefenseScore - 80) / 100) * 0.06 - outOfPosPenalty * 0.7;
+  let spacingRimBonus = 0;
+
+  if (coachOffenseMatch) offenseEffMod += team.coach.synergyBonus;
+  if (coachDefenseMatch) defenseEffMod += team.coach.synergyBonus * 0.9;
+
+  const insights: { type: 'bonus' | 'warning'; text: string }[] = [];
+
+  if (coachOffenseMatch) {
+    insights.push({
+      type: 'bonus',
+      text: `主帅 ${team.coach.name} 精通当前进攻体系，全队战术执行效率 +${(team.coach.synergyBonus * 100).toFixed(1)}%`,
+    });
+  } else {
+    insights.push({
+      type: 'warning',
+      text: `当前进攻体系与主帅 ${team.coach.name} 擅长的「${OFFENSE_SCHEME_LABELS[team.coach.preferredOffense]}」存在偏差，未激活教练加成`,
+    });
+  }
+
+  if (scheme === 'pace-and-space') {
+    if (shooters >= 4) {
+      spacingRimBonus = 0.032;
+      insights.push({
+        type: 'bonus',
+        text: `首发拥有 ${shooters} 名顶级空间点，五外拉满突破走廊（篮下终结与三分效率双加成）`,
+      });
+    } else if (shooters <= 2) {
+      spacingRimBonus = -0.035;
+      insights.push({
+        type: 'warning',
+        text: `首发仅 ${shooters} 名可靠射手，强打「空间魔球」引发禁区空间拥堵（终结效率 -3.5%）`,
+      });
+    }
+  } else if (scheme === 'post-centric') {
+    const hasPostAnchor = activeStarters.some(
+      (p) => p.position === 'C' || p.position === 'PF' || p.traits.some((t) => t.id === 'post_powerhouse')
+    );
+    if (hasPostAnchor && rimDefenseScore >= 84) {
+      spacingRimBonus = 0.028;
+      insights.push({
+        type: 'bonus',
+        text: '内线低位支柱成型，内外结合体系大幅强化禁区杀伤与前场篮板',
+      });
+    }
+  } else if (scheme === 'pick-and-roll' && playmakingScore >= 88) {
+    spacingRimBonus = 0.025;
+    insights.push({
+      type: 'bonus',
+      text: '顶级持球大核坐镇，挡拆发起阅读与空接顺下效率显著放大',
+    });
+  }
+
+  if (team.tactics.defenseScheme === 'switch-everything') {
+    const lockdownCount = activeStarters.filter(
+      (p) => p.ratings.defense >= 82 || p.traits.some((t) => t.id === 'lockdown')
+    ).length;
+    if (lockdownCount >= 3) {
+      defenseEffMod += 0.02;
+      insights.push({
+        type: 'bonus',
+        text: `首发具备 ${lockdownCount} 名强硬换防侧翼，「无限换防」压制对手挡拆威力拉满`,
+      });
+    } else {
+      defenseEffMod -= 0.018;
+      insights.push({
+        type: 'warning',
+        text: '首发单防短板偏多，启用「无限换防」易被对手点名错位单打',
+      });
+    }
+  }
+
+  const severeMismatch = starters.filter((s) => s.fitLabel === '严重错位');
+  if (severeMismatch.length > 0) {
+    insights.push({
+      type: 'warning',
+      text: `${severeMismatch.map((s) => `${s.player?.name}(打${s.slot})`).join('、')} 出现严重位置错位，攻防效率大幅折损`,
+    });
+  }
+
+  const avgStarterFatigue = Math.round(
+    activeStarters.reduce((s, p) => s + p.fatigue, 0) / count
+  );
+  if (avgStarterFatigue >= 55) {
+    insights.push({
+      type: 'warning',
+      text: `首发平均累积疲劳高达 ${avgStarterFatigue}%，建议降低节奏或调高替补轮换分钟以防伤病爆发`,
+    });
+  }
+
+  // 计算体系总评等级
+  const composite =
+    systemProficiencyAvg * 0.36 +
+    avgFit * 0.24 +
+    spacingScore * 0.16 +
+    rimDefenseScore * 0.14 +
+    (coachOffenseMatch ? 6 : 0) +
+    (coachDefenseMatch ? 4 : 0);
+
+  const overallGrade: LineupTacticsReport['overallGrade'] =
+    composite >= 94
+      ? 'S'
+      : composite >= 90
+        ? 'A+'
+        : composite >= 86
+          ? 'A'
+          : composite >= 82
+            ? 'B+'
+            : composite >= 77
+              ? 'B'
+              : composite >= 71
+                ? 'C'
+                : 'D';
+
+  return {
+    starters,
+    systemProficiencyAvg,
+    spacingScore,
+    rimDefenseScore,
+    playmakingScore,
+    coachOffenseMatch,
+    coachDefenseMatch,
+    overallGrade,
+    offenseEffMod,
+    defenseEffMod,
+    spacingRimBonus,
+    avgStarterFatigue,
+    insights,
+  };
+}
+
+/**
+ * NBA 2K27 攻防体系与专注策略克制矩阵
+ */
+export function evaluateMatchupCounter(offTeam: Team, defTeam: Team): MatchupCounterEffect {
+  const off = offTeam.tactics.offenseScheme;
+  const def = defTeam.tactics.defenseScheme;
+  const offFocus: OffenseFocus = offTeam.tactics.offenseFocus ?? 'balanced';
+  const defFocus: DefenseFocus = defTeam.tactics.defenseFocus ?? 'balanced';
+
+  let threeMod = 0;
+  let rimMod = 0;
+  let midMod = 0;
+  let tovMod = 0;
+  let orbMod = 0;
+  let staminaDrainMod = 1.0;
+  let summary = '双方攻防体系势均力敌，胜负取决于球星临场徽章发挥。';
+
+  // 攻防体系克制
+  if (off === 'pace-and-space' && (def === 'drop-coverage' || def === 'pack-paint')) {
+    threeMod += 0.04;
+    rimMod -= 0.01;
+    summary = '空间魔球精准克制沉退/收缩禁区，外线获得大量空位三分良机！';
+  } else if (off === 'pick-and-roll' && def === 'switch-everything') {
+    threeMod -= 0.025;
+    rimMod -= 0.025;
+    tovMod += 0.015;
+    summary = '无限换防拆解挡拆配合，迫使持球人陷入高难度单打。';
+  } else if (off === 'post-centric' && def === 'switch-everything') {
+    rimMod += 0.045;
+    orbMod += 0.03;
+    summary = '内外结合专打无限换防错位！内线强吃小个子并狂摘前场篮板。';
+  } else if (off === 'seven-seconds' && def === 'zone-2-3') {
+    rimMod += 0.035;
+    staminaDrainMod += 0.18;
+    summary = '七秒快打推起疯狂转换，在 2-3 联防落位前屡屡打穿禁区。';
+  } else if (def === 'blitz-pnr') {
+    tovMod += 0.028;
+    threeMod += 0.026; // 夹击持球人带来失误，但放空弱侧底角三分
+    staminaDrainMod += 0.14;
+    summary = '夹击持球人大幅推高对手失误，但弱侧外线空位三分隐患放大。';
+  } else if (off === 'motion' && def === 'pack-paint') {
+    threeMod += 0.03;
+    midMod += 0.02;
+    summary = '动态传切不断撕扯收缩防线，创造大量空切与接球投篮机会。';
+  }
+
+  // 进攻/防守专注微调
+  if (offFocus === 'shoot-threes') {
+    threeMod += 0.015;
+    rimMod -= 0.015;
+  } else if (offFocus === 'attack-paint') {
+    rimMod += 0.02;
+    threeMod -= 0.015;
+  }
+
+  if (defFocus === 'run-off-three') {
+    threeMod -= 0.03;
+    rimMod += 0.022;
+  } else if (defFocus === 'protect-paint') {
+    rimMod -= 0.03;
+    threeMod += 0.02;
+  } else if (defFocus === 'full-court-press') {
+    tovMod += 0.024;
+    staminaDrainMod += 0.22;
+  }
+
+  return { threeMod, rimMod, midMod, tovMod, orbMod, staminaDrainMod, summary };
+}
+
+export const OFFENSE_SCHEME_LABELS: Record<OffenseScheme, string> = {
+  'pace-and-space': '空间魔球（Pace & Space）',
+  motion: '动态传切（Motion）',
+  'pick-and-roll': '挡拆核心（Pick & Roll）',
+  'seven-seconds': '七秒快打（Seven Seconds）',
+  'post-centric': '内外结合（Post-Centric）',
+  balanced: '均衡体系（Balanced）',
+};
+
+export const DEFENSE_SCHEME_LABELS: Record<DefenseScheme, string> = {
+  'switch-everything': '无限换防（Switch Everything）',
+  'drop-coverage': '沉退护框（Drop Coverage）',
+  'blitz-pnr': '夹击持球人（Blitz PnR）',
+  'zone-2-3': '2-3 区域联防（Zone 2-3）',
+  'pack-paint': '收缩禁区（Pack the Paint）',
+};

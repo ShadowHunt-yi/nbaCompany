@@ -612,6 +612,16 @@ export const TradePage: React.FC = () => {
                   <span className="text-[#F69494]">
                     发现 {blockingViolations.length} 项 CBA 阻断违规（点击术语标签查看精确公式）
                   </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMakeItWorkOpen(true);
+                      setFinderOpen(false);
+                    }}
+                    className="ml-1 px-2 py-0.5 rounded-md bg-[#3FB97A]/18 hover:bg-[#3FB97A]/30 border border-[#3FB97A]/45 text-[11px] font-medium text-[#6EE7A8] cursor-pointer transition-colors"
+                  >
+                    🪄 打开反向求解器自动配平
+                  </button>
                 </>
               ) : validation.valid ? (
                 <>
@@ -630,9 +640,20 @@ export const TradePage: React.FC = () => {
                 </>
               )}
             </div>
-            <span className="text-[11px] text-[var(--text-muted)]">
-              <Term id="trade-deadline">交易截止日</Term>：{league.tradeDeadlineDate}
-            </span>
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-muted)]">
+              <span
+                className={`px-1.5 py-0.5 rounded font-mono-code text-[10px] border ${
+                  league.seasonYear >= 2024
+                    ? 'bg-[#EB5E5E]/12 border-[#EB5E5E]/35 text-[#FCA5A5]'
+                    : 'bg-[#3FD085]/12 border-[#3FD085]/35 text-[#6EE7A8]'
+                }`}
+              >
+                {league.seasonYear >= 2024 ? '2023+ 双土豪线 CBA' : '经典年代 CBA（无双土豪线）'}
+              </span>
+              <span>
+                <Term id="trade-deadline">交易截止日</Term>：{league.tradeDeadlineDate}
+              </span>
+            </div>
           </div>
 
           {(blockingViolations.length > 0 || warningViolations.length > 0) && (

@@ -39,14 +39,17 @@ from typing import Any
 ROOT = Path(__file__).resolve().parent.parent
 CSV_CACHE = Path("/tmp/538_nba_hist.csv")
 CSV_URL = "https://raw.githubusercontent.com/fivethirtyeight/nba-player-advanced-metrics/master/nba-data-historical.csv"
-OUT_SNAPSHOTS = ROOT / "src/data/generated/eraSnapshots.json"
+BBGM_CACHE_DIR = Path("/tmp/bbgm_rosters")
+BBGM_BASE_URL = "https://raw.githubusercontent.com/alexnoob/BasketBall-GM-Rosters/master"
+OUT_ERAS_DIR = ROOT / "src/data/generated/eras"
 OUT_TIMELINE = ROOT / "src/data/generated/starEraTimeline.json"
+OUT_DRAFTS = ROOT / "src/data/generated/historicalDraftClasses.json"
 NBA_INDEX_PATH = ROOT / "src/data/generated/nba_all_players_index.json"
 HIST_TS_PATH = ROOT / "src/data/historicalPlayers.ts"
 INIT_TS_PATH = ROOT / "src/data/initialLeague.ts"
 
-# 7 Classic Preset Start Years (seasonLabel = startYear - (startYear+1), CSV year_id = startYear + 1)
-PRESET_START_YEARS = [1984, 1991, 1996, 2002, 2010, 2015, 2018]
+# 10 Official Preset Start Years (1984-2018 FiveThirtyEight CC-BY 4.0 + 2020/2023/2024 BBGM Open-Source NBA Stats!)
+PRESET_START_YEARS = [1984, 1991, 1996, 2002, 2010, 2015, 2018, 2020, 2023, 2024]
 
 CANONICAL_TEAMS = [
     "ATL", "BKN", "BOS", "CHA", "CHI", "CLE", "DAL", "DEN", "DET", "GSW",
@@ -820,9 +823,215 @@ def parse_existing_repo_metadata() -> tuple[dict[str, str], dict[str, int], dict
         "Kevin Durant", "Stephen Curry", "LeBron James", "Giannis Antetokounmpo", "Nikola Jokic",
         "Luka Doncic", "Trae Young", "Shai Gilgeous-Alexander", "Jamal Murray",
         "Bam Adebayo", "Domantas Sabonis", "Zach LaVine", "Brandon Ingram", "CJ McCollum",
+        "Victor Wembanyama", "Anthony Edwards", "Tyrese Haliburton", "Jalen Brunson",
+        "Ja Morant", "Zion Williamson", "LaMelo Ball", "Tyrese Maxey", "Paolo Banchero",
+        "Chet Holmgren", "Jalen Williams", "Cade Cunningham", "Evan Mobley", "Scottie Barnes",
+        "Franz Wagner", "Alperen Sengun", "Darius Garland", "Desmond Bane", "Mikal Bridges",
+        "OG Anunoby", "Jaren Jackson Jr.", "Lauri Markkanen", "Dejounte Murray", "Derrick White",
     ]
     iconic_names.update(extra_iconic)
     return zh_map, peak_pot_map, legend_ratings_map, iconic_names
+
+
+def ensure_bbgm_roster(yr_label: str) -> Path:
+    BBGM_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    p = BBGM_CACHE_DIR / f"{yr_label}.json"
+    if p.exists() and p.stat().st_size > 100_000:
+        return p
+    url = f"{BBGM_BASE_URL}/{yr_label}.NBA.Roster.json"
+    print(f"Downloading open-source BBGM roster {yr_label} -> {p} ...")
+    req = urllib.request.Request(url, headers={"User-Agent": "nbaCompany-DataPipeline/1.0"})
+    with urllib.request.urlopen(req, timeout=45) as resp:
+        p.write_bytes(resp.read())
+    return p
+
+
+def load_relaxed_json(path: Path) -> Any:
+    raw = path.read_text(encoding="utf-8-sig")
+    raw = re.sub(r",(\s*[}\]])", r"\1", raw)
+    return json.loads(raw)
+
+
+def normalize_bbgm_pos(raw_pos: str) -> str:
+    p = (raw_pos or "SF").strip().upper()
+    if p in ("PG", "SG", "SF", "PF", "C"):
+        return p
+    if p == "G":
+        return "PG"
+    if p == "GF":
+        return "SG"
+    if p == "F":
+        return "SF"
+    if p == "FC":
+        return "PF"
+    return "SF"
+
+
+def aggregate_bbgm_2019_2024_rows() -> dict[int, list[dict[str, Any]]]:
+    """
+    Extract real NBA regular-season box & advanced metrics for 2019-20 through 2024-25
+    from open-source alexnoob/BasketBall-GM-Rosters JSON archives, bridging the post-2019 FiveThirtyEight gap.
+    """
+    # Map (start_year, canonical_name) -> list of season stat stints
+    stints: dict[tuple[int, str], dict[str, Any]] = {}
+    bbgm_pos_by_name: dict[str, str] = {}
+    bbgm_born_by_name: dict[str, int] = {}
+
+    for yr_label in ["2019-20", "2020-21", "2021-22", "2022-23", "2023-24", "2024-25", "2025-26"]:
+        data = load_relaxed_json(ensure_bbgm_roster(yr_label))
+        team_map: dict[int, str] = {}
+        for t in data.get("teams", []):
+            tid = t.get("tid")
+            ab = str(t.get("abbrev", "")).strip().upper()
+            ab = TEAM_CODE_MAP.get(ab, ab)
+            if isinstance(tid, int) and 0 <= tid < 30 and ab in CANONICAL_TEAMS:
+                team_map[tid] = ab
+
+        for p in data.get("players", []):
+            raw_name = (p.get("name") or f"{p.get('firstName', '')} {p.get('lastName', '')}").strip()
+            if not raw_name:
+                continue
+            # Strip diacritics to match canonical ASCII names cleanly
+            eng = normalize_name(
+                raw_name.replace("ć", "c").replace("č", "c").replace("š", "s").replace("ž", "z")
+                .replace("ņ", "n").replace("ģ", "g").replace("ū", "u").replace("ā", "a")
+                .replace("é", "e").replace("è", "e").replace("ö", "o").replace("ü", "u")
+                .replace("ñ", "n").replace("í", "i").replace("á", "a").replace("ó", "o")
+                .replace("ý", "y").replace("Š", "S").replace("Đ", "D").replace("Č", "C")
+                .replace("Ž", "Z").replace("Ö", "O").replace("Ü", "U").replace("É", "E")
+                .replace("Kristaps Porzingis", "Kristaps Porzingis")
+            )
+            bbgm_pos_by_name[eng] = normalize_bbgm_pos(p.get("pos", "SF"))
+            born_yr = p.get("born", {}).get("year")
+            if isinstance(born_yr, int) and 1960 <= born_yr <= 2010:
+                bbgm_born_by_name[eng] = born_yr
+
+            for s in p.get("stats") or []:
+                if s.get("playoffs"):
+                    continue
+                season_end = int(s.get("season", 0) or 0)
+                start_year = season_end - 1
+                if start_year < 2019 or start_year > 2024:
+                    continue
+                tid_int = s.get("tid")
+                if tid_int not in team_map:
+                    continue
+                mins = float(s.get("min", 0) or 0)
+                gp = int(s.get("gp", 0) or 0)
+                if mins <= 0 or gp <= 0:
+                    continue
+
+                key = (start_year, eng)
+                # Keep the most complete archive snapshot for each (start_year, player, team)
+                entry = stints.setdefault(key, {"by_team": {}, "eng": eng, "startYear": start_year})
+                tid_str = team_map[tid_int]
+                prev = entry["by_team"].get(tid_str)
+                if prev is None or mins >= prev.get("min", 0):
+                    entry["by_team"][tid_str] = s
+
+    seasons: dict[int, list[dict[str, Any]]] = defaultdict(list)
+
+    for (start_year, eng), entry in stints.items():
+        rows = sorted(entry["by_team"].items(), key=lambda kv: float(kv[1].get("min", 0) or 0), reverse=True)
+        if not rows:
+            continue
+        primary_team = rows[0][0]
+        tot_gp = sum(int(r.get("gp", 0) or 0) for _, r in rows)
+        tot_min = sum(float(r.get("min", 0) or 0) for _, r in rows)
+        if tot_gp <= 0 or tot_min <= 0:
+            continue
+
+        tot_pts = sum(float(r.get("pts", 0) or 0) for _, r in rows)
+        tot_orb = sum(float(r.get("orb", 0) or 0) for _, r in rows)
+        tot_drb = sum(float(r.get("drb", 0) or 0) for _, r in rows)
+        tot_reb = tot_orb + tot_drb
+        tot_ast = sum(float(r.get("ast", 0) or 0) for _, r in rows)
+        tot_tov = sum(float(r.get("tov", 0) or 0) for _, r in rows)
+        tot_fg = sum(float(r.get("fg", 0) or 0) for _, r in rows)
+        tot_fga = sum(float(r.get("fga", 0) or 0) for _, r in rows)
+        tot_tp = sum(float(r.get("tp", 0) or 0) for _, r in rows)
+        tot_tpa = sum(float(r.get("tpa", 0) or 0) for _, r in rows)
+        tot_ft = sum(float(r.get("ft", 0) or 0) for _, r in rows)
+        tot_fta = sum(float(r.get("fta", 0) or 0) for _, r in rows)
+
+        def wavg_bbgm(col: str, fallback: float = 0.0) -> float:
+            num = 0.0
+            den = 0.0
+            for _, r in rows:
+                w = float(r.get("min", 0) or 0)
+                v = r.get(col)
+                if w > 0 and v is not None:
+                    num += float(v) * w
+                    den += w
+            return num / den if den > 0 else fallback
+
+        mpg = tot_min / max(1, tot_gp)
+        # Convert raw per-36 into the exact pace-normalized scale expected by compute_era_ratings (which multiplies by 0.96)
+        p36 = (tot_pts / tot_min) * 36.0 / 0.96
+        r36 = (tot_reb / tot_min) * 36.0 / 0.96
+        a36 = (tot_ast / tot_min) * 36.0 / 0.96
+        tsa = tot_fga + 0.44 * tot_fta
+        ts = (tot_pts / (2.0 * tsa)) * 100.0 if tsa > 0 else 54.0
+        two_m = max(0.0, tot_fg - tot_tp)
+        two_a = max(0.0, tot_fga - tot_tpa)
+        p2 = (two_m / two_a) * 100.0 if two_a > 0 else 48.0
+        p3 = (tot_tp / tot_tpa) * 100.0 if tot_tpa > 0 else 0.0
+        ft = (tot_ft / tot_fta) * 100.0 if tot_fta > 0 else 76.0
+        p3ar = (tot_tpa / tot_fga) * 100.0 if tot_fga > 0 else 0.0
+        ftar = (tot_fta / tot_fga) * 100.0 if tot_fga > 0 else 0.0
+        tov_denom = tsa + tot_tov
+        tov_pct = (tot_tov / tov_denom) * 100.0 if tov_denom > 0 else 13.0
+
+        usg = wavg_bbgm("usgp", 19.0)
+        ast_pct = wavg_bbgm("astp", 12.0)
+        trb_pct = wavg_bbgm("trbp", 9.0)
+        stl_pct = wavg_bbgm("stlp", 1.4)
+        blk_pct = wavg_bbgm("blkp", 1.2)
+        obpm = wavg_bbgm("obpm", -0.5)
+        dbpm = wavg_bbgm("dbpm", -0.2)
+        # Map OBPM/DBPM/EWA cleanly onto FiveThirtyEight RAPTOR O/D/WAR scale
+        rap_o = obpm * 1.05
+        rap_d = dbpm * 1.15
+        ewa_tot = sum(float(r.get("ewa", 0) or 0) for _, r in rows)
+        war = max(-3.0, min(24.0, ewa_tot * 0.85))
+
+        born_yr = bbgm_born_by_name.get(eng, start_year - 25)
+        age = max(19, min(43, (start_year + 1) - born_yr))
+        pos = STAR_POS_OVERRIDES.get((eng, start_year), bbgm_pos_by_name.get(eng, "SF"))
+
+        seasons[start_year].append({
+            "pid": f"bbgm-{eng.lower().replace(' ', '-')}",
+            "eng": eng,
+            "startYear": start_year,
+            "teamId": primary_team,
+            "pos": pos,
+            "age": age,
+            "gp": tot_gp,
+            "min": tot_min,
+            "mpg": mpg,
+            "p36": p36,
+            "r36": r36,
+            "a36": a36,
+            "ts": ts,
+            "usg": usg,
+            "ast_pct": ast_pct,
+            "tov_pct": tov_pct,
+            "trb_pct": trb_pct,
+            "stl_pct": stl_pct,
+            "blk_pct": blk_pct,
+            "p2": p2,
+            "p3": p3,
+            "ft": ft,
+            "p3ar": p3ar,
+            "ftar": ftar,
+            "rap_o": rap_o,
+            "rap_d": rap_d,
+            "war": war,
+            "pace_pm": 0.0,
+            "dataSource": "BBGM Open-Source NBA Stats (2019–2025)",
+        })
+
+    return seasons
 
 
 def ensure_csv() -> Path:
@@ -1186,6 +1395,10 @@ def build_outputs() -> None:
     csv_path = ensure_csv()
     zh_map, peak_pot_map, legend_ratings_map, iconic_names = parse_existing_repo_metadata()
     seasons = aggregate_season_rows(csv_path)
+    # Merge 2019-20 .. 2024-25 real NBA seasons from open-source BBGM archives (eliminating the 6-year post-2019 gap!)
+    bbgm_seasons = aggregate_bbgm_2019_2024_rows()
+    for sy, recs in bbgm_seasons.items():
+        seasons[sy] = recs
 
     # Load NBA official personId index for coverage audit
     nba_index_raw = json.loads(NBA_INDEX_PATH.read_text(encoding="utf-8"))
@@ -1199,28 +1412,42 @@ def build_outputs() -> None:
         avg_3par = sum(r["p3ar"] * r["min"] for r in recs) / tot_m
         era_avgs[sy] = (avg_ts, avg_3par)
 
-    # 1. Build eraSnapshots.json for the 7 Classic Preset Start Years
-    era_snapshots: dict[str, list[Any]] = {}
+    # Pre-compute career peak OVR and debut year across ALL 46 seasons (1979..2024) for authentic draft classes!
+    career_peak_ovr: dict[str, int] = dict(peak_pot_map)
+    player_first_season: dict[str, tuple[int, dict[str, Any], int]] = {}
+    for sy in sorted(seasons.keys()):
+        avg_ts, avg_3par = era_avgs[sy]
+        for r in seasons[sy]:
+            if r["min"] < 80:
+                continue
+            ovr, _, _, _ = compute_era_ratings(
+                r, peak_pot_map.get(r["eng"], 0), legend_ratings_map.get(r["eng"]), avg_ts, avg_3par
+            )
+            eng = r["eng"]
+            if ovr > career_peak_ovr.get(eng, 0):
+                career_peak_ovr[eng] = ovr
+            if eng not in player_first_season:
+                player_first_season[eng] = (sy, r, ovr)
+
+    # 1. Build 10 Per-Era Lazy JSON files under src/data/generated/eras/era-{sy}.json (0 KB cold-start preload!)
+    OUT_ERAS_DIR.mkdir(parents=True, exist_ok=True)
     for sy in PRESET_START_YEARS:
         recs = seasons.get(sy, [])
         avg_ts, avg_3par = era_avgs[sy]
 
-        # Score every player in the season
         scored = []
         seen_names: set[str] = set()
         for r in recs:
-            # Skip ultra-brief 10-day contract cups of coffee (< 80 mins total unless famous rookie/legend)
             if r["min"] < 80 and r["eng"] not in iconic_names:
                 continue
             if r["eng"] in seen_names:
                 continue
             seen_names.add(r["eng"])
             ovr, pot, ratings, baseline = compute_era_ratings(
-                r, peak_pot_map.get(r["eng"], 0), legend_ratings_map.get(r["eng"]), avg_ts, avg_3par
+                r, career_peak_ovr.get(r["eng"], 0), legend_ratings_map.get(r["eng"]), avg_ts, avg_3par
             )
             scored.append((r, ovr, pot, ratings, baseline))
 
-        # Group by real team, keeping top 12 by (role relevance = ovr*1.8 + mpg*0.65)
         by_team: dict[str, list[Any]] = defaultdict(list)
         for item in scored:
             by_team[item[0]["teamId"]].append(item)
@@ -1239,16 +1466,12 @@ def build_outputs() -> None:
             chosen.extend(t_list[:12])
             surplus.extend(t_list[12:])
 
-        # For pre-expansion years (1984: 23 teams, 1991: 27 teams, 1996/2002: 29 teams),
-        # distribute real NBA surplus players from that exact season to expansion franchises so almost all 360 players are real!
         missing_teams = [tid for tid in CANONICAL_TEAMS if len(by_team.get(tid, [])) < 8]
         if missing_teams and surplus:
             surplus.sort(key=lambda it: (it[1], it[0]["min"]), reverse=True)
-            # Round-robin assign surplus real players to underfilled/expansion teams
             idx_m = 0
             team_counts = {tid: min(12, len(by_team.get(tid, []))) for tid in CANONICAL_TEAMS}
             for item in surplus:
-                # Find next team needing players
                 placed = False
                 for _ in range(len(missing_teams)):
                     target_tid = missing_teams[idx_m % len(missing_teams)]
@@ -1263,8 +1486,6 @@ def build_outputs() -> None:
                 if not placed:
                     break
 
-        # Serialize ultra-compact tuple:
-        # [eng, zhNameOrEmpty, teamId, pos, age, ovr, pot, [fin,sht,ply,def,reb,ath], [gp,mpg,ppg,rpg,apg,ts,3p,usg,3par,ftar,war]]
         tuples = []
         matched_ids = 0
         zh_hits = 0
@@ -1286,14 +1507,27 @@ def build_outputs() -> None:
                 baseline,
             ])
 
-        era_snapshots[str(sy)] = tuples
+        era_file = OUT_ERAS_DIR / f"era-{sy}.json"
+        era_source = (
+            "FiveThirtyEight NBA Historical Metrics (CC-BY 4.0)"
+            if sy <= 2018
+            else "BBGM Open-Source NBA Historical Stats (2019–2025)"
+        )
+        era_file.write_text(
+            json.dumps(
+                {"startYear": sy, "source": era_source, "players": tuples},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ),
+            encoding="utf-8",
+        )
         print(
-            f"Era {sy}-{str(sy+1)[-2:]}: {len(tuples):3d} real NBA players | "
+            f"Era {sy}-{str(sy+1)[-2:]}: {len(tuples):3d} real NBA players ({era_file.stat().st_size/1024:.1f} KB) | "
             f"NBA personId match: {matched_ids}/{len(tuples)} ({100*matched_ids/max(1,len(tuples)):.1f}%) | "
             f"ZH localized: {zh_hits}"
         )
 
-    # 2. Build starEraTimeline.json for ~150 Iconic Stars across 1979-80 .. 2018-19
+    # 2. Build starEraTimeline.json for ~175 Iconic Stars across ALL 46 SEASONS (1979-80 .. 2024-25!)
     star_timeline: dict[str, list[Any]] = defaultdict(list)
     for sy in sorted(seasons.keys()):
         avg_ts, avg_3par = era_avgs[sy]
@@ -1303,10 +1537,8 @@ def build_outputs() -> None:
             if r["gp"] < 15 and r["min"] < 350:
                 continue
             ovr, pot, ratings, baseline = compute_era_ratings(
-                r, peak_pot_map.get(r["eng"], 0), legend_ratings_map.get(r["eng"]), avg_ts, avg_3par
+                r, career_peak_ovr.get(r["eng"], 0), legend_ratings_map.get(r["eng"]), avg_ts, avg_3par
             )
-            # Compact season tuple:
-            # [startYear, teamId, pos, age, ovr, [fin,sht,ply,def,reb,ath], [gp,mpg,ppg,rpg,apg,ts,3p,usg,war]]
             star_timeline[r["eng"]].append([
                 sy,
                 r["teamId"],
@@ -1327,34 +1559,38 @@ def build_outputs() -> None:
                 ],
             ])
 
-    # Keep stars with >= 1 season
     clean_timeline = {
         k: v for k, v in sorted(star_timeline.items()) if len(v) >= 1
     }
 
-    OUT_SNAPSHOTS.parent.mkdir(parents=True, exist_ok=True)
-    OUT_SNAPSHOTS.write_text(
-        json.dumps(
-            {
-                "meta": {
-                    "source": "FiveThirtyEight NBA Historical Player Advanced Metrics (CC-BY 4.0) + Official NBA Player Index",
-                    "license": "CC-BY 4.0",
-                    "presetYears": PRESET_START_YEARS,
-                },
-                "eras": era_snapshots,
-            },
-            ensure_ascii=False,
-            separators=(",", ":"),
-        ),
-        encoding="utf-8",
-    )
+    # 3. Build historicalDraftClasses.json (1980..2024): Top 16 real NBA rookies per draft year!
+    # Tuple format: [englishName, zhName, pos, age, rookieOvr, peakPot]
+    rookies_by_year: dict[int, list[tuple[float, list[Any]]]] = defaultdict(list)
+    for eng, (first_sy, r, rookie_ovr) in player_first_season.items():
+        # Filter true rookies (debut age <= 24, debut season >= 1980)
+        if first_sy < 1980 or first_sy > 2024 or r["age"] > 24:
+            continue
+        peak_pot = max(rookie_ovr + 3, min(99, career_peak_ovr.get(eng, rookie_ovr + 4)))
+        # Rank by career ceiling + rookie impact so legends/All-Stars lead lottery picks!
+        rank_score = peak_pot * 2.2 + rookie_ovr * 1.1 + (8.0 if eng in iconic_names else 0.0)
+        rookies_by_year[first_sy].append((
+            rank_score,
+            [eng, zh_map.get(eng, ""), r["pos"], min(22, max(19, r["age"])), max(71, min(91, rookie_ovr)), peak_pot],
+        ))
+
+    draft_classes: dict[str, list[Any]] = {}
+    for dy in range(1980, 2025):
+        cand = sorted(rookies_by_year.get(dy, []), key=lambda x: x[0], reverse=True)[:16]
+        draft_classes[str(dy)] = [item[1] for item in cand]
+
+    OUT_TIMELINE.parent.mkdir(parents=True, exist_ok=True)
     OUT_TIMELINE.write_text(
         json.dumps(
             {
                 "meta": {
-                    "source": "FiveThirtyEight NBA Historical Player Advanced Metrics (CC-BY 4.0)",
-                    "license": "CC-BY 4.0",
-                    "coverage": "1979-80 through 2018-19",
+                    "source": "FiveThirtyEight NBA Historical Metrics (CC-BY 4.0, 1979–2019) + BBGM Open-Source NBA Stats (2019–2025)",
+                    "license": "CC-BY 4.0 / MIT",
+                    "coverage": "1979-80 through 2024-25",
                 },
                 "stars": clean_timeline,
             },
@@ -1363,21 +1599,50 @@ def build_outputs() -> None:
         ),
         encoding="utf-8",
     )
-
-    print(
-        f"\nWrote {OUT_SNAPSHOTS.relative_to(ROOT)} ({OUT_SNAPSHOTS.stat().st_size / 1024:.1f} KB) "
-        f"and {OUT_TIMELINE.relative_to(ROOT)} ({OUT_TIMELINE.stat().st_size / 1024:.1f} KB, {len(clean_timeline)} stars)"
+    OUT_DRAFTS.write_text(
+        json.dumps(
+            {
+                "meta": {
+                    "source": "Auto-extracted real NBA rookie cohorts (1980–2024) from FiveThirtyEight CC-BY 4.0 + BBGM Open-Source Archives",
+                    "coverage": "1980 through 2024",
+                },
+                "classes": draft_classes,
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ),
+        encoding="utf-8",
     )
 
-    # 3. Print Calibration Audit Table for iconic multi-era stars!
-    print("\n=== MULTI-ERA STAR CALIBRATION AUDIT ===")
+    print(
+        f"\nWrote 10 per-era files in {OUT_ERAS_DIR.relative_to(ROOT)}, "
+        f"{OUT_TIMELINE.relative_to(ROOT)} ({OUT_TIMELINE.stat().st_size / 1024:.1f} KB, {len(clean_timeline)} stars), "
+        f"and {OUT_DRAFTS.relative_to(ROOT)} ({OUT_DRAFTS.stat().st_size / 1024:.1f} KB, {len(draft_classes)} draft classes)"
+    )
+
+    # 4. Print Calibration Audit Table across 1984..2024!
+    print("\n=== MULTI-ERA STAR CALIBRATION AUDIT (1984-2024) ===")
     audit_stars = [
-        "LeBron James", "Michael Jordan", "Stephen Curry", "Kobe Bryant",
-        "Giannis Antetokounmpo", "Nikola Jokic", "Kevin Durant", "James Harden",
-        "Kawhi Leonard", "Luka Doncic", "Shaquille O'Neal", "Tim Duncan",
-        "Dirk Nowitzki", "Magic Johnson", "Larry Bird", "Hakeem Olajuwon",
+        "LeBron James", "Stephen Curry", "Nikola Jokic", "Giannis Antetokounmpo",
+        "Luka Doncic", "Victor Wembanyama", "Shai Gilgeous-Alexander",
     ]
-    audit_years = {1984, 1991, 1996, 2002, 2003, 2010, 2015, 2018}
+    audit_years = {2010, 2015, 2018, 2020, 2023, 2024}
+    for name in audit_stars:
+        entries = [e for e in clean_timeline.get(name, []) if e[0] in audit_years]
+        if not entries:
+            continue
+        print(f"\n[{name}] ({zh_map.get(name, name)})")
+        for sy, tid, pos, age, ovr, r6, st in entries:
+            fin, sht, ply, df, reb, ath = r6
+            print(
+                f"  {sy}-{str(sy+1)[-2:]} {tid} {pos:2s} {age:2d}yo | OVR {ovr:2d} | "
+                f"FIN {fin:2d} SHT {sht:2d} PLY {ply:2d} DEF {df:2d} REB {reb:2d} ATH {ath:2d} | "
+                f"{st[2]:4.1f}p/{st[3]:4.1f}r/{st[4]:4.1f}a TS {st[5]:4.1f}% 3P {st[6]:4.1f}% WAR {st[8]:4.1f}"
+            )
+    print("\nSample Auto-Extracted Draft Classes:")
+    for dy in [1985, 1996, 2003, 2018, 2023]:
+        top5 = [(x[0], x[4], x[5]) for x in draft_classes.get(str(dy), [])[:6]]
+        print(f"  {dy} Draft ({len(draft_classes.get(str(dy), []))} rookies): {top5}")
     for name in audit_stars:
         entries = [e for e in clean_timeline.get(name, []) if e[0] in audit_years]
         if not entries:

@@ -14,32 +14,19 @@ import type {
 } from '@/domain';
 import { buildBadgesForProfile } from '@/data/cbaConstants';
 import { getCachedStarEraTimeline } from '@/data/eraComparison';
-import eraSnapshotsJson from '@/data/generated/eraSnapshots.json';
+import {
+  getCachedEraSnapshot,
+  getCachedHistoricalDraftClass,
+  type EraSnapshotTuple,
+} from '@/data/eraSnapshotLoader';
 import { HISTORICAL_PLAYERS } from '@/data/historicalPlayers';
 import { buildInboxForTeam, buildScheduleForTeam, createInitialLeagueState } from '@/data/initialLeague';
 import { getSeasonStaffBudget } from '@/data/staffMarket';
+import { getHistoricalFranchiseIdentity } from './eraFranchises';
 import { getEraRulesProfile } from './eraRules';
 import { generateFreeAgentPool } from './freeAgency';
 import { generateOwnerGoals } from './livingLeague';
 import { canPlayerPlaySlot } from './tacticsFit';
-
-type EraSnapshotTuple = [
-  string, // englishName
-  string, // zhName (empty string if using englishName)
-  string, // teamId
-  Position, // pos
-  number, // age
-  number, // ovr
-  number, // pot
-  [number, number, number, number, number, number], // [fin, sht, ply, def, reb, ath]
-  [number, number, number, number, number, number, number, number, number, number, number] // [gp, mpg, ppg, rpg, apg, tsPct, threePct, usgPct, threePar, ftar, war]
-];
-
-const ERA_SNAPSHOTS_MAP = (
-  eraSnapshotsJson as unknown as {
-    eras: Record<string, EraSnapshotTuple[]>;
-  }
-).eras;
 
 const LEGEND_BY_ENG_LOWER = new Map<string, HistoricalPlayer>(
   HISTORICAL_PLAYERS.map((lg) => [lg.englishName.toLowerCase(), lg])
@@ -59,8 +46,8 @@ export const ERA_PRESETS: EraPreset[] = [
     startYear: 1984,
     seasonLabel: '1984–85',
     title: '魔鸟争霸 · 飞人初临',
-    tagline: '乔丹新秀年空降公牛，魔术师湖人与伯德绿军巅峰对峙（收录 297 位真实 84–85 现役球员）',
-    highlights: '1985 选秀池预告：尤因、卡尔·马龙、克里斯·穆林',
+    tagline: '乔丹新秀年空降公牛，魔术师湖人与伯德绿军巅峰对峙（收录 297 位真实 84–85 现役球员与超音速/子弹等历史队名）',
+    highlights: '1985 选秀池预告：尤因、卡尔·马龙、克里斯·穆林、乔·杜马斯等 16 位真实新秀',
     capMillions: 3.6,
   },
   {
@@ -68,7 +55,7 @@ export const ERA_PRESETS: EraPreset[] = [
     seasonLabel: '1991–92',
     title: '乔丹王朝 · 黄金九零',
     tagline: '公牛卫冕征程开启，大梦、巴克利、滑翔机群雄并起（收录 356 位真实 91–92 现役球员）',
-    highlights: '1992 选秀池预告：沙奎尔·奥尼尔、阿朗佐·莫宁',
+    highlights: '1992 选秀池预告：沙奎尔·奥尼尔、阿朗佐·莫宁、斯普雷维尔等 16 位真实新秀',
     capMillions: 12.5,
   },
   {
@@ -76,7 +63,7 @@ export const ERA_PRESETS: EraPreset[] = [
     seasonLabel: '1996–97',
     title: '96 黄金一代 · 紫金初聚',
     tagline: '18 岁新秀科比联手奥尼尔，公牛王朝冲冠、22 英尺短三分线末季（357 位真实球员）',
-    highlights: '1997 选秀池预告：蒂姆·邓肯、麦迪、比卢普斯',
+    highlights: '1997 选秀池预告：蒂姆·邓肯、麦迪、比卢普斯等 16 位真实新秀',
     capMillions: 24.4,
   },
   {
@@ -84,7 +71,7 @@ export const ERA_PRESETS: EraPreset[] = [
     seasonLabel: '2002–03',
     title: 'OK 三连冠 · 四大分卫',
     tagline: '科比奥尼尔与 26 岁巅峰邓肯、39 岁奇才乔丹、姚明火箭同台死球铁血对抗（360 位真实球员）',
-    highlights: '2003 白金选秀池：勒布朗·詹姆斯、韦德、安东尼、波什',
+    highlights: '2003 白金选秀池：勒布朗·詹姆斯、韦德、安东尼、波什等 16 位真实新秀',
     capMillions: 40.3,
   },
   {
@@ -92,7 +79,7 @@ export const ERA_PRESETS: EraPreset[] = [
     seasonLabel: '2010–11',
     title: '热火三巨头 · 詹姆斯时代',
     tagline: '26 岁 6 号巅峰詹姆斯空降迈阿密，诺维茨基小牛、卫冕湖人、青涩雷霆三少与年轻库里交锋',
-    highlights: '2011 选秀池预告：凯里·欧文、科怀·伦纳德、克莱·汤普森、吉米·巴特勒',
+    highlights: '2011 选秀池预告：凯里·欧文、科怀·伦纳德、克莱·汤普森、吉米·巴特勒等 16 位真实新秀',
     capMillions: 58.0,
   },
   {
@@ -100,7 +87,7 @@ export const ERA_PRESETS: EraPreset[] = [
     seasonLabel: '2015–16',
     title: '73 胜勇士 · 骑勇史诗',
     tagline: '全票 MVP 库里引爆三分革命，31 岁 23 号骑士詹姆斯、雷霆双少，以及 21 岁字母哥与新秀约基奇！',
-    highlights: '2016 选秀池预告：杰伦·布朗、英格拉姆、贾马尔·穆雷、西亚卡姆',
+    highlights: '2016 选秀池预告：杰伦·布朗、英格拉姆、贾马尔·穆雷、西亚卡姆等 16 位真实新秀',
     capMillions: 70.0,
   },
   {
@@ -108,14 +95,38 @@ export const ERA_PRESETS: EraPreset[] = [
     seasonLabel: '2018–19',
     title: '国际新纪元 · 东契奇初临',
     tagline: '19 岁东契奇登陆联盟、24 岁 MVP 字母哥、34 岁湖人詹姆斯、猛龙伦纳德与宇宙勇终章（360 位真实球员）',
-    highlights: '2019 选秀池预告：锡安、莫兰特、加兰、希罗',
+    highlights: '2019 选秀池预告：锡安、莫兰特、加兰、希罗等 16 位真实新秀',
     capMillions: 101.9,
+  },
+  {
+    startYear: 2020,
+    seasonLabel: '2020–21',
+    title: '字母哥首冠 · 篮网三巨头',
+    tagline: '约基奇首夺 MVP、杜兰特哈登欧文聚首布鲁克林、字母哥率雄鹿冲击五十年首冠（359 位真实球员）',
+    highlights: '2021 选秀池预告：坎宁安、莫布利、巴恩斯、小瓦格纳、申京等 16 位真实新秀',
+    capMillions: 109.1,
+  },
+  {
+    startYear: 2023,
+    seasonLabel: '2023–24',
+    title: '绿军 18 冠 · 文班登陆',
+    tagline: '20 岁文班亚马空降马刺、凯尔特人双探花冲冠、东契奇欧文率独行侠杀入总决赛（359 位真实球员）',
+    highlights: '2024 选秀池预告：萨尔、里萨谢、卡斯尔、麦凯恩等 16 位真实新秀',
+    capMillions: 136.0,
+  },
+  {
+    startYear: 2024,
+    seasonLabel: '2024–25',
+    title: '实况纯净 0–0 · 雷霆崛起',
+    tagline: '100% 真实 2024–25 赛季 0 胜 0 负纯净开局！MVP 亚历山大雷霆、约基奇三双季、东契奇联手 40 岁詹姆斯湖人（360 位真实球员）',
+    highlights: '2025 选秀池预告：弗拉格、哈珀、贝利等真实新秀',
+    capMillions: 140.6,
   },
   {
     startYear: 2026,
     seasonLabel: '2026–27',
-    title: '2026–27 现代新格局',
-    tagline: '东契奇湖人、文班马刺、弗拉格独行侠、字母哥热火与 41 岁老将詹姆斯费城冲冠最新阵容',
+    title: '现代演进新格局',
+    tagline: '东契奇湖人、文班马刺、弗拉格独行侠、字母哥热火与 41 岁老将詹姆斯费城冲冠演进格局',
     highlights: '2027 选秀池：最新届全美与欧洲顶级乐透新秀',
     capMillions: 165.0,
   },
@@ -415,7 +426,7 @@ function resolveHistoricalEraCoach(
   if (teamId === 'TOR' && startYear === 2018) {
     return mk('尼克·纳斯', 'Nick Nurse', '冠军级防守变阵狂人', 'pace-and-space', 'switch-everything', '大胆启用 Box-and-1 与长臂锋线轮转，率领伦纳德与猛龙夺下队史首冠。');
   }
-  if (teamId === 'MIL' && startYear >= 2018) {
+  if (teamId === 'MIL' && startYear >= 2018 && startYear <= 2022) {
     return mk('迈克·布登霍尔泽', 'Mike Budenholzer', '一星四射沉退体系名帅', 'pace-and-space', 'drop-coverage', '以空间五号位清空禁区，将字母哥的篮下摧毁力与联盟第一护框发挥到极致。');
   }
   if (teamId === 'LAC' && startYear >= 2013 && startYear <= 2019) {
@@ -423,6 +434,9 @@ function resolveHistoricalEraCoach(
   }
   if (teamId === 'OKC' && startYear >= 2010 && startYear <= 2015) {
     return mk(startYear >= 2015 ? '比利·多诺万' : '斯科特·布鲁克斯', startYear >= 2015 ? 'Billy Donovan' : 'Scott Brooks', '雷霆双少快攻教头', 'pick-and-roll', 'switch-everything', '依托杜兰特与威少的历史级天赋与锋线运动能力掀起转换风暴。', 'A');
+  }
+  if (startYear >= 2023) {
+    return fallback;
   }
 
   return {
@@ -487,7 +501,8 @@ function buildRealEraPlayerFromSnapshot(
   tuple: EraSnapshotTuple,
   startYear: number,
   capRules: LeagueCapRules,
-  rand: () => number
+  rand: () => number,
+  dataSource = 'FiveThirtyEight CC-BY 4.0'
 ): Player {
   const [englishName, zhRaw, teamId, pos, age, ovr, pot, r6, st] = tuple;
   const [fin, sht, ply, def, reb, ath] = r6;
@@ -652,11 +667,11 @@ function buildRealEraPlayerFromSnapshot(
       threePct,
       usgPct,
       raptorWar,
-      dataSource: 'FiveThirtyEight CC-BY 4.0',
+      dataSource,
     },
     bio: legendMeta
       ? `${seasonLabel} 时代真实快照（${age} 岁 · 真实季均 ${ppg} 分 ${rpg} 板 ${apg} 助 · TS ${tsPct}% · WAR ${raptorWar}）：${legendMeta.scoutingBio}`
-      : `${seasonLabel} 赛季真实 NBA 球员（${teamId} · ${age} 岁 · 真实季均 ${ppg} 分 ${rpg} 板 ${apg} 助 · 真实命中率 ${tsPct}% · 开源数据来源 FiveThirtyEight CC-BY 4.0）。`,
+      : `${seasonLabel} 赛季真实 NBA 球员（${teamId} · ${age} 岁 · 真实季均 ${ppg} 分 ${rpg} 板 ${apg} 助 · 真实命中率 ${tsPct}% · 数据来源 ${dataSource}）。`,
     allStarAppearances: allStars,
     allNbaSelections: allNba,
     rings,
@@ -880,30 +895,77 @@ function buildGeneratedRolePlayer(
 }
 
 /**
- * 构建指定历史年份的真实下届新秀球探池（精确匹配 nextDraftYear + 过滤在籍/名人堂球员，彻底杜绝双胞胎巨星！）
+ * 构建指定历史年份的真实下届新秀球探池（优先读取自动提取的 1980–2024 每届 16 位真实 NBA 新秀档案，
+ * 并与 106 名宿库合并去重，彻底告别“前 3 人真球星、后面全假人”！）
  */
 export function buildHistoricalDraftClass(
   nextDraftYear: number,
   rand: () => number = mulberry32(nextDraftYear * 7919),
   existingEnglishNames?: Set<string>
 ): DraftProspect[] {
+  const existingLower = new Set<string>(
+    Array.from(existingEnglishNames ?? []).map((n) => n.toLowerCase())
+  );
+  const seenEngLower = new Set<string>();
+  const list: DraftProspect[] = [];
+
+  // 1. 优先载入由真实历史数据自动抽取的当年完整新秀批次（1980–2024，每届最多 16 人）
+  const cachedCohort = getCachedHistoricalDraftClass(nextDraftYear) ?? [];
+  for (const [eng, zhRaw, pos, age, rookieOvr, peakPot] of cachedCohort) {
+    const key = eng.toLowerCase();
+    if (existingLower.has(key) || seenEngLower.has(key)) continue;
+    seenEngLower.add(key);
+    const lgMeta = LEGEND_BY_ENG_LOWER.get(key);
+    const loOvr = Math.max(70, rookieOvr - 3);
+    const hiOvr = Math.min(92, rookieOvr + 3);
+    const loPot = Math.max(loOvr + 2, peakPot - 3);
+    const hiPot = Math.min(99, peakPot);
+    const idx = list.length;
+    const slug = eng.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    list.push({
+      id: `hist-prospect-${nextDraftYear}-${slug}`,
+      name: zhRaw || lgMeta?.name || eng,
+      englishName: eng,
+      age,
+      position: pos,
+      height: pos === 'C' ? '2.13m' : pos === 'PF' ? '2.06m' : pos === 'SF' ? '2.01m' : '1.94m',
+      schoolOrTeam: `${nextDraftYear} 届真实 NBA 新秀`,
+      projectedPick: idx + 1,
+      scoutedPct: 45,
+      ovrRange: [loOvr, hiOvr],
+      potRange: [loPot, hiPot],
+      trueOvr: rookieOvr,
+      truePot: Math.max(rookieOvr + 2, peakPot),
+      archetype:
+        lgMeta?.accoladesSummary.split('·')[0]?.trim() ||
+        (peakPot >= 93 ? '历史级建队核心' : peakPot >= 86 ? '全明星级主力拼图' : 'NBA 实力派轮换新秀'),
+      strengths: peakPot >= 93 ? ['历史级天赋天花板', '即战力出众'] : ['真实 NBA 赛场历练', '即插即用轮换'],
+      weaknesses: ['新秀赛季尚需适应联盟节奏'],
+      comparison: `${zhRaw || eng}（真实历史原型）`,
+    });
+  }
+
+  // 2. 补充 106 名宿库中尚未列入的同年新秀（如 1980 前或首年伤缺延后首秀的巨星）
   const realRookies = HISTORICAL_PLAYERS.filter((lg) => {
     const [s] = parseActiveRange(lg.activeYears);
     if (s !== nextDraftYear) return false;
-    if (existingEnglishNames && existingEnglishNames.has(lg.englishName)) return false;
+    const key = lg.englishName.toLowerCase();
+    if (existingLower.has(key) || seenEngLower.has(key)) return false;
     return true;
   })
     .sort((a, b) => b.peakOvr - a.peakOvr)
     .slice(0, 8);
 
-  const list: DraftProspect[] = realRookies.map((lg, idx) => {
+  for (const lg of realRookies) {
+    seenEngLower.add(lg.englishName.toLowerCase());
+    const idx = list.length;
     const loOvr = Math.max(75, lg.peakOvr - 14);
     const hiOvr = Math.max(82, lg.peakOvr - 7);
     const loPot = Math.max(88, lg.peakOvr - 3);
     const hiPot = Math.min(99, lg.peakOvr);
     const trueOvr = Math.round(loOvr + rand() * (hiOvr - loOvr));
     const truePot = Math.max(trueOvr + 3, Math.round(loPot + rand() * (hiPot - loPot)));
-    return {
+    list.push({
       id: `hist-prospect-${nextDraftYear}-${lg.id}`,
       name: lg.name,
       englishName: lg.englishName,
@@ -921,8 +983,8 @@ export function buildHistoricalDraftClass(
       strengths: ['历史级天赋上限', '即战力出众'],
       weaknesses: ['新秀赛季尚需适应对抗'],
       comparison: `${lg.name}（真实历史模板）`,
-    };
-  });
+    });
+  }
 
   const positions: Position[] = ['PG', 'SG', 'SF', 'PF', 'C'];
   const usedNames = new Set(list.map((p) => p.name));
@@ -1038,9 +1100,23 @@ function finalizeTeamsLineupsAndPicks(
     const eraCoach = isHistoricalEra
       ? resolveHistoricalEraCoach(tid, startYear, t.coach)
       : t.coach;
+    const histIdentity = isHistoricalEra ? getHistoricalFranchiseIdentity(tid, startYear) : null;
+    const top3Names = roster
+      .slice(0, 3)
+      .map((p) => p.name)
+      .join('、');
+    const eraFranchiseSummary = isHistoricalEra
+      ? `${capRules.seasonLabel} 赛季真实历史格局（队史已夺 ${eraChampYears.length} 冠）：由主帅 ${eraCoach.name} 挂帅，核心坐拥 ${top3Names}，在「${eraRules.eraNameZh}」规则体系下向奥布莱恩金杯发起冲击。`
+      : t.franchiseSummary;
 
     teams[tid] = {
       ...t,
+      abbr: histIdentity?.abbr ?? t.abbr,
+      city: histIdentity?.city ?? t.city,
+      name: histIdentity?.name ?? t.name,
+      arena: histIdentity?.arena ?? t.arena,
+      colors: histIdentity?.colors ?? t.colors,
+      franchiseSummary: eraFranchiseSummary,
       wins: 0,
       losses: 0,
       direction: inferredDir,
@@ -1155,14 +1231,16 @@ export function createEraLeagueState(startYear: number, userTeamId = 'LAL'): Lea
   const usedNames = new Set<string>();
   let realHistoricalCount = 0;
 
-  // 1A. 若命中 7 大经典时代真实快照库（FiveThirtyEight CC-BY 4.0），直接全量装配当年真实 297–360 名 NBA 球员！
-  const presetSnapshot = ERA_SNAPSHOTS_MAP[String(clampedYear)];
-  if (presetSnapshot && presetSnapshot.length > 0) {
-    for (const tuple of presetSnapshot) {
+  // 1A. 若命中 10 大经典时代按需真数据快照（1984–2018 FiveThirtyEight + 2020/2023/2024 BBGM 开源实况），直接全量装配当年 297–360 名真实 NBA 球员！
+  const presetPayload = getCachedEraSnapshot(clampedYear);
+  if (presetPayload && presetPayload.players.length > 0) {
+    const srcLabel =
+      clampedYear <= 2018 ? 'FiveThirtyEight CC-BY 4.0' : 'BBGM Open-Source NBA Stats (2019–2025)';
+    for (const tuple of presetPayload.players) {
       const engLower = tuple[0].toLowerCase();
       const tid = validTeamIds.has(tuple[2]) ? tuple[2] : 'LAL';
       if (usedEnglishLower.has(engLower) || countByTeam[tid] >= 12) continue;
-      const pl = buildRealEraPlayerFromSnapshot(tuple, clampedYear, capRules, rand);
+      const pl = buildRealEraPlayerFromSnapshot(tuple, clampedYear, capRules, rand, srcLabel);
       if (usedNames.has(pl.name)) continue;
       players[pl.id] = pl;
       usedEnglishLower.add(engLower);

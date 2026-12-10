@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   Award,
   BarChart3,
+  BookOpen,
   CalendarDays,
   FastForward,
   Flame,
@@ -13,11 +14,13 @@ import {
   Zap,
 } from 'lucide-react';
 import { computeTrueShootingPct } from '@/domain';
+import { getEraRulesProfile } from '@/engine/eraRules';
 import { useGameStore } from '@/store/useGameStore';
 import { Button } from '@/components/primitives/Button';
 import { Term } from '@/components/glossary/Term';
 import { TeamLogo } from '@/components/visuals/TeamLogo';
 import { PlayerAvatar } from '@/components/visuals/PlayerAvatar';
+import { AlmanacSection } from '@/components/visuals/AlmanacSection';
 
 const ROUND_LABELS: Record<1 | 2 | 3 | 4, string> = {
   1: '季后赛首轮 (Bo7)',
@@ -26,7 +29,7 @@ const ROUND_LABELS: Record<1 | 2 | 3 | 4, string> = {
   4: 'NBA 总决赛 (Bo7)',
 };
 
-type ScheduleViewTab = 'schedule' | 'leaders' | 'news-allstar';
+type ScheduleViewTab = 'schedule' | 'leaders' | 'news-allstar' | 'almanac';
 type LeaderMetric = 'ppg' | 'rpg' | 'apg' | 'spg' | 'bpg' | 'ts';
 
 export const SchedulePage: React.FC = () => {
@@ -35,6 +38,7 @@ export const SchedulePage: React.FC = () => {
   const runQuickSim = useGameStore((s) => s.runQuickSim);
   const launchPlayoffSimCast = useGameStore((s) => s.launchPlayoffSimCast);
   const quickSimPlayoffGame = useGameStore((s) => s.quickSimPlayoffGame);
+  const setPlayoffSeriesGamePlan = useGameStore((s) => s.setPlayoffSeriesGamePlan);
   const advanceDays = useGameStore((s) => s.advanceDays);
   const simToTradeDeadline = useGameStore((s) => s.simToTradeDeadline);
   const simToAllStar = useGameStore((s) => s.simToAllStar);
@@ -127,6 +131,7 @@ export const SchedulePage: React.FC = () => {
                 label: `新闻 & 全明星 (${league.leagueNews.length})`,
                 icon: Newspaper,
               },
+              { id: 'almanac', label: '联盟年鉴 & 历史总榜', icon: BookOpen },
             ] as const
           ).map((t) => {
             const Icon = t.icon;
@@ -149,6 +154,9 @@ export const SchedulePage: React.FC = () => {
           })}
         </div>
       </section>
+
+      {/* ==================== TAB 4: 联盟年鉴 & 历史总榜 ==================== */}
+      {viewTab === 'almanac' && <AlmanacSection />}
 
       {/* ==================== TAB 2: 联盟数据榜 ==================== */}
       {viewTab === 'leaders' && (
@@ -660,6 +668,112 @@ export const SchedulePage: React.FC = () => {
                               </div>
                             )}
 
+                            {canPlaySingleGame && involvesUser && (
+                              <div className="pt-1.5 border-t border-[var(--border-gold)]/35 space-y-1.5 text-[10px]">
+                                <div className="font-semibold text-[var(--accent-gold-hover)]">
+                                  ♟️ 系列赛 G{nextGameNum} 针对性棋局布置
+                                </div>
+                                {s.aiCounterNote && (
+                                  <div className="rounded-lg bg-[#EB5E5E]/12 border border-[#EB5E5E]/35 px-2 py-1 text-[10px] leading-relaxed text-[#FCA5A5]">
+                                    {s.aiCounterNote}
+                                  </div>
+                                )}
+                                <div className="space-y-1">
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    <span className="text-[var(--text-muted)] mr-0.5">轮换:</span>
+                                    {(
+                                      [
+                                        { id: 'normal-9', label: '9人常规' },
+                                        { id: 'tight-8', label: '8人精简' },
+                                        { id: 'star-7', label: '7人死操' },
+                                      ] as const
+                                    ).map((opt) => {
+                                      const cur = s.userGamePlan?.rotationTightness ?? 'normal-9';
+                                      return (
+                                        <button
+                                          key={opt.id}
+                                          type="button"
+                                          onClick={() =>
+                                            setPlayoffSeriesGamePlan(s.id, {
+                                              rotationTightness: opt.id,
+                                            })
+                                          }
+                                          className={`px-1.5 py-0.5 rounded border cursor-pointer ${
+                                            cur === opt.id
+                                              ? 'bg-[var(--accent-gold)] text-[#090C12] border-[var(--accent-gold)] font-bold'
+                                              : 'bg-black/45 border-white/10 text-[var(--text-secondary)]'
+                                          }`}
+                                        >
+                                          {opt.label}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    <span className="text-[var(--text-muted)] mr-0.5">防守:</span>
+                                    {(
+                                      [
+                                        { id: 'standard', label: '常规' },
+                                        { id: 'box-and-one', label: 'Box-1夹击' },
+                                        { id: 'switch-hunt', label: '换防追打' },
+                                        { id: 'pack-paint', label: '收缩筑墙' },
+                                      ] as const
+                                    ).map((opt) => {
+                                      const cur = s.userGamePlan?.defensiveAdjustment ?? 'standard';
+                                      return (
+                                        <button
+                                          key={opt.id}
+                                          type="button"
+                                          onClick={() =>
+                                            setPlayoffSeriesGamePlan(s.id, {
+                                              defensiveAdjustment: opt.id,
+                                            })
+                                          }
+                                          className={`px-1.5 py-0.5 rounded border cursor-pointer ${
+                                            cur === opt.id
+                                              ? 'bg-[var(--accent-gold)] text-[#090C12] border-[var(--accent-gold)] font-bold'
+                                              : 'bg-black/45 border-white/10 text-[var(--text-secondary)]'
+                                          }`}
+                                        >
+                                          {opt.label}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    <span className="text-[var(--text-muted)] mr-0.5">节奏:</span>
+                                    {(
+                                      [
+                                        { id: 'normal', label: '常规' },
+                                        { id: 'grind-slow', label: '半场降速' },
+                                        { id: 'push-tempo', label: '提速跑轰' },
+                                      ] as const
+                                    ).map((opt) => {
+                                      const cur = s.userGamePlan?.paceAdjustment ?? 'normal';
+                                      return (
+                                        <button
+                                          key={opt.id}
+                                          type="button"
+                                          onClick={() =>
+                                            setPlayoffSeriesGamePlan(s.id, {
+                                              paceAdjustment: opt.id,
+                                            })
+                                          }
+                                          className={`px-1.5 py-0.5 rounded border cursor-pointer ${
+                                            cur === opt.id
+                                              ? 'bg-[var(--accent-gold)] text-[#090C12] border-[var(--accent-gold)] font-bold'
+                                              : 'bg-black/45 border-white/10 text-[var(--text-secondary)]'
+                                          }`}
+                                        >
+                                          {opt.label}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              </div>
+                            )}
+
                             {canPlaySingleGame && (
                               <div className="pt-1.5 border-t border-white/10 flex items-center gap-1.5">
                                 <Button
@@ -888,10 +1002,16 @@ export const SchedulePage: React.FC = () => {
           )}
 
           {/* 东西部实时战绩榜 */}
+          {(() => {
+            const playInOn = getEraRulesProfile(league.seasonYear).playInEnabled;
+            const cutLabel = playInOn
+              ? '1–6直通 · 7–10附加赛'
+              : '前 8 名直通季后赛（本年代无附加赛）';
+            return (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             {[
-              { title: '西部联盟实时排名（1–6直通 · 7–10附加赛）', list: westTeams },
-              { title: '东部联盟实时排名（1–6直通 · 7–10附加赛）', list: eastTeams },
+              { title: `西部联盟实时排名（${cutLabel}）`, list: westTeams },
+              { title: `东部联盟实时排名（${cutLabel}）`, list: eastTeams },
             ].map((conf) => (
               <section key={conf.title} className="gm-panel overflow-hidden">
                 <div className="px-4 py-2.5 bg-white/[0.04] border-b border-white/10 font-display text-base font-bold text-[var(--text-primary)]">
@@ -911,15 +1031,18 @@ export const SchedulePage: React.FC = () => {
                     {conf.list.map((t, idx) => {
                       const pct = ((t.wins / Math.max(1, t.wins + t.losses)) * 100).toFixed(1);
                       const isUser = t.id === league.userTeamId;
+                      const cutBorder = playInOn
+                        ? `${idx === 5 ? 'border-b-2 border-[#3FD085]/45' : ''} ${idx === 9 ? 'border-b-2 border-[var(--border-gold)]/55' : ''}`
+                        : idx === 7
+                          ? 'border-b-2 border-[#3FD085]/55'
+                          : '';
                       return (
                         <tr
                           key={t.id}
                           onClick={() => openTeam(t.id)}
                           className={`hover:bg-[var(--surface-hover)] cursor-pointer transition-colors ${
                             isUser ? 'bg-[var(--accent-team-soft)]' : ''
-                          } ${idx === 5 ? 'border-b-2 border-[#3FD085]/45' : ''} ${
-                            idx === 9 ? 'border-b-2 border-[var(--border-gold)]/55' : ''
-                          }`}
+                          } ${cutBorder}`}
                         >
                           <td className="py-2 px-3 tabular-nums text-[var(--text-muted)]">
                             {idx + 1}
@@ -953,6 +1076,8 @@ export const SchedulePage: React.FC = () => {
               </section>
             ))}
           </div>
+            );
+          })()}
         </>
       )}
     </div>

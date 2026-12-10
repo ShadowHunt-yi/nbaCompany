@@ -479,7 +479,7 @@ export const ArenaWebGPUBackdrop: React.FC<ArenaWebGPUBackdropProps> = ({
         <div className="absolute inset-0 bg-[#05070B]/65 transition-opacity duration-700" />
       )}
       {backendLabel && stage !== 'hud-ambient' && (
-        <div className="absolute bottom-4 right-5 text-[10px] font-mono-code tracking-widest uppercase text-[var(--text-muted)]/75 flex items-center gap-1.5">
+        <div className="absolute bottom-12 right-6 text-[10px] font-mono-code tracking-widest uppercase text-[var(--text-muted)]/70 flex items-center gap-1.5">
           <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-gold)] animate-pulse-gold" />
           <span>3D ENGINE · {backendLabel}</span>
         </div>

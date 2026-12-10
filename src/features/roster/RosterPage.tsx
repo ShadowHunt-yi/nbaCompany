@@ -3,6 +3,7 @@ import {
   Award,
   Crown,
   Database,
+  Dumbbell,
   FileSignature,
   LayoutGrid,
   List,
@@ -20,6 +21,10 @@ import {
 import { HISTORICAL_ERA_LABELS, HISTORICAL_PLAYERS } from '@/data/historicalPlayers';
 import type { OfficialNbaIndexEntry } from '@/data/liveHydrator';
 import { getSuggestedExtensionSalary } from '@/engine/livingLeague';
+import {
+  TRAINING_FOCUS_CATALOG,
+  TRAINING_FOCUS_LIST,
+} from '@/engine/playerDevelopment';
 import { useGameStore } from '@/store/useGameStore';
 import { Term } from '@/components/glossary/Term';
 import { PlayerAvatar } from '@/components/visuals/PlayerAvatar';
@@ -51,8 +56,12 @@ export const RosterPage: React.FC = () => {
   const openLegend = useGameStore((s) => s.openLegend);
   const extendPlayer = useGameStore((s) => s.extendPlayer);
   const waivePlayer = useGameStore((s) => s.waivePlayer);
+  const setPlayerTrainingFocus = useGameStore((s) => s.setPlayerTrainingFocus);
+  const togglePlayerGLeague = useGameStore((s) => s.togglePlayerGLeague);
+  const retirePlayerJersey = useGameStore((s) => s.retirePlayerJersey);
 
   const [tab, setTab] = useState<'active' | 'legends' | 'official-index' | 'hof-records'>('active');
+  const [devLabOpen, setDevLabOpen] = useState(true);
   const [activeViewMode, setActiveViewMode] = useState<'cards' | 'table'>('cards');
   const [legendViewMode, setLegendViewMode] = useState<'cards' | 'list'>('cards');
   const [gemFilter, setGemFilter] = useState<CardGemTierId | 'all'>('all');
@@ -338,6 +347,101 @@ export const RosterPage: React.FC = () => {
             </div>
           </section>
 
+          {/* 青年才俊定向养成 & G-League 发展联盟实验室（Phase 2） */}
+          {(() => {
+            const youngCore = roster.filter((p) => p.age <= 28);
+            if (youngCore.length === 0) return null;
+            return (
+              <section className="gm-panel p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Dumbbell className="w-4 h-4 text-[var(--accent-gold)]" />
+                    <div>
+                      <div className="text-xs font-bold text-[var(--text-primary)]">
+                        休赛期专项养成与 G-League 发展联盟培养（主帅培养评级 {team.coach.developmentGrade}）
+                      </div>
+                      <div className="text-[10px] text-[var(--text-muted)]">
+                        为 28 岁及以下年轻球员指定休赛期特训方向（定向提升属性并解锁 2K27 徽章）；24 岁及以下新秀可下放 G 联盟获得保底 28 分钟练级经验。
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setDevLabOpen((v) => !v)}
+                    className="px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-[11px] text-[var(--text-secondary)] cursor-pointer"
+                  >
+                    {devLabOpen ? `收起养成面板 (${youngCore.length}人)` : `展开专项养成 (${youngCore.length}人)`}
+                  </button>
+                </div>
+
+                {devLabOpen && (
+                  <div className="grid grid-cols-1 xl:grid-cols-2 gap-2.5 pt-1">
+                    {youngCore.map((p) => {
+                      const focus = p.trainingFocus ?? 'balanced';
+                      const canGLeague = p.age <= 24;
+                      return (
+                        <div
+                          key={`dev-${p.id}`}
+                          className="rounded-xl bg-black/45 border border-white/10 p-2.5 flex flex-col gap-2"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => openPlayer(p.id)}
+                              className="flex items-center gap-2 text-left min-w-0 cursor-pointer hover:text-[var(--accent-gold-hover)]"
+                            >
+                              <span className="font-semibold text-xs text-[var(--text-primary)] truncate">
+                                {p.name}
+                              </span>
+                              <span className="text-[10px] font-mono-code text-[var(--text-muted)] shrink-0">
+                                {p.position} · {p.age}岁 · OVR {p.ovr}/POT {p.pot}
+                              </span>
+                            </button>
+                            {canGLeague && (
+                              <button
+                                type="button"
+                                onClick={() => togglePlayerGLeague(p.id)}
+                                title="下放发展联盟保底 28+ 分钟出场经验，加速休赛期成长"
+                                className={`px-2 py-0.5 rounded-md text-[10px] font-medium border cursor-pointer shrink-0 transition-colors ${
+                                  p.inGLeague
+                                    ? 'bg-[#3FD085]/20 border-[#3FD085]/55 text-[#6EE7A8] font-semibold'
+                                    : 'bg-white/[0.04] border-white/12 text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                                }`}
+                              >
+                                {p.inGLeague ? '✓ G-League 练级中' : '下放 G-League'}
+                              </button>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap gap-1">
+                            {TRAINING_FOCUS_LIST.map((fid) => {
+                              const meta = TRAINING_FOCUS_CATALOG[fid];
+                              const active = focus === fid;
+                              return (
+                                <button
+                                  key={fid}
+                                  type="button"
+                                  title={meta.desc}
+                                  onClick={() => setPlayerTrainingFocus(p.id, fid)}
+                                  className={`px-2 py-0.5 rounded-md text-[10px] border cursor-pointer transition-colors ${
+                                    active
+                                      ? 'bg-[var(--accent-gold)] text-[#090C12] border-[var(--accent-gold)] font-bold'
+                                      : 'bg-black/40 border-white/10 text-[var(--text-secondary)] hover:border-[var(--border-gold)]/50'
+                                  }`}
+                                >
+                                  {meta.shortLabel}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            );
+          })()}
+
           {activeViewMode === 'cards' ? (
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3.5">
               {rosterCardEntries.map(({ player: p, cardData }) => (
@@ -610,37 +714,73 @@ export const RosterPage: React.FC = () => {
           </section>
 
           <section className="gm-panel p-4 space-y-3">
-            <h2 className="font-display text-lg font-bold text-[var(--text-primary)]">
-              本档退役名人堂与高挂球衣殿堂（Hall of Fame）
-            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-display text-lg font-bold text-[var(--text-primary)]">
+                本档退役名人堂与高挂球衣殿堂（Hall of Fame）
+              </h2>
+              <span className="text-[11px] text-[var(--text-muted)]">
+                本队已退役球衣：{(team.retiredJerseys ?? []).length} 件（实时悬吊于主场 3D 球馆穹顶）
+              </span>
+            </div>
+            {(team.retiredJerseys ?? []).length > 0 && (
+              <div className="flex flex-wrap gap-2 pb-1">
+                {(team.retiredJerseys ?? []).map((rj) => (
+                  <span
+                    key={`${rj.jersey}-${rj.playerName}`}
+                    className="px-2.5 py-1 rounded-lg bg-[var(--accent-gold-soft)]/50 border border-[var(--border-gold)] text-xs font-semibold text-[var(--accent-gold-hover)]"
+                  >
+                    🏛️ #{rj.jersey} {rj.playerName}（{rj.year}）
+                  </span>
+                ))}
+              </div>
+            )}
             {league.hallOfFame.length === 0 ? (
               <div className="rounded-xl bg-black/40 border border-white/10 p-6 text-center text-xs text-[var(--text-muted)]">
-                本档暂未有老将退役入选名人堂。随着跨赛季推进，37–40 岁功勋球星退役后将自动入选此殿堂并高挂退役球衣！
+                本档暂未有老将退役入选名人堂。随着跨赛季推进，37–40 岁功勋球星退役后将自动入选此殿堂并高挂退役球衣，也可前往「赛程 → 联盟年鉴」提前为功勋核心举办球衣退役仪式！
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
-                {league.hallOfFame.map((h) => (
-                  <div
-                    key={h.id}
-                    className="rounded-xl bg-[var(--accent-gold-soft)]/30 border border-[var(--border-gold)] p-3.5 space-y-1.5"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="font-semibold text-sm text-[var(--text-primary)]">
-                        {h.name} · #{h.jerseyRetired} 球衣退役
-                      </span>
-                      <span className="font-display text-lg font-bold text-[var(--accent-gold)]">
-                        巅峰 {h.peakOvr}
-                      </span>
+                {league.hallOfFame.map((h) => {
+                  const isOwnTeam = h.primaryTeamId === team.id;
+                  const alreadyRetired = (team.retiredJerseys ?? []).some(
+                    (r) => r.jersey === h.jerseyRetired
+                  );
+                  return (
+                    <div
+                      key={h.id}
+                      className="rounded-xl bg-[var(--accent-gold-soft)]/30 border border-[var(--border-gold)] p-3.5 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-sm text-[var(--text-primary)]">
+                          {h.name} · #{h.jerseyRetired} 球衣退役
+                        </span>
+                        <span className="font-display text-lg font-bold text-[var(--accent-gold)]">
+                          巅峰 {h.peakOvr}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-[var(--text-secondary)]">
+                        {h.retiredYear} 年退役 · {league.teams[h.primaryTeamId]?.name ?? h.primaryTeamId} ·{' '}
+                        {h.rings} 冠 · {h.allStars} 全明星 · {h.allNba} 最佳阵
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="font-mono-code text-[11px] text-[var(--accent-gold-hover)]">
+                          生涯场均：{h.careerPpg}分 / {h.careerRpg}板 / {h.careerApg}助（{h.seasonsPlayed}季）
+                        </div>
+                        {isOwnTeam && !alreadyRetired && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              retirePlayerJersey(h.jerseyRetired, h.name, h.englishName)
+                            }
+                            className="px-2 py-0.5 rounded bg-[var(--accent-gold)] text-[#090C12] text-[10px] font-bold cursor-pointer shrink-0"
+                          >
+                            挂上球馆穹顶
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    <div className="text-[11px] text-[var(--text-secondary)]">
-                      {h.retiredYear} 年退役 · {league.teams[h.primaryTeamId]?.name ?? h.primaryTeamId} ·{' '}
-                      {h.rings} 冠 · {h.allStars} 全明星 · {h.allNba} 最佳阵
-                    </div>
-                    <div className="font-mono-code text-[11px] text-[var(--accent-gold-hover)]">
-                      生涯场均：{h.careerPpg}分 / {h.careerRpg}板 / {h.careerApg}助（{h.seasonsPlayed}季）
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>

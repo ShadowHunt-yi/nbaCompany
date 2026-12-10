@@ -38,6 +38,7 @@ import {
   OFFENSE_SCHEME_LABELS,
   POSITION_ORDER,
 } from '@/engine/tacticsFit';
+import { getEraRulesProfile } from '@/engine/eraRules';
 import { useGameStore } from '@/store/useGameStore';
 import { CustomSelect } from '@/components/primitives/CustomSelect';
 import { CustomSlider } from '@/components/primitives/CustomSlider';
@@ -655,11 +656,18 @@ export const TacticsPage: React.FC = () => {
 
       {/* 3. 攻防战术体系与比赛专注配置 */}
       <section className="gm-panel p-4">
-        <div className="flex items-center gap-2 mb-3">
-          <SlidersHorizontal className="w-4 h-4 text-[var(--accent-gold)]" />
-          <h2 className="font-display text-lg font-bold text-[var(--text-primary)]">
-            战术体系、专注指令与回合节奏
-          </h2>
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <div className="flex items-center gap-2">
+            <SlidersHorizontal className="w-4 h-4 text-[var(--accent-gold)]" />
+            <h2 className="font-display text-lg font-bold text-[var(--text-primary)]">
+              战术体系、专注指令与回合节奏
+            </h2>
+          </div>
+          {getEraRulesProfile(league.seasonYear).illegalDefenseRule && (
+            <span className="px-2.5 py-1 rounded-lg bg-[#EB5E5E]/14 border border-[#EB5E5E]/40 text-[11px] font-medium text-[#FCA5A5]">
+              ⚠️ {league.capRules.seasonLabel} 非法防守规则生效中：禁止使用 2-3 区域联防
+            </span>
+          )}
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3">
@@ -678,7 +686,17 @@ export const TacticsPage: React.FC = () => {
             <CustomSelect
               size="sm"
               value={team.tactics.defenseScheme}
-              options={DEFENSE_OPTIONS}
+              options={DEFENSE_OPTIONS.map((opt) => {
+                const eraRules = getEraRulesProfile(league.seasonYear);
+                if (opt.value === 'zone-2-3' && eraRules.illegalDefenseRule) {
+                  return {
+                    ...opt,
+                    disabled: true,
+                    sublabel: '2001–02 前实行非法防守规则，联防禁用',
+                  };
+                }
+                return opt;
+              })}
               onChange={updateDefenseScheme}
             />
           </div>

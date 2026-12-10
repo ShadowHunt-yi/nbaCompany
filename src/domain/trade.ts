@@ -615,13 +615,15 @@ export function validateTrade(
         ? outgoingSalary - incomingMatchingSalary
         : 0;
 
-    // 计算该队专业模式下允许的最大接收薪资（2023 CBA 三档阶梯配平，与阻断判定口径 100% 对齐）
+    // 计算该队专业模式下允许的最大接收薪资（2023–24 起启用双土豪线约束；历史经典年代按传统帽上配平规则执行）
+    const hasDoubleApronCba = league.seasonYear >= 2024;
     let maxAllowedIncoming: number;
     const apronConstrained =
-      preTradeTier === 'first-apron' ||
-      preTradeTier === 'second-apron' ||
-      postTradeTier === 'first-apron' ||
-      postTradeTier === 'second-apron';
+      hasDoubleApronCba &&
+      (preTradeTier === 'first-apron' ||
+        preTradeTier === 'second-apron' ||
+        postTradeTier === 'first-apron' ||
+        postTradeTier === 'second-apron');
     const overCapMatch = getOverCapMaxIncoming(outgoingSalary, league.capRules.salaryCap);
     if (postTradePayroll <= league.capRules.salaryCap) {
       maxAllowedIncoming = Math.max(0, league.capRules.salaryCap - (currentPayroll - outgoingSalary));
@@ -689,10 +691,10 @@ export function validateTrade(
         });
       }
 
-      // 3. 薪资配平 & 土豪线档位校验
+      // 3. 薪资配平 & 土豪线档位校验（2023–24 及以后启用第一/第二土豪线；历史年代仅按传统帽上配平校验）
       const isOverCapAfter = postTradePayroll > league.capRules.salaryCap;
       if (isOverCapAfter && incomingMatchingSalary > 0) {
-        if (preTradeTier === 'second-apron' || postTradeTier === 'second-apron') {
+        if (hasDoubleApronCba && (preTradeTier === 'second-apron' || postTradeTier === 'second-apron')) {
           if (incomingMatchingSalary > outgoingSalary) {
             violations.push({
               ruleId: 'second-apron',
@@ -717,7 +719,7 @@ export function validateTrade(
               message: `${team.name}超第二土豪线，严禁聚合多名球员薪资配平接收合同。`,
             });
           }
-        } else if (preTradeTier === 'first-apron' || postTradeTier === 'first-apron') {
+        } else if (hasDoubleApronCba && (preTradeTier === 'first-apron' || postTradeTier === 'first-apron')) {
           if (incomingMatchingSalary > outgoingSalary) {
             violations.push({
               ruleId: 'first-apron',
@@ -763,8 +765,8 @@ export function validateTrade(
         }
       }
 
-      // 3.3 第二土豪线 7 年后自有首轮签冻结规则（CBA 2023：超第二土豪线球队禁止交易第 7 年自有首轮签）
-      if (preTradeTier === 'second-apron') {
+      // 3.3 第二土豪线 7 年后自有首轮签冻结规则（CBA 2023：仅 2023–24 及以后启用）
+      if (hasDoubleApronCba && preTradeTier === 'second-apron') {
         for (const pk of outgoingPicks) {
           if (
             pk.round === 1 &&
@@ -800,6 +802,7 @@ export function validateTrade(
         });
       }
       if (
+        hasDoubleApronCba &&
         safeCashOut > 0 &&
         (preTradeTier === 'second-apron' || postTradeTier === 'second-apron')
       ) {
@@ -853,7 +856,7 @@ export function validateTrade(
             severity: 'blocking',
             message: `${team.name}尝试使用 ${formatMoney(tpeUsed)} 交易特例，但当前未过期最大可用 TPE 仅为 ${formatMoney(availableTpe)}。`,
           });
-        } else if (preTradeTier === 'first-apron' || preTradeTier === 'second-apron') {
+        } else if (hasDoubleApronCba && (preTradeTier === 'first-apron' || preTradeTier === 'second-apron')) {
           violations.push({
             ruleId: 'traded-player-exception',
             teamId: team.id,

@@ -9,11 +9,13 @@ import {
   type OffenseScheme,
   type PickProtection,
   type Player,
+  type PlayoffSeriesGamePlan,
   type Position,
   type TeamCoach,
   type TeamStaff,
   type TradeProposal,
   type TradeTeamAssets,
+  type TrainingFocus,
   addDaysIsoDate,
   executeTrade,
   formatMoney,
@@ -36,9 +38,15 @@ import {
 } from '@/engine/simEngine';
 import {
   advanceMentorships,
+  applyPlayoffSeriesGamePlan,
   draftAndStartNextSeason,
   recordSinglePlayoffGame,
 } from '@/engine/seasonLifecycle';
+import {
+  accumulateAllTimeCareerStats,
+  buildInitialAllTimeCareerStats,
+} from '@/engine/allTimeRecords';
+import { TRAINING_FOCUS_CATALOG } from '@/engine/playerDevelopment';
 import {
   executeFreeAgentSigning,
   runDraftLottery,
@@ -70,7 +78,13 @@ import {
 } from '@/engine/draftRoom';
 import { createLegendsFantasyLeague } from '@/engine/legendsFantasy';
 import { createEraLeagueState, createRandomNbaUniverse } from '@/engine/eraGenerator';
+import { getEraRulesProfile } from '@/engine/eraRules';
 import { ensureStarEraTimelineLoaded } from '@/data/eraComparison';
+import {
+  ensureEraSnapshotLoaded,
+  ensureHistoricalDraftClassesLoaded,
+  PRESET_ERA_YEARS,
+} from '@/data/eraSnapshotLoader';
 import { soundEngine } from '@/audio/soundEngine';
 import {
   resetSimWorker,
@@ -230,6 +244,7 @@ function normalizeLoadedLeague(raw: LeagueState): LeagueState {
       })),
       championshipYears: t.championshipYears ?? [],
       retiredLegendNames: t.retiredLegendNames ?? [],
+      retiredJerseys: t.retiredJerseys ?? [],
       exceptions: {
         ...t.exceptions,
         tpes: t.exceptions?.tpes ?? [],
@@ -261,6 +276,10 @@ function normalizeLoadedLeague(raw: LeagueState): LeagueState {
     leagueNews: raw.leagueNews ?? [],
     hallOfFame: raw.hallOfFame ?? [],
     records: raw.records ?? structuredClone(DEFAULT_LEAGUE_RECORDS),
+    allTimeCareerStats:
+      raw.allTimeCareerStats && Object.keys(raw.allTimeCareerStats).length > 0
+        ? raw.allTimeCareerStats
+        : buildInitialAllTimeCareerStats(fixedPlayers, raw.seasonYear),
     allStarRosters: raw.allStarRosters ?? null,
     allNbaTeams: raw.allNbaTeams ?? null,
     draftRoom: raw.draftRoom ?? null,
@@ -400,6 +419,17 @@ interface GameStoreState {
   hireScout: (scout: TeamStaff['headScout']) => void;
   assignMentorship: (mentorId: string, menteeId: string, targetBadgeId: string) => void;
   removeMentorship: (id: string) => void;
+  setPlayerTrainingFocus: (playerId: string, focus: TrainingFocus) => void;
+  togglePlayerGLeague: (playerId: string) => void;
+  setPlayoffSeriesGamePlan: (
+    seriesId: string,
+    patch: Partial<PlayoffSeriesGamePlan>
+  ) => void;
+  retirePlayerJersey: (
+    jersey: number,
+    playerName: string,
+    englishName?: string
+  ) => void;
   resolveInboxAction: (messageId: string, actionId: string) => void;
   updateTeamPace: (pace: number) => void;
   updateRotationMinute: (playerId: string, minutes: number) => void;
@@ -585,10 +615,19 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     const cleanGm = config.gmName.trim() || '总经理';
     let freshLeague: LeagueState;
     if (config.universe === 'era') {
-      await ensureStarEraTimelineLoaded();
-      freshLeague = createEraLeagueState(config.startYear ?? 1991, config.teamId);
+      const targetStartYear = config.startYear ?? 1991;
+      await Promise.all([
+        ensureEraSnapshotLoaded(targetStartYear),
+        ensureStarEraTimelineLoaded(),
+        ensureHistoricalDraftClassesLoaded(),
+      ]);
+      freshLeague = createEraLeagueState(targetStartYear, config.teamId);
     } else if (config.universe === 'random-year') {
-      await ensureStarEraTimelineLoaded();
+      await Promise.all([
+        ...PRESET_ERA_YEARS.map((y) => ensureEraSnapshotLoaded(y)),
+        ensureStarEraTimelineLoaded(),
+        ensureHistoricalDraftClassesLoaded(),
+      ]);
       freshLeague = createRandomNbaUniverse(config.teamId, 'random-year', config.seed);
     } else if (config.universe === 'parallel-chaos') {
       freshLeague = createRandomNbaUniverse(config.teamId, 'parallel-chaos', config.seed);
@@ -1254,6 +1293,12 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   updateDefenseScheme: (scheme) =>
     set((state) => {
       if (state.simProgress) return state;
+      const eraRules = getEraRulesProfile(state.league.seasonYear);
+      if (scheme === 'zone-2-3' && eraRules.illegalDefenseRule) {
+        return {
+          lastNotice: `当前处于 ${eraRules.seasonLabel} 非法防守时代（2001–02 前联防未合法化），禁止切换 2-3 区域联防！`,
+        };
+      }
       const tid = state.league.userTeamId;
       const team = state.league.teams[tid];
       return {
@@ -2189,10 +2234,20 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     const away = state.league.teams[awayId];
     const homeRoster = Object.values(state.league.players).filter((p) => p.teamId === homeId);
     const awayRoster = Object.values(state.league.players).filter((p) => p.teamId === awayId);
+    const userIsHome = homeId === state.league.userTeamId;
+    const userIsAway = awayId === state.league.userTeamId;
+    const effectiveHome =
+      userIsHome && s.userGamePlan
+        ? applyPlayoffSeriesGamePlan(home, homeRoster, s.userGamePlan)
+        : home;
+    const effectiveAway =
+      userIsAway && s.userGamePlan
+        ? applyPlayoffSeriesGamePlan(away, awayRoster, s.userGamePlan)
+        : away;
     const sim = simulateFullGame(
       `${s.id}-g${gameNo}`,
-      home,
-      away,
+      effectiveHome,
+      effectiveAway,
       homeRoster,
       awayRoster,
       (Date.now() + gameNo * 97) % 100000,
@@ -2201,6 +2256,153 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     );
     get().commitPlayoffSimResult(seriesId, sim);
     set({ quickSimResult: sim });
+  },
+
+  setPlayerTrainingFocus: (playerId, focus) => {
+    let changed = false;
+    set((state) => {
+      const p = state.league.players[playerId];
+      if (!p || p.teamId !== state.league.userTeamId) return state;
+      changed = true;
+      const meta = TRAINING_FOCUS_CATALOG[focus];
+      return {
+        league: {
+          ...state.league,
+          players: {
+            ...state.league.players,
+            [playerId]: { ...p, trainingFocus: focus },
+          },
+        },
+        lastNotice: `已为 ${p.name} 设定休赛期专项养成方向：「${meta.label}」（${meta.desc}）`,
+      };
+    });
+    if (changed) get().triggerAutoSave();
+  },
+
+  togglePlayerGLeague: (playerId) => {
+    let changed = false;
+    set((state) => {
+      const p = state.league.players[playerId];
+      if (!p || p.teamId !== state.league.userTeamId) return state;
+      if (!p.inGLeague && p.age > 24) {
+        return {
+          lastNotice: `❌ ${p.name} 已满 ${p.age} 岁，仅 24 岁及以下年轻新秀可下放发展联盟（G-League）带薪练级。`,
+        };
+      }
+      changed = true;
+      const nextVal = !p.inGLeague;
+      return {
+        league: {
+          ...state.league,
+          players: {
+            ...state.league.players,
+            [playerId]: { ...p, inGLeague: nextVal },
+          },
+        },
+        lastNotice: nextVal
+          ? `已将 ${p.name} 下放至 G-League 发展联盟：保证场均 28+ 分钟实战球权，大幅加速休赛期 OVR 与徽章成长！`
+          : `已从 G-League 召回 ${p.name} 重返一队大名单！`,
+      };
+    });
+    if (changed) get().triggerAutoSave();
+  },
+
+  setPlayoffSeriesGamePlan: (seriesId, patch) => {
+    let changed = false;
+    set((state) => {
+      const po = state.league.playoffs;
+      if (!po) return state;
+      const target = po.series.find((x) => x.id === seriesId);
+      if (!target || target.winnerId) return state;
+      const prevPlan: PlayoffSeriesGamePlan = target.userGamePlan ?? {
+        rotationTightness: 'normal-9',
+        defensiveAdjustment: 'standard',
+        paceAdjustment: 'normal',
+      };
+      const nextPlan: PlayoffSeriesGamePlan = { ...prevPlan, ...patch };
+      changed = true;
+      return {
+        league: {
+          ...state.league,
+          playoffs: {
+            ...po,
+            series: po.series.map((s) =>
+              s.id === seriesId ? { ...s, userGamePlan: nextPlan } : s
+            ),
+          },
+        },
+        lastNotice: `季后赛系列赛棋局已更新：轮换 ${
+          nextPlan.rotationTightness === 'star-7'
+            ? '7人死操核心'
+            : nextPlan.rotationTightness === 'tight-8'
+              ? '8人精简'
+              : '9人标准'
+        } · 防守 ${
+          nextPlan.defensiveAdjustment === 'box-and-one'
+            ? 'Box-and-1 夹击'
+            : nextPlan.defensiveAdjustment === 'switch-hunt'
+              ? '无限换防追打'
+              : nextPlan.defensiveAdjustment === 'pack-paint'
+                ? '收缩筑墙'
+                : '常规'
+        } · 节奏 ${
+          nextPlan.paceAdjustment === 'grind-slow'
+            ? '半场降速磨阵地'
+            : nextPlan.paceAdjustment === 'push-tempo'
+              ? '提速跑轰拖垮对手'
+              : '常规'
+        }`,
+      };
+    });
+    if (changed) get().triggerAutoSave();
+  },
+
+  retirePlayerJersey: (jersey, playerName, englishName) => {
+    let retired = false;
+    set((state) => {
+      const tid = state.league.userTeamId;
+      const team = state.league.teams[tid];
+      if (!team) return state;
+      const existing = team.retiredJerseys ?? [];
+      if (existing.some((r) => r.jersey === jersey)) {
+        return { lastNotice: `#${jersey} 号球衣已在本队球馆穹顶退役悬挂，无需重复举办仪式。` };
+      }
+      retired = true;
+      const nextRecord = {
+        jersey,
+        playerName,
+        englishName,
+        year: state.league.seasonYear,
+      };
+      soundEngine.playDraftChime();
+      return {
+        league: {
+          ...state.league,
+          teams: {
+            ...state.league.teams,
+            [tid]: {
+              ...team,
+              retiredJerseys: [...existing, nextRecord],
+              retiredLegendNames: team.retiredLegendNames.includes(playerName)
+                ? team.retiredLegendNames
+                : [...team.retiredLegendNames, playerName],
+            },
+          },
+          leagueNews: [
+            {
+              id: `news-jersey-retire-${tid}-${jersey}-${Date.now()}`,
+              date: state.league.currentDate,
+              category: 'retirement' as const,
+              headline: `🏛️ 球衣退役仪式！${team.city}${team.name} 正式将 ${playerName} 的 #${jersey} 号球衣高挂穹顶！`,
+              detail: `#${jersey} 号已永久封存不再分配给未来新秀，并将在主场 3D SimCast 球馆穹顶横梁永久展示！`,
+            },
+            ...state.league.leagueNews,
+          ].slice(0, 40),
+        },
+        lastNotice: `🏛️ 球衣退役仪式完成！${playerName} 的 #${jersey} 号球衣已永久封存并高挂主场 3D 球馆穹顶！`,
+      };
+    });
+    if (retired) get().triggerAutoSave();
   },
 
   commitPlayoffSimResult: (seriesId, sim) => {
@@ -2668,7 +2870,20 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
           : '';
 
       const recUpdate = updateRecordsFromSim(state.league.records, sim, newDate);
-      let nextNews = [...recUpdate.brokenNews, ...state.league.leagueNews];
+      const allTimeUpdate = accumulateAllTimeCareerStats(
+        {
+          players: nextPlayers,
+          seasonYear: state.league.seasonYear,
+          allTimeCareerStats: state.league.allTimeCareerStats,
+        },
+        sim,
+        newDate
+      );
+      let nextNews = [
+        ...allTimeUpdate.milestoneNews,
+        ...recUpdate.brokenNews,
+        ...state.league.leagueNews,
+      ];
       let nextAllStar = state.league.allStarRosters;
       let nextBuyout = state.league.buyoutPool;
 
@@ -2718,6 +2933,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
           teams: nextTeams,
           players: nextPlayers,
           records: recUpdate.records,
+          allTimeCareerStats: allTimeUpdate.nextLedger,
           allStarRosters: nextAllStar,
           buyoutPool: nextBuyout,
           buyoutMarketOpened: nextBuyoutOpened,

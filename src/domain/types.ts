@@ -139,6 +139,41 @@ export type DefenseScheme =
 export type OffenseFocus = 'balanced' | 'attack-paint' | 'shoot-threes' | 'feed-star';
 export type DefenseFocus = 'balanced' | 'protect-paint' | 'run-off-three' | 'full-court-press';
 
+export type TrainingFocus =
+  | 'balanced'
+  | 'shooting'
+  | 'finishing'
+  | 'playmaking'
+  | 'defense'
+  | 'rebounding'
+  | 'athleticism';
+
+export interface PlayoffSeriesGamePlan {
+  rotationTightness: 'normal-9' | 'tight-8' | 'star-7';
+  defensiveAdjustment: 'standard' | 'box-and-one' | 'switch-hunt' | 'pack-paint';
+  paceAdjustment: 'normal' | 'grind-slow' | 'push-tempo';
+}
+
+export interface RetiredJerseyRecord {
+  jersey: number;
+  playerName: string;
+  englishName?: string;
+  year: number;
+}
+
+export interface AllTimePlayerLedgerEntry {
+  playerId: string;
+  name: string;
+  englishName: string;
+  teamId: string;
+  pts: number;
+  reb: number;
+  ast: number;
+  tpm: number;
+  blk: number;
+  active: boolean;
+}
+
 export interface Player {
   id: string;
   name: string;                 // 中文常用名
@@ -183,6 +218,10 @@ export interface Player {
   eraVersionTag?: string;
   /** 历史真实赛季统计基线与开源数据出处（FiveThirtyEight CC-BY 4.0 / NBA Stats） */
   historicalBaseline?: PlayerHistoricalBaseline;
+  /** 专项养成训练方向（作用于休赛期定向属性增长与新徽章突破觉醒） */
+  trainingFocus?: TrainingFocus;
+  /** 是否下放发展联盟（G-League / 双向培养：确保 24 岁以下新秀获得稳定 30 分钟成长经验） */
+  inGLeague?: boolean;
 }
 
 export interface PlayerHistoricalBaseline {
@@ -345,6 +384,8 @@ export interface Team {
   tactics: TeamTactics;
   franchiseSummary: string;
   retiredLegendNames: string[];
+  /** 本档总经理亲手退役的功勋球衣号码（锁定该号不被新秀复用，并挂入 3D 球馆穹顶！） */
+  retiredJerseys?: RetiredJerseyRecord[];
 }
 
 export type HistoricalEra =
@@ -451,6 +492,10 @@ export interface PlayoffSeries {
   lowerWins: number;
   winnerId?: string;
   gameLogs?: PlayoffGameLog[];
+  /** 季后赛 7 场系列赛玩家针对性棋局布置（缩减轮换 / 防守变阵 / 节奏压制） */
+  userGamePlan?: PlayoffSeriesGamePlan;
+  /** AI 对手主帅基于上一场 Box Score 生成的真实反制情报与临场应对 */
+  aiCounterNote?: string;
   /** 系列赛全勤累积数据（用于真实评选系列赛/总决赛 MVP，杜绝单场爆发抢走 FMVP） */
   seriesPlayerStats?: Record<
     string,
@@ -692,6 +737,8 @@ export interface LeagueState {
   leagueNews: LeagueNewsItem[];
   hallOfFame: RetiredLegendRecord[];
   records: LeagueRecords;
+  /** 全联盟历史总榜累计账本（常规赛逐场实时累加，驱动历史得分/篮板/助攻/三分/盖帽总榜追逐！） */
+  allTimeCareerStats?: Record<string, AllTimePlayerLedgerEntry>;
   allStarRosters: AllStarRosters | null;
   allNbaTeams: AllNbaRoster | null;
   draftRoom: DraftRoomState | null;

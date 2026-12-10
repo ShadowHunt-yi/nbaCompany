@@ -12,6 +12,7 @@ import {
   type Team,
 } from '@/domain';
 import { createBadge } from '@/data/cbaConstants';
+import { getEraRulesProfile } from './eraRules';
 
 export type SigningMethod =
   | 'cap-space'
@@ -504,6 +505,7 @@ export function evaluateFreeAgentSigning(
   }
 
   if (method === 'taxpayer-mle') {
+    const eraRules = getEraRulesProfile(league.seasonYear);
     if (team.hardCappedAtFirstApron && payroll + ask > league.capRules.firstApron) {
       return {
         ok: false,
@@ -511,7 +513,7 @@ export function evaluateFreeAgentSigning(
         effectiveSalary: ask,
       };
     }
-    if (tier === 'second-apron' || payroll + ask > league.capRules.secondApron) {
+    if (eraRules.doubleApronCba && (tier === 'second-apron' || payroll + ask > league.capRules.secondApron)) {
       return {
         ok: false,
         reason: `超过第二土豪线禁用迷你中产特例！`,

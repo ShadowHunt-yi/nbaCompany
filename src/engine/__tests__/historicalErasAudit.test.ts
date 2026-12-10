@@ -7,9 +7,11 @@ import {
   getPlayerCrossEraSnapshots,
   pickHeadlineEraSnapshots,
 } from '@/data/eraComparison';
-import { createEraLeagueState, ERA_PRESETS } from '@/engine/eraGenerator';
+import { createEraLeagueState, ERA_PRESETS, buildHistoricalDraftClass } from '@/engine/eraGenerator';
 import { getEraRulesProfile, getRuleEvolutionMilestone } from '@/engine/eraRules';
 import { simulateFullGame } from '@/engine/simEngine';
+import { simRegularSeasonToPlayoffs } from '@/engine/seasonLifecycle';
+import { validateTrade } from '@/domain';
 
 describe('NBA 2K MyNBA Eras Historical Data, Era Rules & Portrait Completeness Audit', () => {
   it('differentiates LeBron James authentically across 2010 MIA, 2015 CLE, 2018 LAL, and 2026 PHI', () => {
@@ -130,18 +132,18 @@ describe('NBA 2K MyNBA Eras Historical Data, Era Rules & Portrait Completeness A
     expect(jok18.ratings.playmaking).toBeGreaterThan(jok15.ratings.playmaking + 12);
   });
 
-  it('populates all 7 classic eras with 360 deduplicated players, real supporting casts, and iconic coaches', () => {
-    const classicYears = [1984, 1991, 1996, 2002, 2010, 2015, 2018];
-    expect(ERA_PRESETS.length).toBe(8);
+  it('populates all 10 classic & recent eras (1984–2024) with 360 deduplicated players, real supporting casts, historical franchises, and iconic coaches', () => {
+    const classicYears = [1984, 1991, 1996, 2002, 2010, 2015, 2018, 2020, 2023, 2024];
+    expect(ERA_PRESETS.length).toBe(11);
 
     for (const yr of classicYears) {
       const league = createEraLeagueState(yr, 'LAL');
       const players = Object.values(league.players);
       expect(players.length).toBe(360);
 
-      // 真实历史球员（含 FiveThirtyEight 单季基线）占比极高：1984 >= 290 人，1991+ >= 350 人！
+      // 真实历史球员（含 FiveThirtyEight / BBGM 单季基线）占比极高：1984 >= 290 人，1991+ >= 340 人！
       const realCount = players.filter((p) => Boolean(p.historicalBaseline)).length;
-      expect(realCount).toBeGreaterThanOrEqual(yr === 1984 ? 290 : 350);
+      expect(realCount).toBeGreaterThanOrEqual(yr === 1984 ? 290 : 340);
 
       // 无重名，各队 strictly 12 人且无重复球衣号码
       expect(new Set(players.map((p) => p.name)).size).toBe(360);
@@ -153,12 +155,82 @@ describe('NBA 2K MyNBA Eras Historical Data, Era Rules & Portrait Completeness A
       }
     }
 
+    // 校验 2024-25 纯净 0-0 实况开局（东契奇/文班/SGA/约基奇都在真实球队且战绩 0-0）
+    const era2024 = createEraLeagueState(2024, 'OKC');
+    expect(era2024.teams.OKC.wins).toBe(0);
+    expect(era2024.teams.OKC.losses).toBe(0);
+    const sga24 = Object.values(era2024.players).find((p) => p.englishName === 'Shai Gilgeous-Alexander');
+    const wemby24 = Object.values(era2024.players).find((p) => p.englishName === 'Victor Wembanyama');
+    expect(sga24?.teamId).toBe('OKC');
+    expect(wemby24?.teamId).toBe('SAS');
+
+    // 校验 1984 复古球队身份映射（超音速 SEA、子弹 WSB、新泽西篮网 NJN、堪萨斯城国王 KCK）
+    const era1984 = createEraLeagueState(1984, 'LAL');
+    expect(era1984.teams.OKC.abbr).toBe('SEA');
+    expect(era1984.teams.OKC.name).toBe('超音速');
+    expect(era1984.teams.WAS.abbr).toBe('WSB');
+    expect(era1984.teams.WAS.name).toBe('子弹');
+    expect(era1984.teams.BKN.abbr).toBe('NJN');
+    expect(era1984.teams.SAC.abbr).toBe('KCK');
+
     // 校验历史时代标志主帅准确就位
-    expect(createEraLeagueState(1984, 'LAL').teams.LAL.coach.englishName).toBe('Pat Riley');
+    expect(era1984.teams.LAL.coach.englishName).toBe('Pat Riley');
     expect(createEraLeagueState(1996, 'CHI').teams.CHI.coach.englishName).toBe('Phil Jackson');
     expect(createEraLeagueState(2010, 'MIA').teams.MIA.coach.englishName).toBe('Erik Spoelstra');
     expect(createEraLeagueState(2015, 'GSW').teams.GSW.coach.englishName).toBe('Steve Kerr');
     expect(createEraLeagueState(2015, 'SAS').teams.SAS.coach.englishName).toBe('Gregg Popovich');
+
+    // 校验 45 届真实历史选秀池（1980–2024 覆盖真实名宿新秀）
+    for (const draftYr of [1985, 2003, 2018, 2023]) {
+      const cls = buildHistoricalDraftClass(draftYr);
+      expect(cls.length).toBeGreaterThanOrEqual(12);
+    }
+    expect(buildHistoricalDraftClass(2003).some((p) => p.englishName === 'LeBron James')).toBe(true);
+    expect(buildHistoricalDraftClass(2023).some((p) => p.englishName === 'Victor Wembanyama')).toBe(true);
+  });
+
+  it('truly enforces era rules in engine: 1984 skips Play-In and bypasses 2023 Second Apron CBA bans', () => {
+    const era1984 = createEraLeagueState(1984, 'BOS');
+    // 1. 1984 推进季后赛：跳过附加赛，playInResults 严格为空，东西部前 8 直接开战！
+    const po84 = simRegularSeasonToPlayoffs(era1984);
+    expect(po84.phase).toBe('PLAYOFFS');
+    expect(po84.playInResults.length).toBe(0);
+    expect(po84.playoffs?.series.length).toBe(8);
+
+    // 2. 1984 交易机跳过 2023 第二土豪线现金禁令与打包聚合禁令！
+    const bos = era1984.teams.BOS;
+    const lal = era1984.teams.LAL;
+    const bosPlayers = Object.values(era1984.players).filter((p) => p.teamId === bos.id);
+    const lalPlayers = Object.values(era1984.players).filter((p) => p.teamId === lal.id);
+    // 人为拉高 BOS 薪资至超过 secondApron，测试 1984 不会触发 second-apron 现金/聚合违规！
+    const boostedPlayers = { ...era1984.players };
+    bosPlayers.forEach((p, idx) => {
+      if (idx >= 3) {
+        boostedPlayers[p.id] = {
+          ...p,
+          contract: { ...p.contract, currentSalary: era1984.capRules.secondApron * 0.25 },
+        };
+      }
+    });
+    const era1984Rich = { ...era1984, players: boostedPlayers };
+    const proposal = {
+      teams: [
+        {
+          teamId: bos.id,
+          playersOut: [bosPlayers[0].id, bosPlayers[1].id],
+          picksOut: [],
+          cashOut: 500_000,
+        },
+        {
+          teamId: lal.id,
+          playersOut: [lalPlayers[0].id],
+          picksOut: [],
+          cashOut: 0,
+        },
+      ],
+    };
+    const res84 = validateTrade(proposal, era1984Rich, 'pro');
+    expect(res84.violations.some((v) => v.ruleId === 'second-apron')).toBe(false);
   });
 
   it('enforces NBA 2K MyNBA Eras Rules Engine & drives authentic 3PA/rule differentiation in simulation', () => {

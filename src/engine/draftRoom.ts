@@ -726,11 +726,12 @@ export function executeDraftRoomPick(
     };
   }
 
-  const existingJerseys = new Set(
-    Object.values(league.players)
+  const existingJerseys = new Set([
+    ...Object.values(league.players)
       .filter((p) => p.teamId === teamId)
-      .map((p) => p.jersey)
-  );
+      .map((p) => p.jersey),
+    ...(league.teams[teamId]?.retiredJerseys ?? []).map((r) => r.jersey),
+  ]);
   const rookie = buildRookiePlayer(
     chosen,
     teamId,

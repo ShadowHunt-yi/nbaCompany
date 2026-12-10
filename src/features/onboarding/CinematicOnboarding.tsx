@@ -35,6 +35,10 @@ import {
 } from '@/engine/eraGenerator';
 import { getEraRulesProfile } from '@/engine/eraRules';
 import { ensureStarEraTimelineLoaded } from '@/data/eraComparison';
+import {
+  ensureEraSnapshotLoaded,
+  ensureHistoricalDraftClassesLoaded,
+} from '@/data/eraSnapshotLoader';
 import { createLegendsFantasyLeague } from '@/engine/legendsFantasy';
 import { useGameStore, type NewDynastyConfig } from '@/store/useGameStore';
 import { injectTeamTheme } from '@/design/themeInjector';
@@ -102,17 +106,21 @@ export const CinematicOnboarding: React.FC<CinematicOnboardingProps> = ({
   const [loadSaveError, setLoadSaveError] = useState<string | null>(null);
   const [timelineReadyTick, setTimelineReadyTick] = useState(0);
 
-  // 当用户浏览历史时代模式时，后台按需预加载 146 标志球星逐年档案，确保自选任意年份预览也精确还原真实球星数据
+  // 当用户浏览历史时代模式时，按需懒加载当前所选单个年代数据包 + 172 球星时间轴 + 45 届历史选秀池（首屏 0 字节预载！）
   useEffect(() => {
     if (universe !== 'era' && universe !== 'random-year') return;
     let active = true;
-    void ensureStarEraTimelineLoaded().then(() => {
+    void Promise.all([
+      ensureEraSnapshotLoaded(eraYear),
+      ensureStarEraTimelineLoaded(),
+      ensureHistoricalDraftClassesLoaded(),
+    ]).then(() => {
       if (active) setTimelineReadyTick((v) => v + 1);
     });
     return () => {
       active = false;
     };
-  }, [universe]);
+  }, [universe, eraYear]);
 
   // 冷启动及每次关闭存档管理弹窗时，实时同步 IndexedDB 本地存档列表（删除存档后不再显示失效的「继续上次王朝」）
   useEffect(() => {
@@ -474,9 +482,17 @@ export const CinematicOnboarding: React.FC<CinematicOnboardingProps> = ({
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
             {/* 1. 2026-27 现代真实联盟 */}
-            <button
-              type="button"
+            <div
+              role="button"
+              tabIndex={0}
               onClick={() => setUniverse('modern')}
+              onKeyDown={(e) => {
+                if (e.target !== e.currentTarget) return;
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setUniverse('modern');
+                }
+              }}
               className={`rounded-2xl p-5 text-left transition-all cursor-pointer backdrop-blur-xl border ${
                 universe === 'modern'
                   ? 'bg-[#181512]/90 border-[var(--accent-gold)] shadow-[0_0_28px_rgba(212,175,55,0.22)]'
@@ -495,7 +511,29 @@ export const CinematicOnboarding: React.FC<CinematicOnboardingProps> = ({
               <p className="text-xs leading-6 text-[var(--text-secondary)] m-0">
                 完整收录 2026–27 赛季 30 支球队 360 名真实球员与最新交易格局（东契奇入主湖人、乔治加盟凯尔特人、字母哥联手热火），严格对照 $164.96M 工资帽与两道土豪线。
               </p>
-            </button>
+              <div
+                className="mt-3 pt-2.5 border-t border-white/10 flex flex-wrap items-center justify-between gap-2"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <span className="text-[10px] text-[var(--text-muted)]">
+                  偏爱「零幻想·100% 真实赛季 0–0 开局」？
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUniverse('era');
+                    setEraYear(2024);
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] border cursor-pointer transition-colors ${
+                    universe === 'era' && eraYear === 2024
+                      ? 'bg-[#3FD085] text-[#05070B] border-[#3FD085] font-bold'
+                      : 'bg-white/[0.06] border-[#3FD085]/45 text-[#6EE7A8] hover:bg-[#3FD085]/20'
+                  }`}
+                >
+                  切至 2024–25 实况纯净 0–0 开局
+                </button>
+              </div>
+            </div>
 
             {/* 2. 历史经典时代 / 1980-2026 任意年份 */}
             <div
@@ -573,7 +611,7 @@ export const CinematicOnboarding: React.FC<CinematicOnboardingProps> = ({
                     {previewEraRules.eraNameZh} · {previewEraRules.seasonLabel} 时代规则
                   </span>
                   <span className="font-mono-code text-[var(--text-muted)]">
-                    FiveThirtyEight CC-BY 4.0 真实历年基线
+                    FiveThirtyEight + BBGM 真实历年基线（1980–2025 · 45 届真实选秀）
                   </span>
                 </div>
                 <div className="flex flex-wrap gap-1">

@@ -31,7 +31,9 @@ import {
 } from './livingLeague';
 import { createDraftRoomWithPicks, executeDraftRoomPick, generateModernProspectClass } from './draftRoom';
 import { buildHistoricalDraftClass } from './eraGenerator';
-import { getRuleEvolutionMilestone } from './eraRules';
+import { getEraRulesProfile, getRuleEvolutionMilestone } from './eraRules';
+import { computeDirectedOffseasonDevelopment } from './playerDevelopment';
+import { syncRetiredStatusToAllTimeLedger } from './allTimeRecords';
 import { canPlayerPlaySlot } from './tacticsFit';
 
 export { advanceMentorships };
@@ -290,10 +292,22 @@ export function simRegularSeasonToPlayoffs(league: LeagueState): LeagueState {
     };
   };
 
-  const eastPI = resolveConfPlayIn('East', eastSorted);
-  const westPI = resolveConfPlayIn('West', westSorted);
-  const eastTop8 = eastPI.top8;
-  const westTop8 = westPI.top8;
+  const eraRules = getEraRulesProfile(league.seasonYear);
+  let eastTop8: Team[];
+  let westTop8: Team[];
+  let playInResults: LeagueState['playInResults'];
+  if (eraRules.playInEnabled) {
+    const eastPI = resolveConfPlayIn('East', eastSorted);
+    const westPI = resolveConfPlayIn('West', westSorted);
+    eastTop8 = eastPI.top8;
+    westTop8 = westPI.top8;
+    playInResults = [westPI.result, eastPI.result];
+  } else {
+    // 2020–21 之前经典年代无季后赛附加赛：东西部常规赛前 8 名直接晋级季后赛首轮！
+    eastTop8 = eastSorted.slice(0, 8);
+    westTop8 = westSorted.slice(0, 8);
+    playInResults = [];
+  }
 
   const pairings: Array<[number, number]> = [
     [0, 7],
@@ -335,7 +349,7 @@ export function simRegularSeasonToPlayoffs(league: LeagueState): LeagueState {
     teams: nextTeams,
     players: nextPlayers,
     schedule: nextSchedule,
-    playInResults: [westPI.result, eastPI.result],
+    playInResults,
     playoffs: {
       seasonYear: league.seasonYear,
       currentRound: 1,
@@ -503,6 +517,96 @@ function advanceBracketIfRoundComplete(
 }
 
 /**
+ * 将季后赛 7 场系列赛的针对性棋局布置（缩减轮换 / Box-and-1 / 护框收缩 / 节奏调控）实时映射为本场生效的临时战术快照
+ */
+export function applyPlayoffSeriesGamePlan(
+  team: Team,
+  roster: Player[],
+  plan?: PlayoffSeries['userGamePlan']
+): Team {
+  if (!plan) return team;
+  let nextTactics = { ...team.tactics };
+
+  // 1. 季后赛缩减轮换（8人铁血 / 7人死操主力：把板凳时间压缩给前 7–8 名核心）
+  if (plan.rotationTightness !== 'normal-9') {
+    const sorted = [...roster]
+      .filter((p) => !p.injury || p.injury.playable)
+      .sort((a, b) => b.ovr - a.ovr);
+    const keepCount = plan.rotationTightness === 'star-7' ? 7 : 8;
+    const minsPreset =
+      keepCount === 7 ? [41, 39, 38, 36, 34, 28, 24] : [39, 37, 36, 34, 32, 24, 20, 18];
+    const tightRot: Record<string, number> = {};
+    sorted.forEach((p, idx) => {
+      tightRot[p.id] = idx < keepCount ? minsPreset[idx] ?? 18 : 0;
+    });
+    nextTactics = { ...nextTactics, rotationMinutes: tightRot };
+  }
+
+  // 2. 防守针对变阵
+  if (plan.defensiveAdjustment === 'box-and-one') {
+    nextTactics = {
+      ...nextTactics,
+      defensiveMatchup: { ...nextTactics.defensiveMatchup, doubleTeamStar: true },
+    };
+  } else if (plan.defensiveAdjustment === 'pack-paint') {
+    nextTactics = {
+      ...nextTactics,
+      defenseScheme: 'pack-paint',
+      defenseFocus: 'protect-paint',
+    };
+  } else if (plan.defensiveAdjustment === 'switch-hunt') {
+    nextTactics = {
+      ...nextTactics,
+      offenseFocus: 'feed-star',
+    };
+  }
+
+  // 3. 节奏调控
+  if (plan.paceAdjustment === 'grind-slow') {
+    nextTactics = { ...nextTactics, pace: Math.max(38, nextTactics.pace - 12) };
+  } else if (plan.paceAdjustment === 'push-tempo') {
+    nextTactics = { ...nextTactics, pace: Math.min(92, nextTactics.pace + 12) };
+  }
+
+  return { ...team, tactics: nextTactics };
+}
+
+/**
+ * AI 对手主帅基于刚结束的一场季后赛 Box Score 与分差生成下一战（G2–G7）真实反制情报！
+ */
+function buildAiSeriesCounterNote(
+  series: PlayoffSeries,
+  sim: FullGameSimulation,
+  userTeamId: string,
+  teams: Record<string, Team>
+): string | undefined {
+  if (series.higherSeedId !== userTeamId && series.lowerSeedId !== userTeamId) return undefined;
+  if (series.higherWins >= 4 || series.lowerWins >= 4) return undefined;
+  const oppId = series.higherSeedId === userTeamId ? series.lowerSeedId : series.higherSeedId;
+  const oppTeam = teams[oppId];
+  const userIsHome = sim.homeTeamId === userTeamId;
+  const userScore = userIsHome ? sim.homeScore : sim.awayScore;
+  const oppScore = userIsHome ? sim.awayScore : sim.homeScore;
+
+  const userLines = Object.values(sim.finalBoxScore).filter((b) => b.teamId === userTeamId);
+  const topUser = [...userLines].sort((a, b) => b.pts - a.pts)[0];
+  const userTpa = userLines.reduce((s, b) => s + b.tpa, 0);
+  const userTpm = userLines.reduce((s, b) => s + b.tpm, 0);
+  const nextGameNo = series.higherWins + series.lowerWins + 1;
+
+  if (userScore > oppScore) {
+    if (userTpm >= 13 && userTpa >= 32) {
+      return `【G${nextGameNo} 对手球探反制】${oppTeam?.name ?? '对手'}主帅复盘 G${nextGameNo - 1} 后认为你队三分雨（${userTpm}/${userTpa}）失控，下场将扩大外线扑防！建议改打「内线攻坚」或启用「点名错位」。`;
+    }
+    if (topUser && topUser.pts >= 30) {
+      return `【G${nextGameNo} 对手球探反制】${oppTeam?.name ?? '对手'}将在 G${nextGameNo} 对狂砍 ${topUser.pts} 分的 ${topUser.name} 祭出高强度夹击！建议激活射手群转移球或调整进攻专注。`;
+    }
+    return `【G${nextGameNo} 对手球探反制】${oppTeam?.name ?? '对手'}落败后决定压缩至 8 人铁血轮换并加强禁区对抗，请提前关注本队核心体能！`;
+  }
+  return `【G${nextGameNo} 系列赛复盘】G${nextGameNo - 1} 告负（${userScore}-${oppScore}），对手 MVP ${sim.mvp.name} 砍下 ${sim.mvp.pts} 分。建议在下方系列赛棋局切换「Box-and-1 锁死核心」或「7/8 人缩减轮换」反击！`;
+}
+
+/**
  * 模拟季后赛某一轮的所有未完结系列赛（或推进单场）
  */
 export function simulatePlayoffRound(league: LeagueState, seedBase: number): {
@@ -530,10 +634,18 @@ export function simulatePlayoffRound(league: LeagueState, seedBase: number): {
       const homeId = higherIsHome ? s.higherSeedId : s.lowerSeedId;
       const awayId = higherIsHome ? s.lowerSeedId : s.higherSeedId;
 
-      const home = league.teams[homeId];
-      const away = league.teams[awayId];
+      const rawHome = league.teams[homeId];
+      const rawAway = league.teams[awayId];
       const homeRoster = Object.values(nextPlayers).filter((p) => p.teamId === homeId);
       const awayRoster = Object.values(nextPlayers).filter((p) => p.teamId === awayId);
+      const home =
+        homeId === league.userTeamId
+          ? applyPlayoffSeriesGamePlan(rawHome, homeRoster, s.userGamePlan)
+          : rawHome;
+      const away =
+        awayId === league.userTeamId
+          ? applyPlayoffSeriesGamePlan(rawAway, awayRoster, s.userGamePlan)
+          : rawAway;
       const sim = simulateFullGame(
         `${s.id}-g${gameNo}`,
         home,
@@ -711,6 +823,8 @@ export function recordSinglePlayoffGame(
   ];
 
   series.seriesPlayerStats = mergeSeriesStats(series.seriesPlayerStats, sim);
+  const counterNote = buildAiSeriesCounterNote(series, sim, league.userTeamId, league.teams);
+  if (counterNote) series.aiCounterNote = counterNote;
 
   if (series.higherWins >= 4 || series.lowerWins >= 4) {
     series.winnerId = series.higherWins >= 4 ? series.higherSeedId : series.lowerSeedId;
@@ -1119,12 +1233,29 @@ export function draftAndStartNextSeason(rawLeague: LeagueState, prospectId?: str
       }
     }
 
-    const nextOvr = Math.max(64, Math.min(99, p.ovr + ovrDelta));
+    const teamCoachDevGrade = league.teams[p.teamId]?.coach.developmentGrade ?? 'B+';
+    const devResult = computeDirectedOffseasonDevelopment(
+      p,
+      newAge,
+      teamCoachDevGrade,
+      ovrDelta,
+      () => hashPlayerSeasonRand(`${p.id}-dev`, nextYear)
+    );
+    const nextOvr = devResult.nextOvr;
     // POT 随年龄向真实 OVR 收敛（26 岁后兑现期结束，不再永久虚高）
     const nextPot =
       newAge <= 25
         ? Math.max(nextOvr, p.pot - (r < 0.22 && p.pot > nextOvr + 2 ? 1 : 0))
         : Math.max(nextOvr, Math.min(p.pot, nextOvr + Math.floor(Math.max(0, p.pot - nextOvr) * 0.6)));
+    if (devResult.summaryNote && p.teamId === league.userTeamId) {
+      retireNews.push({
+        id: `news-dev-${nextYear}-${p.id}`,
+        date: `${nextYear - 1}-10-20`,
+        category: 'draft',
+        headline: `休赛期特训成果：${p.name} 能力突破！`,
+        detail: devResult.summaryNote,
+      });
+    }
 
     // 精确推进合同年限与逐年薪资（按 nextCapRules 工资帽同步定价，杜绝 10 赛季全联盟跌破工资帽导致 CBA 瘫痪！）
     let nextYears: number;
@@ -1175,21 +1306,14 @@ export function draftAndStartNextSeason(rawLeague: LeagueState, prospectId?: str
       );
     }
 
-    const skillDelta = ovrDelta < 0 ? Math.min(-1, Math.round(ovrDelta * 0.7)) : ovrDelta;
     nextPlayers[pid] = {
       ...p,
       age: newAge,
       ovr: nextOvr,
       pot: nextPot,
       careerHistory: nextHistory,
-      ratings: {
-        finishing: Math.max(50, Math.min(99, p.ratings.finishing + ovrDelta)),
-        shooting: Math.max(50, Math.min(99, p.ratings.shooting + skillDelta)),
-        playmaking: Math.max(50, Math.min(99, p.ratings.playmaking + skillDelta)),
-        defense: Math.max(50, Math.min(99, p.ratings.defense + ovrDelta)),
-        rebounding: Math.max(48, Math.min(99, p.ratings.rebounding + skillDelta)),
-        athleticism: Math.max(50, Math.min(99, p.ratings.athleticism + (newAge >= 31 ? Math.min(-2, ovrDelta) : ovrDelta))),
-      },
+      ratings: devResult.nextRatings,
+      traits: devResult.nextTraits,
       fatigue: 8,
       injury: null,
       // 跨季彻底清零上季场均与累计数据，防止 gp=0 球员沿用去年数据拿 MVP！
@@ -1293,9 +1417,23 @@ export function draftAndStartNextSeason(rawLeague: LeagueState, prospectId?: str
     const isOverFirst = teamRosterPayroll >= nextCapRules.firstApron;
     const isOverSecond = teamRosterPayroll >= nextCapRules.secondApron;
 
+    const teamRetiredNow = [
+      ...(t.retiredJerseys ?? []),
+      ...newlyRetired
+        .filter((h) => h.primaryTeamId === tid)
+        .filter((h) => !(t.retiredJerseys ?? []).some((r) => r.jersey === h.jerseyRetired))
+        .map((h) => ({
+          jersey: h.jerseyRetired,
+          playerName: h.name,
+          englishName: h.englishName,
+          year: h.retiredYear,
+        })),
+    ];
+
     nextTeams[tid] = repairTeamRosterReferences(
       {
         ...t,
+        retiredJerseys: teamRetiredNow,
         direction: nextDirection,
         wins: 0,
         losses: 0,
@@ -1447,6 +1585,11 @@ export function draftAndStartNextSeason(rawLeague: LeagueState, prospectId?: str
     ownerGoals: [],
     lastWeekRecap: null,
     hallOfFame: [...newlyRetired, ...league.hallOfFame],
+    allTimeCareerStats: syncRetiredStatusToAllTimeLedger(
+      league.allTimeCareerStats,
+      nextPlayers,
+      nextYear
+    ),
     leagueNews: [...ruleNews, ...retireNews, ...league.leagueNews].slice(0, 40),
     freeAgents: [],
     inbox: [

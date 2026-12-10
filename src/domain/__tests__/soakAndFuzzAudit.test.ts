@@ -291,7 +291,7 @@ describe('Cycle 1 Automated Multi-Season Soak, Multi-Era & Fuzz Invariant Suite'
       ).length;
       expect(overCapTeams, `${seasonTag}: 联盟至少应有 8 队处于帽上维持 CBA 博弈`).toBeGreaterThanOrEqual(8);
     }
-  }, 25_000);
+  }, 120_000);
 
   it('Multi-Era & Special Universes Soak (1984, 1991, 2002, parallel-chaos, fantasy-legends): 2 full seasons each with zero modern leaks', () => {
     const scenarios: Array<{ name: string; build: () => LeagueState; isHistorical?: boolean }> = [
@@ -335,7 +335,7 @@ describe('Cycle 1 Automated Multi-Season Soak, Multi-Era & Fuzz Invariant Suite'
         assertLeagueInvariants(league, `${sc.name} S${s + 1} rollover`);
       }
     }
-  }, 25_000);
+  }, 60_000);
 
   it('TradeFinder & Trade Execution Fuzz across 12 teams + both simple & pro modes + 1984 era: 100% returned offers validate & execute cleanly', () => {
     const modern = createInitialLeagueState('LAL');

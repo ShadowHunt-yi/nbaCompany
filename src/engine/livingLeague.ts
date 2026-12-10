@@ -36,6 +36,10 @@ import {
   SIGNING_METHOD_META,
   type SigningMethod,
 } from './freeAgency';
+import {
+  accumulateAllTimeCareerStats,
+  buildInitialAllTimeCareerStats,
+} from './allTimeRecords';
 
 export function daysBetweenDates(d1: string, d2: string): number {
   const t1 = Date.parse(`${d1}T00:00:00Z`);
@@ -578,6 +582,10 @@ export function advanceLeagueByTargetDate(
   let nextPlayers = { ...state.players };
   const nextTeams = { ...state.teams };
   let nextRecords = state.records;
+  let nextAllTimeLedger =
+    state.allTimeCareerStats && Object.keys(state.allTimeCareerStats).length > 0
+      ? state.allTimeCareerStats
+      : buildInitialAllTimeCareerStats(state.players, state.seasonYear);
   const addedNews: LeagueNewsItem[] = [];
   const simulatedGameMap = new Map<string, ScheduledGame>();
   const startDate = state.currentDate;
@@ -666,6 +674,13 @@ export function advanceLeagueByTargetDate(
     const recCheck = updateRecordsFromSim(nextRecords, sim, g.date);
     nextRecords = recCheck.records;
     addedNews.push(...recCheck.brokenNews);
+    const allTimeCheck = accumulateAllTimeCareerStats(
+      { players: nextPlayers, seasonYear: state.seasonYear, allTimeCareerStats: nextAllTimeLedger },
+      sim,
+      g.date
+    );
+    nextAllTimeLedger = allTimeCheck.nextLedger;
+    addedNews.push(...allTimeCheck.milestoneNews);
 
     weekHighlights.push(
       `${g.date} ${away.name} ${sim.awayScore}-${sim.homeScore} ${home.name}（MVP ${sim.mvp.name} ${sim.mvp.pts}分）`
@@ -748,6 +763,7 @@ export function advanceLeagueByTargetDate(
     players: nextPlayers,
     schedule: nextSchedule,
     records: nextRecords,
+    allTimeCareerStats: nextAllTimeLedger,
     inbox: nextInbox,
     leagueNews: [...addedNews, ...state.leagueNews].slice(0, 40),
   };
@@ -1241,11 +1257,12 @@ export function advanceAiFreeAgencyDay(league: LeagueState): {
         dest = { ...dest, deadCapTotal: (dest.deadCapTotal ?? 0) + annualDead, deadCapSchedule: sched };
       }
       const signedId = `ai-fa-${league.seasonYear}-${fa.id}`;
-      const usedDestJerseys = new Set(
-        Object.values(nextPlayers)
+      const usedDestJerseys = new Set([
+        ...Object.values(nextPlayers)
           .filter((p) => p.teamId === dest.id)
-          .map((p) => p.jersey)
-      );
+          .map((p) => p.jersey),
+        ...(dest.retiredJerseys ?? []).map((r) => r.jersey),
+      ]);
       let aiJersey = 20 + ((i * 7 + fa.age) % 50);
       while (usedDestJerseys.has(aiJersey)) aiJersey = (aiJersey + 1) % 99;
       nextPlayers[signedId] = {

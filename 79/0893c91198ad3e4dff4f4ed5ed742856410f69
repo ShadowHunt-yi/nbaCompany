@@ -1,0 +1,90 @@
+docs/DATA_PIPELINE.md
+  h_6984196a933a03 11-12,23-24,27-30
+docs/PRODUCT_ROADMAP_AND_AUDIT.md
+  h_6984196a933a03 1-158
+scripts/build_era_snapshots.py
+  h_6984196a933a03 42-44,46,51-52,826-830,836-1036,1398-1401,1415-1433,1447,1510-1523,1525,1530,1540,1566-1587,1591-1593,1595,1602,1606-1607,1609,1618-1620,1623-1624,1626-1627,1629-1645
+src/components/three/ArenaWebGPUBackdrop.tsx
+  h_6984196a933a03 482
+src/components/visuals/AlmanacSection.tsx
+  h_6984196a933a03 1-340
+src/data/eraSnapshotLoader.ts
+  h_6984196a933a03 1-111
+src/data/generated/eras/era-1984.json
+  h_6984196a933a03 1
+src/data/generated/eras/era-1991.json
+  h_6984196a933a03 1
+src/data/generated/eras/era-1996.json
+  h_6984196a933a03 1
+src/data/generated/eras/era-2002.json
+  h_6984196a933a03 1
+src/data/generated/eras/era-2010.json
+  h_6984196a933a03 1
+src/data/generated/eras/era-2015.json
+  h_6984196a933a03 1
+src/data/generated/eras/era-2018.json
+  h_6984196a933a03 1
+src/data/generated/eras/era-2020.json
+  h_6984196a933a03 1
+src/data/generated/eras/era-2023.json
+  h_6984196a933a03 1
+src/data/generated/eras/era-2024.json
+  h_6984196a933a03 1
+src/data/generated/historicalDraftClasses.json
+  h_6984196a933a03 1
+src/data/generated/starEraTimeline.json
+  h_6984196a933a03 1
+src/domain/__tests__/soakAndFuzzAudit.test.ts
+  h_6984196a933a03 294,338
+src/domain/trade.ts
+  h_6984196a933a03 618-619,622-626,694,697,722,768-769,805,859
+src/domain/types.ts
+  h_6984196a933a03 142-176,221-224,387-388,495-498,740-741
+src/engine/__tests__/historicalErasAudit.test.ts
+  h_6984196a933a03 10,13-14,135-137,144,146,158-175,177,182-233
+src/engine/__tests__/phase2And3Audit.test.ts
+  h_6984196a933a03 1-223
+src/engine/allTimeRecords.ts
+  h_6984196a933a03 1-364
+src/engine/draftRoom.ts
+  h_6984196a933a03 729-730,732-734
+src/engine/eraFranchises.ts
+  h_6984196a933a03 1-108
+src/engine/eraGenerator.ts
+  h_6984196a933a03 17-21,25,49-50,58,66,74,82,90,98,101-124,128-129,429,438-440,504-505,670,674,898-899,906-948,952-953,959-961,968,986-987,1103-1110,1114-1119,1234-1239,1243
+src/engine/freeAgency.ts
+  h_6984196a933a03 15,508,516
+src/engine/livingLeague.ts
+  h_6984196a933a03 39-42,585-588,677-683,766,1260-1261,1263-1265
+src/engine/playerDevelopment.ts
+  h_6984196a933a03 1-196
+src/engine/seasonLifecycle.ts
+  h_6984196a933a03 34-36,295-310,352,519-608,637-638,641-648,826-827,1236-1244,1250-1258,1315-1316,1420-1432,1436,1588-1592
+src/features/onboarding/CinematicOnboarding.tsx
+  h_6984196a933a03 38-41,109,113-117,123,485-487,489-495,514-536,614
+src/features/roster/RosterPage.tsx
+  h_6984196a933a03 6,24-27,59-61,64,350-444,717-736,739,743-780,782-783
+src/features/schedule/SchedulePage.tsx
+  h_6984196a933a03 5,17,23,32,41,134,158-160,671-776,1005-1010,1013-1014,1034-1038,1045,1079-1080
+src/features/tactics/TacticsPage.tsx
+  h_6984196a933a03 41,659-670,689-699
+src/features/trade/TradePage.tsx
+  h_6984196a933a03 615-624,643-656
+src/store/useGameStore.ts
+  h_6984196a933a03 12,18,41,45-49,81,83-87,247,279-282,422-432,618-624,626-630,1296-1301,2237-2246,2249-2250,2261-2407,2873-2886,2936
+src/test/setupEras.ts
+  h_6984196a933a03 1-14
+vitest.config.ts
+  h_6984196a933a03 1-17
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "790893c91198ad3e4dff4f4ed5ed742856410f69",
+  "prompts": {},
+  "humans": {
+    "h_6984196a933a03": {
+      "author": "qiyi <1724747604@qq.com>"
+    }
+  }
+}

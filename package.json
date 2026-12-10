@@ -16,6 +16,7 @@
     "sync:nba:bdl": ".venv/bin/python scripts/sync_nba_data.py --source balldontlie --season 2026-27 --include-history-index"
   },
   "dependencies": {
+    "@dimforge/rapier3d-compat": "^0.21.0",
     "idb": "^8.0.2",
     "lucide-react": "^0.475.0",
     "react": "^19.0.0",

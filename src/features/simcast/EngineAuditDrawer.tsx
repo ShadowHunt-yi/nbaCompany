@@ -36,16 +36,28 @@ interface EngineAuditDrawerProps {
 const RULE_DESCRIPTIONS: Record<AuditRuleId, string> = {
   RIM_ACTION_IN_PAINT: '上篮/扣篮/补篮动作必须发生于距篮筐 ≤ 2.55m 禁区内（杜绝三分线上篮）',
   FLOATER_IN_PAINT: '抛投/勾手终结必须发生于距篮筐 ≤ 4.35m 油漆区近框范围',
-  THREE_PT_OUTSIDE_ARC: '三分出手（模拟坐标与 3D 出手帧）必须严格位于 7.24m 三分弧或底角 6.70m 线外',
+  THREE_PT_OUTSIDE_ARC: '三分出手（权威 24Hz 物理坐标与 3D 画面）必须严格位于 7.24m 三分弧或底角 6.70m 线外',
+  THREE_PT_TOE_CLEARANCE: '三分起跳瞬间鞋尖与脚底光环必须完整清线（弧顶 ≥7.68m / 底角 ≥7.04m），根除脚踩线内假三分',
   TWO_PT_INSIDE_ARC: '两分出手（中投/油漆区/篮下）必须严格位于三分线以内',
   SHOT_STYLE_ZONE_MATCH: '出手动作风格与投篮分区必须严格匹配（三分绝不触发上篮/扣篮动作）',
-  SIM_3D_COORD_SYNC: '3D 渲染出手点与模拟引擎权威坐标空间偏差收敛在阈值以内',
+  SIM_3D_COORD_SYNC: '3D 纯表现层与 24Hz 权威空间引擎出手点严格同源（Sim ↔ 3D 偏差 = 0.00m）',
+  ALL_SHOTS_AUDITED: '整场 100% 全部运动战出手强制纳入审计（零跳帧漏审，4x/12x 倍速同样全量校验）',
   FORWARD_SPATIAL_CAUSALITY: '生断反击与前场板二次进攻出球方向严格前向推进，永不前场回传后场',
-  PLAYERS_IN_BOUNDS: '全部 10 名场上球员在 3D 采样帧内均位于合法球场边界内',
+  PLAYERS_IN_BOUNDS: '全部 10 名场上球员在全部 24Hz 权威帧内均位于合法球场边界内',
   SCORE_BOX_CONSISTENCY: '终场大屏比分与全队球员 BoxScore 得分总和 100% 守恒',
+  PLAYER_TELEPORT_CONTINUITY: '连续回合与逐帧运动中球员位移完全由 24Hz 速度积分驱动，严禁任何空间瞬移',
+  BALL_TELEPORT_CONTINUITY: '篮球在发球、传切、罚球1→2回传、抢断与抢板全链路保持连续物理轨迹',
+  REALISTIC_HUMAN_SPEED: '所有球员水平跑速严格受 NBA 生物力学约束（≤ 10.2 m/s），杜绝闪电侠超速',
+  REALISTIC_JUMP_HEIGHT: '所有起跳（扣篮/盖帽/篮板/跳投）严格遵守真实垂直起跳高度上限（≤ 1.32m）',
+  NO_WASTED_BREAKAWAY_PASS: '生断 1打0 前方无人阻挡直接一条龙终结，严禁停等或回传身后落后队友；2打1 仅允许向领跑队友前向直塞',
+  NO_BACKCOURT_VIOLATION: '严格遵循 NBA Rule 10 Sec IX：球与持球人建立前场控制后，严禁传球回到后场违例',
+  NO_LIVE_BALL_SUBSTITUTION: '严格遵循 NBA Rule 3：严禁在活球转换（生断/抢板/盖帽）期间直接换人，换人必须依托合法死球停表',
+  DEAD_BALL_REFEREE_OFFICIATING: '任何开节跳球、节间发球、暂停换人、失误与犯规罚球重置均由主裁判鸣哨并交球执裁，根除无哨静默瞬移',
+  FASTBREAK_CONTINUOUS_PROGRESS: '生断/快攻持球人行进间保持连续前向推进（停等 ≤ 0.35s），杜绝快攻停步卡顿等队友',
 };
 
 const PHASE_LABELS: Record<Render3DFrameSample['phase'], string> = {
+  officiating: '裁判执裁',
   inbound: '底线发球',
   bringup: '推进过半场',
   play: '战术跑位',
@@ -141,7 +153,9 @@ export const EngineAuditDrawer: React.FC<EngineAuditDrawerProps> = ({
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 id="engine-audit-title" className="text-sm sm:text-base font-bold text-[var(--text-primary)]">
-                  双引擎可审计日志资产中心
+                  {summary.unifiedEngineMode
+                    ? `FM 级统一 ${summary.spatialHz ?? 24}Hz 权威引擎审计中心`
+                    : '双引擎可审计日志资产中心'}
                 </h2>
                 <span
                   className={`px-2 py-0.5 rounded-full text-[10px] font-mono-code font-bold border ${
@@ -152,6 +166,16 @@ export const EngineAuditDrawer: React.FC<EngineAuditDrawerProps> = ({
                 >
                   {isPass ? 'PASS · 0 严重异常' : `FAIL · ${report.allAnomalies.length} 条异常`}
                 </span>
+                {summary.unifiedEngineMode && (
+                  <span className="px-1.5 py-0.5 rounded bg-[#0C4A6E]/60 border border-[#38BDF8]/50 text-[10px] font-mono-code text-[#BAE6FD]">
+                    {summary.spatialHz ?? 24}Hz 唯一真相源 · {(summary.spatialTotalFrames ?? 0).toLocaleString()} 物理帧 · {summary.passesAudited ?? 0} 传球 · {summary.officiatingEventsAudited ?? 0} 执裁
+                  </span>
+                )}
+                {summary.physicsBackend === 'rapier3d-wasm' && (
+                  <span className="px-1.5 py-0.5 rounded bg-[#4C1D95]/65 border border-[#C084FC]/55 text-[10px] font-mono-code text-[#F3E8FF]">
+                    ⚡ Rapier3D WASM {summary.rapierVersion ? `v${summary.rapierVersion}` : ''} · {summary.rapierSubstepHz ?? 72}Hz 刚体 · {summary.rapierContactsResolved ?? 0} 对抗 · {summary.rapierRimCaroms ?? 0} 弹筐
+                  </span>
+                )}
                 <span className="px-1.5 py-0.5 rounded bg-white/[0.05] border border-white/10 text-[10px] font-mono-code text-[var(--text-muted)]">
                   Schema v{report.schemaVersion}
                 </span>
@@ -209,11 +233,15 @@ export const EngineAuditDrawer: React.FC<EngineAuditDrawerProps> = ({
             </div>
           </div>
           <div className="rounded-lg bg-white/[0.03] border border-white/10 px-3 py-2">
-            <div className="text-[10px] text-[var(--text-muted)]">3D 实时采样帧</div>
+            <div className="text-[10px] text-[var(--text-muted)]">
+              {summary.unifiedEngineMode ? '全量出手审计覆盖率' : '3D 实时采样帧'}
+            </div>
             <div className="font-mono-code text-base font-bold text-[#38BDF8] tabular-nums">
-              {summary.render3DSamples}
+              {summary.unifiedEngineMode
+                ? `${(summary.shotAuditCoveragePct ?? 100).toFixed(0)}%`
+                : summary.render3DSamples}
               <span className="text-[10px] font-normal text-[var(--text-muted)] ml-1">
-                ({summary.render3DReleasesAudited} 出手帧)
+                ({summary.render3DReleasesAudited}/{summary.shotPossessions} 出手)
               </span>
             </div>
           </div>
@@ -227,13 +255,15 @@ export const EngineAuditDrawer: React.FC<EngineAuditDrawerProps> = ({
             </div>
           </div>
           <div className="rounded-lg bg-white/[0.03] border border-white/10 px-3 py-2">
-            <div className="text-[10px] text-[var(--text-muted)]">模拟引擎规则异常</div>
-            <div
-              className={`font-mono-code text-base font-bold tabular-nums ${
-                summary.simAnomalies === 0 ? 'text-[#3FD085]' : 'text-[#F87171]'
-              }`}
-            >
-              {summary.simAnomalies}
+            <div className="text-[10px] text-[var(--text-muted)]">物理速度 / 弹跳峰值</div>
+            <div className="font-mono-code text-xs font-bold text-[var(--text-primary)] tabular-nums mt-0.5">
+              {summary.maxPlayerSpeedMps.toFixed(1)} m/s
+              <span className="text-[10px] font-normal text-[var(--text-muted)] ml-1.5">
+                跳 {summary.maxJumpHeightMeters.toFixed(2)}m · 瞬移{' '}
+                <span className={summary.teleportAnomalies === 0 ? 'text-[#3FD085]' : 'text-[#F87171]'}>
+                  {summary.teleportAnomalies}
+                </span>
+              </span>
             </div>
           </div>
           <div className="rounded-lg bg-white/[0.03] border border-white/10 px-3 py-2">
@@ -453,7 +483,9 @@ export const EngineAuditDrawer: React.FC<EngineAuditDrawerProps> = ({
                   const isOpen = expandedSampleId === sample.sampleId;
                   const rel = sample.releaseAudit;
                   const hasIssue =
-                    sample.boundsAnomalies.length > 0 || (rel ? rel.anomalies.length > 0 : false);
+                    sample.boundsAnomalies.length > 0 ||
+                    (sample.physicsAnomalies?.length ?? 0) > 0 ||
+                    (rel ? rel.anomalies.length > 0 : false);
                   const qStr = sample.quarter <= 4 ? `Q${sample.quarter}` : `OT${sample.quarter - 4}`;
 
                   return (
@@ -546,7 +578,12 @@ export const EngineAuditDrawer: React.FC<EngineAuditDrawerProps> = ({
                                     rel.anomalies.length === 0 ? 'text-[#3FD085]' : 'text-[#F87171]'
                                   }
                                 >
-                                  偏差 {rel.driftMeters.toFixed(2)}m · {rel.isThreePointZone ? '三分线外' : '三分线内'}
+                                  偏差 {rel.driftMeters.toFixed(2)}m ·{' '}
+                                  {rel.isThreePointZone
+                                    ? rel.isThreeToeClear
+                                      ? `三分线外清线 (+${(rel.signedThreeDist ?? 0).toFixed(2)}m)`
+                                      : `三分线边缘 (+${(rel.signedThreeDist ?? 0).toFixed(2)}m)`
+                                    : `三分线内 (${(rel.signedThreeDist ?? 0).toFixed(2)}m)`}
                                 </span>
                               </div>
                             </div>
@@ -693,7 +730,7 @@ export const EngineAuditDrawer: React.FC<EngineAuditDrawerProps> = ({
                 <div className="rounded-xl border border-[#34D399]/40 bg-[#064E3B]/20 p-5 space-y-3">
                   <div className="flex items-center gap-2 text-[#6EE7A8] font-bold text-sm">
                     <CheckCircle2 className="w-5 h-5" />
-                    双引擎 9 项核心空间与数据守恒规则全部通过（0 异常）
+                    统一引擎 20 项核心规则（含 NBA 规则执裁、快攻球商、回场防线、鞋尖清线、全量出手覆盖、零瞬移与数据守恒）全部通过（0 异常）
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px]">
                     {(Object.entries(RULE_DESCRIPTIONS) as Array<[AuditRuleId, string]>).map(

@@ -27,8 +27,23 @@ export const RESTRICTED_AREA_RADIUS = 1.25; // 合理冲撞区半径 ~4 ft
 
 /** 篮下终结（上篮 / 扣篮 / 欧洲步 / 补扣）最大合法出手距篮筐半径（米） */
 export const RIM_FINISH_MAX_DIST = 2.55;
+/** 篮下终结 20Hz 物理起跳硬门禁半径（留 0.20m 缓冲，杜绝边缘越界） */
+export const RIM_TAKEOFF_MAX_DIST = 2.35;
 /** 抛投 / 勾手等近框油漆区出手最大合法距篮筐半径（米） */
 export const PAINT_FLOATER_MAX_DIST = 4.35;
+
+/**
+ * 视觉鞋尖 + 脚底光环清线余量（FM 行业标准唯一空间裁决参数）：
+ * 球员鞋尖前伸 ~0.22m、脚底队色环外径 0.37m；只有当球员质心距三分线外侧达到以下清线余量，
+ * 才在 3D 画面中呈现肉眼 100% 无可争议的「双脚完整站在三分线外」！
+ */
+export const SHOOTER_TOE_MARGIN_ARC = 0.44;
+export const SHOOTER_TOE_MARGIN_CORNER = 0.34;
+/** 两分球严格位于三分线内侧的安全清线余量（杜绝两分中投看起来像踩线三分） */
+export const TWO_PT_INSIDE_MARGIN = 0.36;
+/** 权威球场物理活动边界（放宽 Z 至 ±7.30m，让底角三分射手 7.08..7.28m 从容清线又不踩边线 7.60m！） */
+export const SPATIAL_CLAMP_X = 13.75;
+export const SPATIAL_CLAMP_Z = 7.3;
 
 export type ShotZone14Id =
   | 'rim'
@@ -219,6 +234,25 @@ export function distanceToHoopMeters(
 }
 
 /**
+ * 计算坐标距三分线的有符号清线距离（米）：
+ * - 正值 = 位于三分线外侧（距白线距离，单位米）
+ * - 负值 = 位于三分线内侧（两分区域）
+ */
+export function signedDistanceOutsideThreeLine(
+  worldX: number,
+  worldZ: number,
+  attackRight: boolean
+): number {
+  const hoopX = attackRight ? HOOP_X : -HOOP_X;
+  const dx = attackRight ? hoopX - worldX : worldX - hoopX; // 沿篮筐向半场正方向的距离
+  const az = Math.abs(worldZ);
+  if (dx <= CORNER_BREAK_DX) {
+    return az - CORNER_THREE_Z;
+  }
+  return Math.hypot(dx, az) - THREE_ARC_RADIUS;
+}
+
+/**
  * 权威 NBA 三分线几何判定（底角直线 |z| >= 6.70m 且 x 位于底角段，或弧顶距篮筐 >= 7.24m）
  */
 export function isThreePointWorld(
@@ -226,12 +260,111 @@ export function isThreePointWorld(
   worldZ: number,
   attackRight: boolean
 ): boolean {
+  return signedDistanceOutsideThreeLine(worldX, worldZ, attackRight) >= 0;
+}
+
+/**
+ * FM 级鞋尖与光环清线三分裁决：
+ * 不仅质心过线，且双脚鞋尖 + 脚下队色环均严格处于三分线外侧（弧顶 ≥7.68m / 底角 ≥7.04m），
+ * 彻底根除「质心 7.26m 过线但视觉脚踩线内」的假三分现象！
+ */
+export function isThreePointToeClear(
+  worldX: number,
+  worldZ: number,
+  attackRight: boolean
+): boolean {
   const hoopX = attackRight ? HOOP_X : -HOOP_X;
-  const dx = attackRight ? hoopX - worldX : worldX - hoopX; // 沿篮筐向半场正方向的距离
-  if (dx <= CORNER_BREAK_DX) {
-    return Math.abs(worldZ) >= CORNER_THREE_Z;
+  const dx = attackRight ? hoopX - worldX : worldX - hoopX;
+  const margin = dx <= CORNER_BREAK_DX ? SHOOTER_TOE_MARGIN_CORNER : SHOOTER_TOE_MARGIN_ARC;
+  return (
+    signedDistanceOutsideThreeLine(worldX, worldZ, attackRight) >= margin &&
+    Math.abs(worldX) <= SPATIAL_CLAMP_X + 0.05 &&
+    Math.abs(worldZ) <= SPATIAL_CLAMP_Z + 0.05
+  );
+}
+
+/**
+ * 两分球内侧清线裁决：质心与鞋尖严格处于三分线以内至少 TWO_PT_INSIDE_MARGIN (0.36m)
+ */
+export function isTwoPointInsideClear(
+  worldX: number,
+  worldZ: number,
+  attackRight: boolean
+): boolean {
+  return signedDistanceOutsideThreeLine(worldX, worldZ, attackRight) <= -TWO_PT_INSIDE_MARGIN;
+}
+
+/**
+ * 将任意目标世界坐标安全投影至对应投篮类型的合法清线区域内
+ */
+export function projectToLegalShotSpot(
+  worldX: number,
+  worldZ: number,
+  kind: 'three' | 'two-mid' | 'floater' | 'rim',
+  attackRight: boolean
+): { x: number; z: number } {
+  const hoopX = attackRight ? HOOP_X : -HOOP_X;
+  const dir = attackRight ? -1 : 1; // 从篮筐指向半场中线
+  let wx = Math.max(-SPATIAL_CLAMP_X, Math.min(SPATIAL_CLAMP_X, worldX));
+  let wz = Math.max(-SPATIAL_CLAMP_Z, Math.min(SPATIAL_CLAMP_Z, worldZ));
+
+  if (kind === 'three') {
+    const rawDx = attackRight ? hoopX - wx : wx - hoopX;
+    const safeMinMargin =
+      rawDx <= CORNER_BREAK_DX - 0.35
+        ? SHOOTER_TOE_MARGIN_CORNER + 0.05
+        : SHOOTER_TOE_MARGIN_ARC + 0.06;
+    if (
+      isThreePointToeClear(wx, wz, attackRight) &&
+      signedDistanceOutsideThreeLine(wx, wz, attackRight) >= safeMinMargin
+    ) {
+      return { x: Number(wx.toFixed(2)), z: Number(wz.toFixed(2)) };
+    }
+    const dx = Math.max(0.25, attackRight ? hoopX - wx : wx - hoopX);
+    if (dx <= CORNER_BREAK_DX - 0.15) {
+      const zSign = wz < 0 ? -1 : 1;
+      const safeDx = Math.max(0.35, Math.min(CORNER_BREAK_DX - 0.35, dx));
+      wx = hoopX + dir * safeDx;
+      wz = zSign * (CORNER_THREE_Z + SHOOTER_TOE_MARGIN_CORNER + 0.12); // 7.16m
+    } else {
+      const targetR = Math.max(THREE_ARC_RADIUS + SHOOTER_TOE_MARGIN_ARC + 0.12, Math.hypot(dx, wz));
+      const rawAngle = Math.atan2(wz, Math.max(0.5, dx));
+      const maxArcAngle = (52 * Math.PI) / 180;
+      const clampedAngle = Math.max(-maxArcAngle, Math.min(maxArcAngle, rawAngle));
+      wx = hoopX + dir * Math.cos(clampedAngle) * targetR;
+      wz = Math.sin(clampedAngle) * targetR;
+    }
+  } else if (kind === 'rim') {
+    const dist = distanceToHoopMeters(wx, wz, attackRight);
+    if (dist > 1.72) {
+      const dx = Math.max(0.3, attackRight ? hoopX - wx : wx - hoopX);
+      const angle = Math.max(-1.05, Math.min(1.05, Math.atan2(wz, dx)));
+      wx = hoopX + dir * Math.cos(angle) * 1.25;
+      wz = Math.sin(angle) * 1.25;
+    }
+  } else if (kind === 'floater') {
+    const dist = distanceToHoopMeters(wx, wz, attackRight);
+    if (dist > PAINT_FLOATER_MAX_DIST - 0.35 || !isTwoPointInsideClear(wx, wz, attackRight)) {
+      const dx = Math.max(0.5, attackRight ? hoopX - wx : wx - hoopX);
+      const angle = Math.max(-1.1, Math.min(1.1, Math.atan2(wz, dx)));
+      const r = Math.min(3.55, Math.max(2.05, dist));
+      wx = hoopX + dir * Math.cos(angle) * r;
+      wz = Math.sin(angle) * r;
+    }
+  } else {
+    // two-mid: 严格处于三分线内至少 0.42m 且距篮筐 >= 2.8m
+    if (!isTwoPointInsideClear(wx, wz, attackRight)) {
+      const dx = Math.max(0.4, attackRight ? hoopX - wx : wx - hoopX);
+      const angle = Math.max(-1.28, Math.min(1.28, Math.atan2(wz, dx)));
+      const maxR = THREE_ARC_RADIUS - TWO_PT_INSIDE_MARGIN - 0.22; // 6.66m
+      wx = hoopX + dir * Math.cos(angle) * Math.min(maxR, 5.85);
+      wz = Math.max(-6.1, Math.min(6.1, Math.sin(angle) * Math.min(maxR, 5.85)));
+    }
   }
-  return Math.hypot(dx, worldZ) >= THREE_ARC_RADIUS;
+
+  wx = Math.max(-SPATIAL_CLAMP_X, Math.min(SPATIAL_CLAMP_X, wx));
+  wz = Math.max(-SPATIAL_CLAMP_Z, Math.min(SPATIAL_CLAMP_Z, wz));
+  return { x: Number(wx.toFixed(2)), z: Number(wz.toFixed(2)) };
 }
 
 /**
@@ -321,27 +454,27 @@ export function sampleShotPoint(
     wx = hoopX + dir * Math.cos(angle) * dist;
     wz = Math.sin(angle) * dist;
   } else if (kind === 'mid') {
-    const dist = 4.25 + rand() * 2.15; // 4.25 .. 6.40m（严格低于 7.24m 三分弧且避开 6.70m 底角线）
-    const angle = (rand() - 0.5) * Math.PI * 0.88; // -79° .. +79°
+    const dist = 4.2 + rand() * 2.15; // 4.20 .. 6.35m（严格低于 7.24m 三分弧并保留 ≥0.89m 清线余量）
+    const angle = (rand() - 0.5) * Math.PI * 0.84; // -75.6° .. +75.6°
     wx = hoopX + dir * Math.cos(angle) * dist;
-    wz = Math.max(-6.25, Math.min(6.25, Math.sin(angle) * dist));
+    wz = Math.max(-6.12, Math.min(6.12, Math.sin(angle) * dist));
   } else if (kind === 'corner-3') {
     const isLeft = cornerLeftPref !== undefined ? cornerLeftPref : rand() > 0.5;
     // 进攻视角左侧：attackRight 时 z < 0，attackLeft 时 z > 0
     const zSign = attackRight ? (isLeft ? -1 : 1) : isLeft ? 1 : -1;
-    const dx = 0.25 + rand() * 2.05; // 距篮筐水平 0.25 .. 2.30m（严格在底角直线段内）
+    const dx = 0.3 + rand() * 1.9; // 距篮筐水平 0.30 .. 2.20m（严格在底角直线段内，远离弧线交点）
     wx = hoopX + dir * dx;
-    wz = zSign * (CORNER_THREE_Z + 0.18 + rand() * 0.34); // 6.88 .. 7.22m
+    wz = zSign * (CORNER_THREE_Z + SHOOTER_TOE_MARGIN_CORNER + 0.04 + rand() * 0.2); // 7.08 .. 7.28m（鞋尖+光环完整清线！）
   } else {
-    // 弧顶 / 左右 45° 三分（严格位于三分弧外 >= 7.45m）
-    const dist = THREE_ARC_RADIUS + 0.26 + rand() * 1.05; // 7.50 .. 8.55m
-    const angle = (rand() - 0.5) * Math.PI * 0.68; // -61° .. +61°（避开底角交点）
+    // 弧顶 / 左右 45° 三分（严格位于三分弧外 >= 7.76m，双脚鞋尖 + 地板光环 100% 清线！）
+    const dist = THREE_ARC_RADIUS + SHOOTER_TOE_MARGIN_ARC + 0.08 + rand() * 0.96; // 7.76 .. 8.72m
+    const angle = (rand() - 0.5) * ((104 * Math.PI) / 180); // -52° .. +52°（绝不触碰边线或底角交点）
     wx = hoopX + dir * Math.cos(angle) * dist;
-    wz = Math.max(-6.85, Math.min(6.85, Math.sin(angle) * dist));
+    wz = Math.sin(angle) * dist;
   }
 
-  wx = Math.max(-HALF_LENGTH + 0.6, Math.min(HALF_LENGTH - 0.6, wx));
-  wz = Math.max(-HALF_WIDTH + 0.32, Math.min(HALF_WIDTH - 0.32, wz));
+  wx = Math.max(-SPATIAL_CLAMP_X, Math.min(SPATIAL_CLAMP_X, wx));
+  wz = Math.max(-SPATIAL_CLAMP_Z, Math.min(SPATIAL_CLAMP_Z, wz));
 
   const distMeters = Number(distanceToHoopMeters(wx, wz, attackRight).toFixed(2));
   const isThree = isThreePointWorld(wx, wz, attackRight);

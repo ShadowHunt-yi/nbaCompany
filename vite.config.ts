@@ -48,10 +48,11 @@ export default defineConfig({
           if (id.includes('node_modules/three/')) {
             return 'vendor-three-webgl';
           }
-          // 4. 静态数据库与核心引擎域拆分（playerBioMeta 与 starEraTimeline 留给 Vite 自然按动态 import() 拆包，首屏 0 预载）
-          if (id.includes('src/data/generated/eraSnapshots')) {
-            return 'data-eras';
+          // 3b. Rust-WASM Rapier3D 物理引擎独立拆包（仅进入 3D 播报室时按需异步懒加载，首屏 0 预载！）
+          if (id.includes('node_modules/@dimforge/rapier3d-compat')) {
+            return 'vendor-rapier';
           }
+          // 4. 静态数据库与核心引擎域拆分（era-*.json / historicalDraftClasses / starEraTimeline / playerBioMeta 全由 Vite 自然按动态 import() 拆包，首屏 0 预载！）
           if (id.includes('src/data/historicalPlayers')) {
             return 'data-historical';
           }

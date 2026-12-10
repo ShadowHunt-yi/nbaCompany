@@ -285,6 +285,50 @@ class SoundEngine {
       osc.stop(t + 0.26);
     });
   }
+
+  /** 地板运球低频弹性拍击声（模拟实木球馆弹性回响） */
+  playDribbleBounce(volume = 0.09) {
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(118, t);
+    osc.frequency.exponentialRampToValueAtTime(48, t + 0.068);
+    gain.gain.setValueAtTime(Math.max(0.02, Math.min(0.18, volume)), t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.075);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(t);
+    osc.stop(t + 0.08);
+  }
+
+  /** NBA 球馆经典风琴冲锋和弦（Hammond Organ Charge：攻击波高潮或 ATO 暂停重返球场时响起） */
+  playMomentumOrgan() {
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+    const notes = [261.63, 329.63, 392.0, 523.25]; // C4-E4-G4-C5
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const filter = ctx.createBiquadFilter();
+      const gain = ctx.createGain();
+      osc.type = 'sawtooth';
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(1400, ctx.currentTime);
+      const t = ctx.currentTime + idx * 0.085;
+      const dur = idx === notes.length - 1 ? 0.34 : 0.11;
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(0.055, t + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + dur + 0.02);
+    });
+  }
 }
 
 export const soundEngine = new SoundEngine();

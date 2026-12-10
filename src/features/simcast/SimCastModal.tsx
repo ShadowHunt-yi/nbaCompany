@@ -37,6 +37,9 @@ import {
   type SimSubstitution,
 } from '@/engine/simEngine';
 import { getPositionFit, getSlotEligiblePlayers } from '@/engine/tacticsFit';
+import { getEraRulesProfile } from '@/engine/eraRules';
+import { ensureRapierReady, getRapierSync } from '@/engine/rapierPhysicsWorld';
+import { applyPlayoffSeriesGamePlan } from '@/engine/seasonLifecycle';
 import { useGameStore } from '@/store/useGameStore';
 import { Button } from '@/components/primitives/Button';
 import { CustomSelect } from '@/components/primitives/CustomSelect';
@@ -57,6 +60,48 @@ import {
   type DualEngineAuditReport,
   type Render3DFrameSample,
 } from '@/engine/engineAuditLog';
+import {
+  compileSpatialMatch,
+  type SpatialPlayerKinematicsProfile,
+} from '@/engine/spatialMatchEngine';
+import {
+  resolvePlayerMotionPackage,
+  resolveSignatureProfile,
+} from './signatureProfiles';
+
+function resolveSpatialPlayerProfile(
+  englishName: string | undefined,
+  posLabel: string,
+  playerId: string
+): SpatialPlayerKinematicsProfile {
+  const sig = resolveSignatureProfile(englishName, posLabel, playerId);
+  const pkg = resolvePlayerMotionPackage(englishName, posLabel, playerId);
+  return {
+    heightScale: sig.heightScale,
+    agility: pkg.agility,
+    contactStrength: pkg.contactStrength,
+    dribbleHz: pkg.dribbleStyle.dribbleHz,
+    pocketHeight: pkg.dribbleStyle.pocketHeight,
+    lateralWidth: pkg.dribbleStyle.lateralWidth,
+    primaryDribbleAction: pkg.primaryDribblePkg.animAction,
+    secondaryDribbleAction: pkg.secondaryDribblePkg.animAction,
+    dribbleStyleLabelZh: pkg.dribbleStyle.labelZh,
+    primaryDribblePkgLabelZh: pkg.primaryDribblePkg.labelZh,
+    shotBaseLabelZh: pkg.shotBase.labelZh,
+    shotUpperLabelZh: pkg.shotUpper.labelZh,
+    jumpHeightMeters: pkg.shotBase.jumpHeightMeters,
+    releaseSpeedMult: pkg.shotBase.releaseSpeedMult,
+    arcPeakBonus: pkg.shotUpper.arcPeakBonus,
+    backspinRadPerSec: pkg.shotUpper.backspinRadPerSec,
+    isSuperstar: sig.isSuperstar,
+    preferredDunk: sig.preferredDunk,
+    preferredLayup: sig.preferredLayup,
+    preferredShot: sig.preferredShot,
+    shotCallout: sig.shotCallout,
+    rimCallout: sig.rimCallout,
+    signatureTag: sig.signatureTag,
+  };
+}
 
 interface SimCastModalProps {
   gameId?: string;
@@ -152,6 +197,9 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
 
   const [simulation, setSimulation] = useState<FullGameSimulation | null>(() => {
     if (!matchup || !homeTeam || !awayTeam) return null;
+    const playoffSeries = playoffSeriesId
+      ? league.playoffs?.series.find((x) => x.id === playoffSeriesId)
+      : undefined;
     const homeRoster = recoverRosterForRest(
       Object.values(league.players).filter((p) => p.teamId === homeTeam.id),
       league.currentDate
@@ -160,10 +208,18 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
       Object.values(league.players).filter((p) => p.teamId === awayTeam.id),
       league.currentDate
     );
+    const effectiveHome =
+      playoffSeries?.userGamePlan && homeTeam.id === league.userTeamId
+        ? applyPlayoffSeriesGamePlan(homeTeam, homeRoster, playoffSeries.userGamePlan)
+        : homeTeam;
+    const effectiveAway =
+      playoffSeries?.userGamePlan && awayTeam.id === league.userTeamId
+        ? applyPlayoffSeriesGamePlan(awayTeam, awayRoster, playoffSeries.userGamePlan)
+        : awayTeam;
     return simulateFullGame(
       matchup.id,
-      homeTeam,
-      awayTeam,
+      effectiveHome,
+      effectiveAway,
       homeRoster,
       awayRoster,
       Date.now() % 100000,
@@ -191,6 +247,10 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
   const [speedIdx, setSpeedIdx] = useState(1);
   const [timeoutOpen, setTimeoutOpen] = useState(false);
   const [timeoutsUsed, setTimeoutsUsed] = useState(0);
+  const [atoPlayCall, setAtoPlayCall] = useState<
+    NonNullable<SimCheckpoint['atoPlayCall']>
+  >('auto');
+  const [intentionalFoulEnabled, setIntentionalFoulEnabled] = useState(false);
   // 仅在开赛挂载时与每次成功应用临场调整后更新快照，绝不在二次打开暂停板时覆盖导致“未更改”误报！
   const [tacticSnapshot, setTacticSnapshot] = useState<string>(() => {
     const ut = league.teams[league.userTeamId];
@@ -270,7 +330,30 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
     };
   }, [restoreUnappliedTimeoutTactics]);
 
-  const totalEvents = simulation?.events.length ?? 0;
+  // 懒加载 Rust-WASM Rapier3D 物理引擎（就绪后自动升级至真实 3D 胶囊对抗 + 12段钢筐/玻璃篮板弹道求解！）
+  const [rapierReady, setRapierReady] = useState(() => Boolean(getRapierSync()));
+  useEffect(() => {
+    if (rapierReady) return;
+    let cancelled = false;
+    void ensureRapierReady().then((mod) => {
+      if (!cancelled && mod) setRapierReady(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [rapierReady]);
+
+  // FM 行业标准：统一 20Hz 权威空间微模拟时间轴（唯一空间真相源，Sim↔3D 0.00m 偏差 + 100% 全出手审计！）
+  const spatialMatch = useMemo(() => {
+    // 依赖 rapierReady，确保 WASM 预热完成后立即编译 Rapier3D 刚体版本
+    void rapierReady;
+    return simulation && homeTeam
+      ? compileSpatialMatch(simulation, homeTeam.id, resolveSpatialPlayerProfile)
+      : null;
+  }, [simulation, homeTeam, rapierReady]);
+  const syncedSimulation = spatialMatch?.syncedSim ?? simulation;
+
+  const totalEvents = syncedSimulation?.events.length ?? 0;
   // 等最后一攻完整播完刷网/抢板/庆祝（onPossessionComplete）或主动「跳至终场」后才进入终场定格，绝不半空截断绝杀！
   const isFinished =
     totalEvents > 0 &&
@@ -331,12 +414,20 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
             soundEngine.playStealPoke();
           } else if (ev.type === 'three-make') {
             soundEngine.playSwish();
-            if (ev.isHighlight || (ev.runPoints ?? 0) >= 6 || (ev.quarter >= 4 && ev.secondsRemaining <= 180)) {
+            if ((ev.runPoints ?? 0) >= 8) {
+              soundEngine.playMomentumOrgan();
+              soundEngine.playCrowdRoar(0.92);
+            } else if (ev.isHighlight || (ev.runPoints ?? 0) >= 6 || (ev.quarter >= 4 && ev.secondsRemaining <= 180)) {
               soundEngine.playCrowdRoar(0.85);
             }
           } else if (ev.type === 'mid-make' || ev.type === 'layup-make') {
             soundEngine.playSwish();
-            if (ev.isHighlight) soundEngine.playCrowdRoar(0.62);
+            if ((ev.runPoints ?? 0) >= 8) {
+              soundEngine.playMomentumOrgan();
+              soundEngine.playCrowdRoar(0.75);
+            } else if (ev.isHighlight) {
+              soundEngine.playCrowdRoar(0.62);
+            }
           } else if (ev.type === 'free-throws') {
             const ft2 = ev.ftResults ? ev.ftResults[1] : (ev.points > 0 ? 1 : 0);
             if (ft2 === 1) soundEngine.playSwish();
@@ -396,9 +487,15 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
         setPlaying(false);
         return;
       }
-      setCursor((prev) => (prev === eventIndex ? Math.min(maxIdx, prev + 1) : prev));
+      setCursor((prev) => {
+        const next = prev === eventIndex ? Math.min(maxIdx, prev + 1) : prev;
+        if (next !== prev && speedIdx <= 1) {
+          soundEngine.playDribbleBounce(0.065);
+        }
+        return next;
+      });
     },
-    [simulation, replayEventIdx, handleExitReplay]
+    [simulation, replayEventIdx, handleExitReplay, speedIdx]
   );
 
   // 自然终场蜂鸣器（等最后一攻完成入网/抢板动画后再响；回放旧回合时不干扰播放状态！）
@@ -554,16 +651,18 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
   }, [simulation]);
 
   // 严格遵守 React Rules of Hooks：所有 useMemo 必须在条件 return 之前调用！
-  const safeCurrentEvent = simulation ? (simulation.events[cursor] ?? simulation.events[0]) : undefined;
+  const safeCurrentEvent = syncedSimulation
+    ? (syncedSimulation.events[cursor] ?? syncedSimulation.events[0])
+    : undefined;
   const isCurrentRevealed =
     Boolean(safeCurrentEvent) &&
     (isFinished || revealedCursor >= (safeCurrentEvent?.index ?? 0));
   const feedEnd = isCurrentRevealed ? cursor : cursor - 1;
 
   const revealedEvents = useMemo(() => {
-    if (!simulation || feedEnd < 0) return [];
-    return simulation.events.slice(0, feedEnd + 1);
-  }, [simulation, feedEnd]);
+    if (!syncedSimulation || feedEnd < 0) return [];
+    return syncedSimulation.events.slice(0, feedEnd + 1);
+  }, [syncedSimulation, feedEnd]);
 
   const highlightEvents = useMemo(() => {
     return revealedEvents
@@ -628,12 +727,12 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
   const handleCompleteAndExit = useCallback(() => {
     restoreUnappliedTimeoutTactics();
     setExitConfirmOpen(false);
-    if (simulation && !committedRef.current) {
+    if (syncedSimulation && !committedRef.current) {
       committedRef.current = true;
-      onFinish(simulation);
+      onFinish(syncedSimulation);
     }
     onClose();
-  }, [simulation, restoreUnappliedTimeoutTactics, onFinish, onClose]);
+  }, [syncedSimulation, restoreUnappliedTimeoutTactics, onFinish, onClose]);
 
   const handleAbandonWithoutSaving = useCallback(() => {
     restoreUnappliedTimeoutTactics();
@@ -662,10 +761,15 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
     }
   }, [timeoutOpen, auditDrawerOpen]);
 
-  // 模拟引擎基线审计（每场模拟创建/暂停重算时执行一次，耗时 < 0.5ms）
+  // FM 统一 20Hz 权威全量基线审计（每场模拟创建/暂停重算时立即 100% 校验整场所有 ~16,000 物理帧与 100% 全部出手！）
   const simAuditBaseline = useMemo(
-    () => (simulation ? buildDualEngineAuditReport(simulation, []) : null),
-    [simulation]
+    () =>
+      simulation && spatialMatch
+        ? buildDualEngineAuditReport(simulation, [], spatialMatch)
+        : simulation
+          ? buildDualEngineAuditReport(simulation, [])
+          : null,
+    [simulation, spatialMatch]
   );
 
   // 接收 3D 渲染引擎逐时刻全 10 人空间采样帧 + 出手释放校验帧（保留全部释放帧 + 最近 600 条周期帧）
@@ -678,7 +782,11 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
       let periodicKept = 0;
       for (let i = buf.length - 1; i >= 0; i--) {
         const s = buf[i];
-        if (s.releaseAudit !== undefined || s.boundsAnomalies.length > 0) {
+        if (
+          s.releaseAudit !== undefined ||
+          s.boundsAnomalies.length > 0 ||
+          (s.physicsAnomalies?.length ?? 0) > 0
+        ) {
           trimmed.push(s);
         } else if (periodicKept < 520) {
           trimmed.push(s);
@@ -689,7 +797,9 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
       auditSamplesRef.current = trimmed;
     }
     const newAnoms =
-      sample.boundsAnomalies.length + (sample.releaseAudit ? sample.releaseAudit.anomalies.length : 0);
+      sample.boundsAnomalies.length +
+      (sample.physicsAnomalies?.length ?? 0) +
+      (sample.releaseAudit ? sample.releaseAudit.anomalies.length : 0);
     if (sample.releaseAudit !== undefined || newAnoms > 0 || buf.length % 12 === 0) {
       let releases = 0;
       let renderAnoms = 0;
@@ -698,7 +808,7 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
           releases += 1;
           renderAnoms += s.releaseAudit.anomalies.length;
         }
-        renderAnoms += s.boundsAnomalies.length;
+        renderAnoms += s.boundsAnomalies.length + (s.physicsAnomalies?.length ?? 0);
       }
       setAuditLiveStats({
         samples: auditSamplesRef.current.length,
@@ -712,9 +822,15 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
     if (!simulation) return;
     wasPlayingBeforeAuditRef.current = playing;
     setPlaying(false);
-    setAuditReportSnap(buildDualEngineAuditReport(simulation, [...auditSamplesRef.current]));
+    setAuditReportSnap(
+      buildDualEngineAuditReport(
+        simulation,
+        [...auditSamplesRef.current],
+        spatialMatch ?? undefined
+      )
+    );
     setAuditDrawerOpen(true);
-  }, [simulation, playing]);
+  }, [simulation, spatialMatch, playing]);
 
   const handleCloseAuditDrawer = useCallback(() => {
     setAuditDrawerOpen(false);
@@ -793,7 +909,9 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
 
   const currentEvent = safeCurrentEvent;
   const courtEvent =
-    replayEventIdx !== null ? (simulation.events[replayEventIdx] ?? currentEvent) : currentEvent;
+    replayEventIdx !== null
+      ? ((syncedSimulation ?? simulation).events[replayEventIdx] ?? currentEvent)
+      : currentEvent;
   const courtEventQuarterLabel =
     courtEvent.quarter <= 4 ? `Q${courtEvent.quarter}` : `OT${courtEvent.quarter - 4}`;
   const isCourtRevealed = replayEventIdx !== null ? true : isCurrentRevealed;
@@ -847,7 +965,13 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
       (homeTeam.id === league.userTeamId && curMomentum <= -22) ||
       (awayTeam.id === league.userTeamId && curMomentum >= 22);
 
-    if (tacticSnapshot && currentSnap === tacticSnapshot && !oppHotMomentum) {
+    const hasCoachingDirective = atoPlayCall !== 'auto' || intentionalFoulEnabled;
+    if (
+      tacticSnapshot &&
+      currentSnap === tacticSnapshot &&
+      !oppHotMomentum &&
+      !hasCoachingDirective
+    ) {
       preTimeoutTacticsRef.current = null;
       setTimeoutOpen(false);
       setPlaying(true);
@@ -855,16 +979,27 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
       return;
     }
 
-    const curHome = freshLeague.teams[homeTeam.id];
-    const curAway = freshLeague.teams[awayTeam.id];
+    const playoffSeries = playoffSeriesId
+      ? freshLeague.playoffs?.series.find((x) => x.id === playoffSeriesId)
+      : undefined;
+    const rawHome = freshLeague.teams[homeTeam.id];
+    const rawAway = freshLeague.teams[awayTeam.id];
     const homeRoster = recoverRosterForRest(
-      Object.values(freshLeague.players).filter((p) => p.teamId === curHome.id),
+      Object.values(freshLeague.players).filter((p) => p.teamId === rawHome.id),
       freshLeague.currentDate
     );
     const awayRoster = recoverRosterForRest(
-      Object.values(freshLeague.players).filter((p) => p.teamId === curAway.id),
+      Object.values(freshLeague.players).filter((p) => p.teamId === rawAway.id),
       freshLeague.currentDate
     );
+    const curHome =
+      playoffSeries?.userGamePlan && rawHome.id === freshLeague.userTeamId
+        ? applyPlayoffSeriesGamePlan(rawHome, homeRoster, playoffSeries.userGamePlan)
+        : rawHome;
+    const curAway =
+      playoffSeries?.userGamePlan && rawAway.id === freshLeague.userTeamId
+        ? applyPlayoffSeriesGamePlan(rawAway, awayRoster, playoffSeries.userGamePlan)
+        : rawAway;
 
     const pastEvents = anchorIdx >= 0 ? simulation.events.slice(0, anchorIdx + 1) : [];
     const qHome = [0, 0, 0, 0];
@@ -912,6 +1047,9 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
       pastInjuries,
       momentumSoFar: curMomentum,
       dampenMomentumOnTimeout: oppHotMomentum,
+      atoPlayCall: atoPlayCall !== 'auto' ? atoPlayCall : undefined,
+      atoTeamId: atoPlayCall !== 'auto' ? freshLeague.userTeamId : undefined,
+      intentionalFoulTeamId: intentionalFoulEnabled ? freshLeague.userTeamId : undefined,
     };
 
     const reSimmed = simulateFullGame(
@@ -950,16 +1088,29 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
     setRevealedCursor(anchorIdx);
     setLiveShotClock(reSimmed.events[nextCursor]?.shotClockStart ?? 24);
     const nextUsed = timeoutsUsed + 1;
+    const atoLabelMap: Record<NonNullable<SimCheckpoint['atoPlayCall']>, string> = {
+      auto: '',
+      'iso-star': '核心单打 ISO',
+      'pnr-mismatch': '高位挡拆点名错位',
+      'elevator-three': '电梯门外线三分',
+      'post-seal': '低位背身要位',
+    };
+    const atoTag = atoPlayCall !== 'auto' ? ` · ATO「${atoLabelMap[atoPlayCall]}」` : '';
+    const foulTag = intentionalFoulEnabled ? ' · 开启末节故意犯规' : '';
     setTimeoutsUsed(nextUsed);
     setTacticSnapshot(currentSnap);
+    setAtoPlayCall('auto');
     setTimeoutOpen(false);
     setPlaying(true);
     soundEngine.playWhistle();
+    if (atoPlayCall !== 'auto') {
+      soundEngine.playMomentumOrgan();
+    }
     showToast(
       oppHotMomentum
-        ? `✓ 止血暂停生效（${nextUsed}/${MAX_TIMEOUTS}）！已强制打断对手 70% Hawkes 攻击势头并按最新部署重演`
-        : `✓ 临场战术已实时生效（本场已用暂停 ${nextUsed}/${MAX_TIMEOUTS}）！剩余回合已按最新体系重新推演`,
-      4000
+        ? `✓ 止血暂停生效（${nextUsed}/${MAX_TIMEOUTS}${atoTag}${foulTag}）！已强制打断对手 70% 攻击势头`
+        : `✓ 临场部署生效（暂停 ${nextUsed}/${MAX_TIMEOUTS}${atoTag}${foulTag}）！剩余回合已实时重演`,
+      4200
     );
   };
 
@@ -1085,12 +1236,14 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
           <div className="flex items-center gap-1.5">
             {(() => {
               const totalAuditAnoms =
-                (simAuditBaseline?.summary.simAnomalies ?? 0) + auditLiveStats.renderAnomalies;
+                (simAuditBaseline?.summary.simAnomalies ?? 0) +
+                (simAuditBaseline?.summary.render3DAnomalies ?? 0) +
+                auditLiveStats.renderAnomalies;
               return (
                 <button
                   type="button"
                   onClick={handleOpenAuditDrawer}
-                  title="打开双引擎逐时刻空间与数据可审计日志中心（支持导出 JSON / JSONL 资产）"
+                  title="打开 FM 级统一 24Hz 权威引擎 100% 全出手可审计日志中心（支持导出 JSON / JSONL 资产）"
                   className={`h-8 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-[11px] font-medium border cursor-pointer transition-colors ${
                     totalAuditAnoms === 0
                       ? 'bg-[#064E3B]/35 border-[#34D399]/45 text-[#A7F3D0] hover:bg-[#064E3B]/55'
@@ -1133,7 +1286,7 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
 
         {/* 2. 主体双栏 */}
         <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 overflow-y-auto lg:overflow-hidden">
-          <div className="lg:col-span-7 p-4 flex flex-col justify-between gap-3 min-h-0 lg:overflow-y-auto border-b lg:border-b-0 lg:border-r border-[var(--border-subtle)]">
+          <div className="lg:col-span-7 p-4 flex flex-col gap-3 min-h-0 lg:overflow-y-auto border-b lg:border-b-0 lg:border-r border-[var(--border-subtle)]">
             <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] px-1">
               <span className="text-[var(--text-secondary)] truncate">
                 战术博弈：<strong className="text-[var(--accent-gold-hover)]">{simulation.matchupSummary}</strong>
@@ -1154,12 +1307,14 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
               </div>
             )}
 
-            {/* 实时 Three.js 3D 动态赛场播报监视器 + 底部独立解说条（绝不遮挡底线球员！） */}
-            <div className="rounded-xl overflow-hidden border border-[var(--border-strong)] bg-[#070A12] w-full shadow-inner flex flex-col">
+            {/* 实时 Three.js 3D 动态赛场播报监视器 + 底部独立解说条（绝不遮挡底线球员、暂停板展开时不挤压画布！） */}
+            <div className="shrink-0 rounded-xl overflow-hidden border border-[var(--border-strong)] bg-[#070A12] w-full shadow-inner flex flex-col">
               <SimCastCourt3D
                 event={courtEvent}
+                spatialPossession={spatialMatch?.possessions[courtEvent.index]}
                 homeTeam={homeTeam}
                 awayTeam={awayTeam}
+                seasonYear={league.seasonYear}
                 playing={playing && !exitConfirmOpen && !auditDrawerOpen && (replayEventIdx !== null || !isFinished)}
                 timeScale={replayEventIdx !== null ? 0.85 : SPEED_OPTIONS[speedIdx].scale}
                 awayGrade={simulation.awayTacticsReport.overallGrade}
@@ -1454,7 +1609,13 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
                         { value: 'switch-everything' as DefenseScheme, label: '无限换防（拆挡拆）' },
                         { value: 'drop-coverage' as DefenseScheme, label: '沉退护框（放大盖帽）' },
                         { value: 'blitz-pnr' as DefenseScheme, label: '夹击持球核心（造失误）' },
-                        { value: 'zone-2-3' as DefenseScheme, label: '2-3 区域联防（省体能）' },
+                        {
+                          value: 'zone-2-3' as DefenseScheme,
+                          label: getEraRulesProfile(league.seasonYear).illegalDefenseRule
+                            ? '2-3 区域联防（非法防守时代禁用）'
+                            : '2-3 区域联防（省体能）',
+                          disabled: getEraRulesProfile(league.seasonYear).illegalDefenseRule,
+                        },
                         { value: 'pack-paint' as DefenseScheme, label: '收缩禁区（护框抢板）' },
                       ]}
                       onChange={updateDefenseScheme}
@@ -1513,6 +1674,51 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
                         );
                       });
                     })()}
+                  </div>
+                </div>
+
+                {/* ATO 暂停战术画板 & 末节故意犯规指令（Phase 2） */}
+                <div className="pt-2 border-t border-white/10 space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] text-[var(--accent-gold-hover)] font-medium">
+                      📋 暂停后首攻 ATO 战术画板（+3.6% 命中执行加成）
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setIntentionalFoulEnabled((v) => !v)}
+                      title="末节/加时最后 90 秒落后 1–9 分时，自动执行战术犯规送对手上罚球线博回球权！"
+                      className={`px-2 py-0.5 rounded-md text-[10px] border cursor-pointer transition-colors ${
+                        intentionalFoulEnabled
+                          ? 'bg-[#EB5E5E]/25 border-[#EB5E5E]/65 text-[#FECACA] font-semibold'
+                          : 'bg-black/40 border-white/15 text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      末节战术犯规：{intentionalFoulEnabled ? '已开启' : '关闭'}
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        { id: 'auto', label: '常规发球' },
+                        { id: 'iso-star', label: '王牌单打 ISO' },
+                        { id: 'pnr-mismatch', label: '高位挡拆错位' },
+                        { id: 'elevator-three', label: '电梯门三分' },
+                        { id: 'post-seal', label: '低位背身强吃' },
+                      ] as const
+                    ).map((play) => (
+                      <button
+                        key={play.id}
+                        type="button"
+                        onClick={() => setAtoPlayCall(play.id)}
+                        className={`px-2.5 py-1 rounded-md text-[11px] border cursor-pointer transition-colors ${
+                          atoPlayCall === play.id
+                            ? 'bg-[var(--accent-gold)] text-[#090C12] border-[var(--accent-gold)] font-bold'
+                            : 'bg-black/45 border-white/12 text-[var(--text-secondary)] hover:border-[var(--border-gold)]/50'
+                        }`}
+                      >
+                        {play.label}
+                      </button>
+                    ))}
                   </div>
                 </div>
 

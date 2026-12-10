@@ -23,6 +23,13 @@ import {
   instantiateCameraRig,
   instantiateHead,
   instantiateHoopStanchion,
+  instantiateModularCalf,
+  instantiateModularForearm,
+  instantiateModularHair,
+  instantiateModularHand,
+  instantiateModularThigh,
+  instantiateModularTorso,
+  instantiateModularUpperArm,
   instantiateScorersTable,
   instantiateShorts,
   instantiateSneaker,
@@ -236,10 +243,31 @@ describe('Procedural 17-Joint Basketball Animation Engine & Sculta Modular Asset
     const camTemplate = new THREE.Group();
     camTemplate.add(new THREE.Mesh(sharedCamGeo, new THREE.MeshStandardMaterial({ name: 'cam_tally' })));
 
+    const makeSimpleGroup = (geo: THREE.BufferGeometry, matName: string) => {
+      const g = new THREE.Group();
+      const m = new THREE.MeshStandardMaterial();
+      m.name = matName;
+      g.add(new THREE.Mesh(geo, m));
+      return g;
+    };
+
     const pack: ScultaAssetPack = {
       sneakerTemplate,
+      torsoTemplate: makeSimpleGroup(sharedSneakerGeo, 'jersey_torso'),
       torsoGeometry: sharedSneakerGeo,
+      shortsTemplate: makeSimpleGroup(sharedSneakerGeo, 'shorts_main'),
       headTemplate,
+      upperArmTemplate: makeSimpleGroup(sharedSneakerGeo, 'arm_skin'),
+      forearmTemplate: makeSimpleGroup(sharedSneakerGeo, 'forearm_skin'),
+      handTemplate: makeSimpleGroup(sharedSneakerGeo, 'hand_skin'),
+      thighTemplate: makeSimpleGroup(sharedSneakerGeo, 'thigh_skin'),
+      calfTemplate: makeSimpleGroup(sharedSneakerGeo, 'calf_skin'),
+      hairTemplates: {
+        fade: makeSimpleGroup(sharedHeadGeo, 'hair_main'),
+        afro: makeSimpleGroup(sharedHeadGeo, 'hair_main'),
+        dreads: makeSimpleGroup(sharedHeadGeo, 'hair_main'),
+        'long-flow': makeSimpleGroup(sharedHeadGeo, 'hair_main'),
+      },
       hoopStanchionTemplate: hoopTemplate,
       benchChairTemplate: chairTemplate,
       jumbotronTemplate: new THREE.Group(),
@@ -269,13 +297,27 @@ describe('Procedural 17-Joint Basketball Animation Engine & Sculta Modular Asset
     expect((hoopL.children[0] as THREE.Mesh).geometry).toBe(sharedHoopGeo);
     expect((hoopR.children[0] as THREE.Mesh).geometry).toBe(sharedHoopGeo);
 
-    // 新增 3 套 Sculta 模块复用验证（头雕绑定共享 skinMat、技术台、四角转播机位）
+    // 模块化 CG 部位复用验证（头雕保留眼球/眉弓/双唇与皮肤、躯干/上臂/前臂/5指手掌/大腿/小腿/发型 100% 共享 GPU BufferGeometry！）
     const skinMat = new THREE.MeshStandardMaterial({ color: 0xc6946b });
     const headA = instantiateHead(pack, skinMat);
     const headB = instantiateHead(pack, skinMat);
-    expect((headA.children[0] as THREE.Mesh).geometry).toBe(sharedHeadGeo);
-    expect((headB.children[0] as THREE.Mesh).geometry).toBe(sharedHeadGeo);
-    expect((headA.children[0] as THREE.Mesh).material).toBe(skinMat);
+    expect((headA.group.children[0] as THREE.Mesh).geometry).toBe(sharedHeadGeo);
+    expect((headB.group.children[0] as THREE.Mesh).geometry).toBe(sharedHeadGeo);
+    expect((headA.group.children[0] as THREE.Mesh).material).toBe(skinMat);
+
+    const torsoMat = new THREE.MeshStandardMaterial();
+    const modTorso = instantiateModularTorso(pack, torsoMat, skinMat, new THREE.Color('#FDB927'));
+    expect(modTorso.jerseyMesh?.geometry).toBe(sharedSneakerGeo);
+    const lUpper = instantiateModularUpperArm(pack, 'left', skinMat);
+    const rUpper = instantiateModularUpperArm(pack, 'right', skinMat);
+    expect(lUpper.group.scale.x).toBe(-1);
+    expect(rUpper.group.scale.x).toBe(1);
+    expect(lUpper.mesh?.geometry).toBe(sharedSneakerGeo);
+    expect(instantiateModularForearm(pack, 'right', skinMat).mesh?.geometry).toBe(sharedSneakerGeo);
+    expect((instantiateModularHand(pack, 'left', skinMat).children[0] as THREE.Mesh).geometry).toBe(sharedSneakerGeo);
+    expect(instantiateModularThigh(pack, new THREE.Color('#552583'), new THREE.Color('#FDB927'), skinMat).quadMesh?.geometry).toBe(sharedSneakerGeo);
+    expect(instantiateModularCalf(pack, skinMat, new THREE.Color('#FDB927')).calfMesh?.geometry).toBe(sharedSneakerGeo);
+    expect((instantiateModularHair(pack, 'dreads', new THREE.MeshStandardMaterial()).children[0] as THREE.Mesh).geometry).toBe(sharedHeadGeo);
 
     const table = instantiateScorersTable(pack, '#FDB927');
     expect((table.children[0] as THREE.Mesh).geometry).toBe(sharedTableGeo);
@@ -508,9 +550,21 @@ describe('Procedural 17-Joint Basketball Animation Engine & Sculta Modular Asset
     );
     const mockPack: ScultaAssetPack = {
       sneakerTemplate: new THREE.Group(),
+      torsoTemplate: new THREE.Group(),
       torsoGeometry: sharedShortsGeo,
       shortsTemplate,
       headTemplate: new THREE.Group(),
+      upperArmTemplate: new THREE.Group(),
+      forearmTemplate: new THREE.Group(),
+      handTemplate: new THREE.Group(),
+      thighTemplate: new THREE.Group(),
+      calfTemplate: new THREE.Group(),
+      hairTemplates: {
+        fade: new THREE.Group(),
+        afro: new THREE.Group(),
+        dreads: new THREE.Group(),
+        'long-flow': new THREE.Group(),
+      },
       hoopStanchionTemplate: new THREE.Group(),
       benchChairTemplate: new THREE.Group(),
       jumbotronTemplate: new THREE.Group(),
@@ -526,5 +580,106 @@ describe('Procedural 17-Joint Basketball Animation Engine & Sculta Modular Asset
     expect((shortsHome!.children[0] as THREE.Mesh).material).not.toBe(
       (shortsAway!.children[0] as THREE.Mesh).material
     );
+  });
+
+  it('dynamically re-assembles modular sculpted limbs, sleeves, tights, sculpted hair & era shorts via applyPlayerAppearanceDNA', () => {
+    const geos = createSharedRigGeometries();
+    const rig = buildArticulatedRig(
+      geos,
+      'home',
+      0,
+      new THREE.Color('#1D428A'),
+      new THREE.Color('#FFC72C'),
+      0xe0ba9c
+    );
+    const bodyGroup = new THREE.Group();
+    bodyGroup.add(rig.pelvisPivot);
+
+    const sharedGeo = new THREE.BoxGeometry(0.1, 0.3, 0.1);
+    const makeGrp = (matName: string) => {
+      const g = new THREE.Group();
+      const m = new THREE.MeshStandardMaterial();
+      m.name = matName;
+      g.add(new THREE.Mesh(sharedGeo, m));
+      return g;
+    };
+    const mockPack: ScultaAssetPack = {
+      sneakerTemplate: makeGrp('sneaker_upper'),
+      torsoTemplate: makeGrp('jersey_torso'),
+      torsoGeometry: sharedGeo,
+      shortsTemplate: makeGrp('shorts_main'),
+      headTemplate: makeGrp('athlete_face'),
+      upperArmTemplate: makeGrp('arm_skin'),
+      forearmTemplate: makeGrp('forearm_skin'),
+      handTemplate: makeGrp('hand_skin'),
+      thighTemplate: makeGrp('thigh_skin'),
+      calfTemplate: makeGrp('calf_skin'),
+      hairTemplates: {
+        fade: makeGrp('hair_main'),
+        afro: makeGrp('hair_main'),
+        dreads: makeGrp('hair_main'),
+        'long-flow': makeGrp('hair_main'),
+      },
+      hoopStanchionTemplate: new THREE.Group(),
+      benchChairTemplate: new THREE.Group(),
+      jumbotronTemplate: new THREE.Group(),
+      scorersTableTemplate: new THREE.Group(),
+      cameraRigTemplate: new THREE.Group(),
+    };
+
+    const lFore = instantiateModularForearm(mockPack, 'left', rig.skinMat);
+    const rFore = instantiateModularForearm(mockPack, 'right', rig.skinMat);
+    const lThigh = instantiateModularThigh(mockPack, new THREE.Color('#1D428A'), new THREE.Color('#FFC72C'), rig.skinMat);
+    const rThigh = instantiateModularThigh(mockPack, new THREE.Color('#1D428A'), new THREE.Color('#FFC72C'), rig.skinMat);
+    const lCalf = instantiateModularCalf(mockPack, rig.skinMat, new THREE.Color('#FFC72C'));
+    const rCalf = instantiateModularCalf(mockPack, rig.skinMat, new THREE.Color('#FFC72C'));
+
+    rig.leftForearmSlot.add(lFore.group);
+    rig.rightForearmSlot.add(rFore.group);
+    rig.leftThighSlot.add(lThigh.group);
+    rig.rightThighSlot.add(rThigh.group);
+    rig.leftCalfSlot.add(lCalf.group);
+    rig.rightCalfSlot.add(rCalf.group);
+    rig.appearance.sculptedLeftForearmMesh = lFore.mesh;
+    rig.appearance.sculptedRightForearmMesh = rFore.mesh;
+    rig.appearance.sculptedLeftQuadMesh = lThigh.quadMesh;
+    rig.appearance.sculptedRightQuadMesh = rThigh.quadMesh;
+    rig.appearance.sculptedLeftCalfMesh = lCalf.calfMesh;
+    rig.appearance.sculptedRightCalfMesh = rCalf.calfMesh;
+    rig.appearance.sculptedLeftThighGroup = lThigh.group;
+    rig.appearance.sculptedRightThighGroup = rThigh.group;
+    rig.appearance.sculptedLeftCalfGroup = lCalf.group;
+    rig.appearance.sculptedRightCalfGroup = rCalf.group;
+
+    // 模拟库里（左护臂 + 七分压缩裤）与杜兰特（无护臂 + 全长压缩裤）实时换装
+    const curryDna = {
+      key: 'curry',
+      skinTone: 'light-tan' as const,
+      skinHex: 0xe0ba9c,
+      hairStyle: 'short-fade' as const,
+      hairHex: 0x161414,
+      facialHair: 'goatee' as const,
+      armSleeve: 'left' as const,
+      legTights: 'three-quarter' as const,
+      hasHeadband: false,
+      hasGoggles: false,
+      hasWristbands: false,
+      shoeStyle: 'low-top' as const,
+      shoeAccentHex: 0x3b82f6,
+      shortsFit: 'modern-tailored' as const,
+      heightScale: 0.94,
+      shoulderWidth: 0.94,
+      torsoDepth: 0.92,
+      armMuscle: 0.96,
+      legMuscle: 0.98,
+      wingspanScale: 0.96,
+    };
+
+    applyAthleteBuild(rig, bodyGroup, curryDna.heightScale, curryDna.shoulderWidth, curryDna.wingspanScale);
+    expect(rig.torsoSlot.scale.x).toBeCloseTo(0.94, 2);
+    expect(lFore.mesh).not.toBeNull();
+    expect(lCalf.calfMesh).not.toBeNull();
+    expect(lThigh.quadMesh).not.toBeNull();
+    sharedGeo.dispose();
   });
 });

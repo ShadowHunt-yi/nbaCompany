@@ -1,4 +1,15 @@
 import type { BasketballAction } from './proceduralAnimEngine';
+import {
+  DRIBBLE_PACKAGES,
+  DRIBBLE_STYLES,
+  JUMP_SHOT_BASES,
+  JUMP_SHOT_UPPERS,
+  type DribblePackageId,
+  type DribbleStyleId,
+  type JumpShotBaseId,
+  type JumpShotUpperId,
+  type PlayerMotionPackage,
+} from './motionPackages';
 
 /**
  * NBA 2K27 球星招牌动作包与真实体型臂展引擎（Superstar Signature DNA & Anthropometrics）
@@ -670,4 +681,139 @@ export function resolveSignatureProfile(
 
 export function listSuperstarSignatureIds(): string[] {
   return Object.keys(SUPERSTAR_PROFILES);
+}
+
+interface CuratedMotionSpec {
+  dribbleStyle: DribbleStyleId;
+  primaryPkg?: DribblePackageId;
+  secondaryPkg?: DribblePackageId;
+  shotBase: JumpShotBaseId;
+  shotUpper: JumpShotUpperId;
+  contactStrength: number;
+  agility: number;
+}
+
+const CURATED_MOTION_PACKAGES: Readonly<Record<string, CuratedMotionSpec>> = Object.freeze({
+  'stephen curry': { dribbleStyle: 'curry-quick', primaryPkg: 'behind-back-escape', secondaryPkg: 'between-legs-snap', shotBase: 'quick-one-motion', shotUpper: 'low-chest-flick', contactStrength: 0.78, agility: 1.2 },
+  'kyrie irving': { dribbleStyle: 'kyrie-shifty', primaryPkg: 'killer-crossover', secondaryPkg: 'hesi-shamgod', shotBase: 'balanced-wing', shotUpper: 'fade-high-follow', contactStrength: 0.8, agility: 1.24 },
+  'james harden': { dribbleStyle: 'harden-rhythm', primaryPkg: 'sizeup-rapid', secondaryPkg: 'stepback-escape', shotBase: 'wide-stepback', shotUpper: 'low-chest-flick', contactStrength: 1.06, agility: 1.04 },
+  'luka doncic': { dribbleStyle: 'luka-decel', primaryPkg: 'stepback-escape', secondaryPkg: 'hesi-shamgod', shotBase: 'wide-stepback', shotUpper: 'sling-catapult', contactStrength: 1.12, agility: 0.98 },
+  'lebron james': { dribbleStyle: 'lebron-power', primaryPkg: 'hesi-shamgod', secondaryPkg: 'power-spin', shotBase: 'high-apex-two-motion', shotUpper: 'fade-high-follow', contactStrength: 1.28, agility: 1.14 },
+  'giannis antetokounmpo': { dribbleStyle: 'giannis-stride', primaryPkg: 'power-spin', secondaryPkg: 'in-and-out', shotBase: 'set-grounded', shotUpper: 'high-overhead-sniper', contactStrength: 1.32, agility: 1.18 },
+  'kevin durant': { dribbleStyle: 'kd-high-cross', primaryPkg: 'killer-crossover', secondaryPkg: 'hesi-shamgod', shotBase: 'high-apex-two-motion', shotUpper: 'high-overhead-sniper', contactStrength: 0.92, agility: 1.08 },
+  'nikola jokic': { dribbleStyle: 'jokic-deliberate', primaryPkg: 'power-spin', secondaryPkg: 'hesi-shamgod', shotBase: 'one-leg-flamingo', shotUpper: 'sling-catapult', contactStrength: 1.3, agility: 0.84 },
+  'victor wembanyama': { dribbleStyle: 'kd-high-cross', primaryPkg: 'behind-back-escape', secondaryPkg: 'in-and-out', shotBase: 'balanced-wing', shotUpper: 'high-overhead-sniper', contactStrength: 0.94, agility: 1.08 },
+  'michael jordan': { dribbleStyle: 'iverson-wide', primaryPkg: 'hesi-shamgod', secondaryPkg: 'killer-crossover', shotBase: 'high-apex-two-motion', shotUpper: 'fade-high-follow', contactStrength: 1.1, agility: 1.24 },
+  'kobe bryant': { dribbleStyle: 'kyrie-shifty', primaryPkg: 'hesi-shamgod', secondaryPkg: 'power-spin', shotBase: 'high-apex-two-motion', shotUpper: 'fade-high-follow', contactStrength: 1.04, agility: 1.2 },
+  'allen iverson': { dribbleStyle: 'iverson-wide', primaryPkg: 'killer-crossover', secondaryPkg: 'in-and-out', shotBase: 'high-apex-two-motion', shotUpper: 'classic-elbow-90', contactStrength: 0.76, agility: 1.25 },
+  'larry bird': { dribbleStyle: 'jokic-deliberate', primaryPkg: 'hesi-shamgod', secondaryPkg: 'in-and-out', shotBase: 'set-grounded', shotUpper: 'sling-catapult', contactStrength: 1.06, agility: 0.94 },
+  'magic johnson': { dribbleStyle: 'lebron-power', primaryPkg: 'in-and-out', secondaryPkg: 'power-spin', shotBase: 'set-grounded', shotUpper: 'push-wide', contactStrength: 1.14, agility: 1.06 },
+  'dirk nowitzki': { dribbleStyle: 'jokic-deliberate', primaryPkg: 'hesi-shamgod', secondaryPkg: 'stepback-escape', shotBase: 'one-leg-flamingo', shotUpper: 'high-overhead-sniper', contactStrength: 1.08, agility: 0.88 },
+  'shaquille oneal': { dribbleStyle: 'jokic-deliberate', primaryPkg: 'power-spin', secondaryPkg: 'hesi-shamgod', shotBase: 'set-grounded', shotUpper: 'push-wide', contactStrength: 1.35, agility: 0.86 },
+  'shai gilgeous alexander': { dribbleStyle: 'luka-decel', primaryPkg: 'hesi-shamgod', secondaryPkg: 'stepback-escape', shotBase: 'balanced-wing', shotUpper: 'fade-high-follow', contactStrength: 0.96, agility: 1.18 },
+  'anthony edwards': { dribbleStyle: 'lebron-power', primaryPkg: 'killer-crossover', secondaryPkg: 'behind-back-escape', shotBase: 'high-apex-two-motion', shotUpper: 'classic-elbow-90', contactStrength: 1.14, agility: 1.22 },
+  'ja morant': { dribbleStyle: 'kyrie-shifty', primaryPkg: 'in-and-out', secondaryPkg: 'killer-crossover', shotBase: 'quick-one-motion', shotUpper: 'push-wide', contactStrength: 0.84, agility: 1.25 },
+  'jayson tatum': { dribbleStyle: 'harden-rhythm', primaryPkg: 'between-legs-snap', secondaryPkg: 'stepback-escape', shotBase: 'wide-stepback', shotUpper: 'high-overhead-sniper', contactStrength: 1.08, agility: 1.08 },
+  'jaylen brown': { dribbleStyle: 'lebron-power', primaryPkg: 'power-spin', secondaryPkg: 'behind-back-escape', shotBase: 'high-apex-two-motion', shotUpper: 'classic-elbow-90', contactStrength: 1.14, agility: 1.14 },
+  'devin booker': { dribbleStyle: 'fundamental-pro', primaryPkg: 'hesi-shamgod', secondaryPkg: 'between-legs-snap', shotBase: 'high-apex-two-motion', shotUpper: 'fade-high-follow', contactStrength: 0.96, agility: 1.12 },
+  'trae young': { dribbleStyle: 'curry-quick', primaryPkg: 'sizeup-rapid', secondaryPkg: 'between-legs-snap', shotBase: 'quick-one-motion', shotUpper: 'low-chest-flick', contactStrength: 0.72, agility: 1.2 },
+  'damian lillard': { dribbleStyle: 'curry-quick', primaryPkg: 'stepback-escape', secondaryPkg: 'sizeup-rapid', shotBase: 'quick-one-motion', shotUpper: 'classic-elbow-90', contactStrength: 0.9, agility: 1.14 },
+  'klay thompson': { dribbleStyle: 'fundamental-pro', primaryPkg: 'in-and-out', secondaryPkg: 'between-legs-snap', shotBase: 'balanced-wing', shotUpper: 'classic-elbow-90', contactStrength: 0.98, agility: 1.02 },
+  'tyrese haliburton': { dribbleStyle: 'curry-quick', primaryPkg: 'behind-back-escape', secondaryPkg: 'in-and-out', shotBase: 'quick-one-motion', shotUpper: 'push-wide', contactStrength: 0.84, agility: 1.14 },
+  'jalen brunson': { dribbleStyle: 'luka-decel', primaryPkg: 'power-spin', secondaryPkg: 'hesi-shamgod', shotBase: 'balanced-wing', shotUpper: 'low-chest-flick', contactStrength: 1.02, agility: 1.1 },
+  'joel embiid': { dribbleStyle: 'jokic-deliberate', primaryPkg: 'hesi-shamgod', secondaryPkg: 'power-spin', shotBase: 'balanced-wing', shotUpper: 'high-overhead-sniper', contactStrength: 1.32, agility: 0.86 },
+  'anthony davis': { dribbleStyle: 'kd-high-cross', primaryPkg: 'power-spin', secondaryPkg: 'hesi-shamgod', shotBase: 'balanced-wing', shotUpper: 'high-overhead-sniper', contactStrength: 1.18, agility: 1.02 },
+  'kawhi leonard': { dribbleStyle: 'lebron-power', primaryPkg: 'hesi-shamgod', secondaryPkg: 'in-and-out', shotBase: 'high-apex-two-motion', shotUpper: 'classic-elbow-90', contactStrength: 1.2, agility: 1.04 },
+  'donovan mitchell': { dribbleStyle: 'kyrie-shifty', primaryPkg: 'killer-crossover', secondaryPkg: 'stepback-escape', shotBase: 'high-apex-two-motion', shotUpper: 'classic-elbow-90', contactStrength: 1.04, agility: 1.2 },
+  'zion williamson': { dribbleStyle: 'giannis-stride', primaryPkg: 'power-spin', secondaryPkg: 'in-and-out', shotBase: 'set-grounded', shotUpper: 'push-wide', contactStrength: 1.35, agility: 1.14 },
+  'kristaps porzingis': { dribbleStyle: 'kd-high-cross', primaryPkg: 'hesi-shamgod', secondaryPkg: 'stepback-escape', shotBase: 'set-grounded', shotUpper: 'high-overhead-sniper', contactStrength: 1.04, agility: 0.92 },
+  'payton pritchard': { dribbleStyle: 'curry-quick', primaryPkg: 'sizeup-rapid', secondaryPkg: 'stepback-escape', shotBase: 'quick-one-motion', shotUpper: 'low-chest-flick', contactStrength: 0.86, agility: 1.16 },
+});
+
+const MOTION_CACHE = new Map<string, PlayerMotionPackage>();
+const ALL_DRIBBLE_STYLES: DribbleStyleId[] = [
+  'curry-quick', 'kyrie-shifty', 'harden-rhythm', 'luka-decel', 'lebron-power',
+  'giannis-stride', 'kd-high-cross', 'iverson-wide', 'jokic-deliberate', 'fundamental-pro',
+];
+const ALL_SHOT_BASES: JumpShotBaseId[] = [
+  'quick-one-motion', 'high-apex-two-motion', 'wide-stepback', 'one-leg-flamingo', 'set-grounded', 'balanced-wing',
+];
+const ALL_SHOT_UPPERS: JumpShotUpperId[] = [
+  'low-chest-flick', 'high-overhead-sniper', 'classic-elbow-90', 'sling-catapult', 'push-wide', 'fade-high-follow',
+];
+
+/**
+ * 解析每名球员独一无二的 NBA 2K 运球风格 + 运球包 + 投篮包（Base × Upper）+ 身体对抗参数！
+ */
+export function resolvePlayerMotionPackage(
+  englishName: string | undefined,
+  position: string,
+  fallbackId?: string
+): PlayerMotionPackage {
+  const key = normalizePlayerSignatureKey(englishName);
+  const cacheKey = `${position}:${key || fallbackId || 'default'}`;
+  const cached = MOTION_CACHE.get(cacheKey);
+  if (cached) return cached;
+
+  const curated = key ? CURATED_MOTION_PACKAGES[key] : undefined;
+  let built: PlayerMotionPackage;
+  if (curated) {
+    const style = DRIBBLE_STYLES[curated.dribbleStyle];
+    built = Object.freeze({
+      dribbleStyle: style,
+      primaryDribblePkg: DRIBBLE_PACKAGES[curated.primaryPkg ?? style.signaturePackages[0]],
+      secondaryDribblePkg: DRIBBLE_PACKAGES[curated.secondaryPkg ?? style.signaturePackages[1]],
+      shotBase: JUMP_SHOT_BASES[curated.shotBase],
+      shotUpper: JUMP_SHOT_UPPERS[curated.shotUpper],
+      contactStrength: curated.contactStrength,
+      agility: curated.agility,
+    });
+  } else {
+    const h = hashString(cacheKey);
+    const guardStyles: DribbleStyleId[] = ['curry-quick', 'kyrie-shifty', 'harden-rhythm', 'iverson-wide', 'fundamental-pro'];
+    const wingStyles: DribbleStyleId[] = ['luka-decel', 'lebron-power', 'kd-high-cross', 'harden-rhythm', 'fundamental-pro'];
+    const bigStyles: DribbleStyleId[] = ['jokic-deliberate', 'giannis-stride', 'kd-high-cross', 'fundamental-pro'];
+    const stylePool =
+      position === 'PG' || position === 'SG'
+        ? guardStyles
+        : position === 'C' || position === 'PF'
+          ? bigStyles
+          : wingStyles;
+    const style = DRIBBLE_STYLES[stylePool[h % stylePool.length] ?? ALL_DRIBBLE_STYLES[0]];
+    const shotBasePool: JumpShotBaseId[] =
+      position === 'PG' || position === 'SG'
+        ? ['quick-one-motion', 'wide-stepback', 'balanced-wing', 'high-apex-two-motion']
+        : position === 'C'
+          ? ['set-grounded', 'one-leg-flamingo', 'balanced-wing']
+          : ALL_SHOT_BASES;
+    const shotBase = JUMP_SHOT_BASES[shotBasePool[(h >>> 4) % shotBasePool.length]];
+    const shotUpper = JUMP_SHOT_UPPERS[ALL_SHOT_UPPERS[(h >>> 8) % ALL_SHOT_UPPERS.length]];
+    const contactStrength =
+      position === 'C'
+        ? 1.15 + ((h >>> 12) % 16) * 0.01
+        : position === 'PF'
+          ? 1.05 + ((h >>> 12) % 16) * 0.01
+          : position === 'SF'
+            ? 0.94 + ((h >>> 12) % 15) * 0.01
+            : 0.78 + ((h >>> 12) % 15) * 0.01;
+    const agility =
+      position === 'PG' || position === 'SG'
+        ? 1.08 + ((h >>> 16) % 14) * 0.01
+        : position === 'C'
+          ? 0.84 + ((h >>> 16) % 14) * 0.01
+          : 0.96 + ((h >>> 16) % 14) * 0.01;
+    built = Object.freeze({
+      dribbleStyle: style,
+      primaryDribblePkg: DRIBBLE_PACKAGES[style.signaturePackages[0]],
+      secondaryDribblePkg: DRIBBLE_PACKAGES[style.signaturePackages[1]],
+      shotBase,
+      shotUpper,
+      contactStrength: Number(contactStrength.toFixed(2)),
+      agility: Number(agility.toFixed(2)),
+    });
+  }
+
+  if (MOTION_CACHE.size > 1500) MOTION_CACHE.clear();
+  MOTION_CACHE.set(cacheKey, built);
+  return built;
 }

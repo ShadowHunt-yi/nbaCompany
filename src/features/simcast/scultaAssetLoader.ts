@@ -1,25 +1,38 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import type { PbrTexturePack } from './pbrPlayerTextures';
 
 /**
- * Sculta 分模块 3D 复用资产加载器（单次加载、全局几何体共享缓存、离线安全降级）
+ * Sculta 分模块高精度 CG 球员 & 场馆 3D 复用资产加载器
+ * （单次加载、全局 BufferGeometry 零重复上传 GPU、全部位自由排列组合、离线安全降级）
  *
- * 复用矩阵（共 8 套高复用模块，总磁盘体积仅 ~148 KB，全场景共享 BufferGeometry 零重复上传 GPU）：
- * - sneaker.glb          -> 20x 复用（场上 10 名球员 × 左右脚，按主客队动态换色）
- * - athlete-torso.glb    -> 20x 复用（场上 10 名球员 + 替补席 10 名队员，自动生成无缝柱面球衣印号 UV）
- * - athlete-head.glb     -> 20x 复用（场上 10 名球员 + 替补席 10 名队员，共用球员 skinMat 实时换肤）
- * - hoop-stanchion.glb   ->  2x 复用（左右两侧液压防撞篮架镜像复用）
- * - arena-bench-chair.glb-> 10x 复用（主客队替补席各 5 张折叠皮椅，按队色换装靠背）
- * - arena-jumbotron.glb  ->  1x 复用（中央悬吊八角金边媒体大屏框架与 4 根实例化钢缆）
- * - scorers-table.glb    ->  1x 复用（场边技术台与 3 台实例化转播监视器，正面 LED 金边）
- * - arena-camera-rig.glb ->  4x 复用（四角底线转播级电影机位与红灯 Tally 指示器）
+ * 高精度模块化球员组装矩阵（单名球员拼装 ~16,000+ 三角面细节，100% 共享 GPU 几何缓冲）：
+ * 1. athlete-head.glb      -> 雕塑解剖头颅（五官/眉骨/眼窝+光泽3D眼球/鼻梁/双唇/双耳 + CG面部UV）
+ * 2. athlete-torso.glb     -> V型肌肉球衣躯干（球衣主面+罗纹V领/袖口嵌条+裸露斜方肌颈托）
+ * 3. athlete-shorts.glb    -> 专业篮球短裤骨盆腰带（松紧腰带+前幅队标+侧肋撞色嵌条）
+ * 4. athlete-upper-arm.glb -> 雕塑三角肌+二头/三头肌上臂（左右镜像 20x 复用）
+ * 5. athlete-forearm.glb   -> 雕塑肘部+肱桡肌前臂（支持动态切肤色/压缩护臂袖套，左右镜像 20x 复用）
+ * 6. athlete-hand.glb      -> 5 指独立雕塑抓球手掌（大拇指+4根自然微曲手指，左右镜像 20x 复用！）
+ * 7. athlete-thigh.glb     -> 双段联动短裤裤管+股四头肌/髌骨大腿（随奔跑下蹲自然摆动无穿模，20x 复用）
+ * 8. athlete-calf.glb      -> 双头腓肠肌小腿+罗纹 NBA 球袜与队色袜条（20x 复用）
+ * 9. sneaker.glb           -> 高精度多材质签名战靴（摇杆大底/针织鞋面/加厚踝领/鞋舌/4道鞋带/侧翼，20x 复用）
+ * 10. hair-{fade,afro,dreads,long-flow}.glb -> 模块化 3D 雕塑发型包（按球员 DNA 实时组合替换）
  */
+
+export type SculptedHairModuleKey = 'fade' | 'afro' | 'dreads' | 'long-flow';
 
 export interface ScultaAssetPack {
   sneakerTemplate: THREE.Group;
+  torsoTemplate: THREE.Group;
   torsoGeometry: THREE.BufferGeometry;
-  shortsTemplate?: THREE.Group;
+  shortsTemplate: THREE.Group;
   headTemplate: THREE.Group;
+  upperArmTemplate: THREE.Group;
+  forearmTemplate: THREE.Group;
+  handTemplate: THREE.Group;
+  thighTemplate: THREE.Group;
+  calfTemplate: THREE.Group;
+  hairTemplates: Record<SculptedHairModuleKey, THREE.Group>;
   hoopStanchionTemplate: THREE.Group;
   benchChairTemplate: THREE.Group;
   jumbotronTemplate: THREE.Group;
@@ -34,6 +47,15 @@ const MODEL_PATHS = {
   torso: `${ASSET_BASE}assets/models/athlete-torso.glb`,
   shorts: `${ASSET_BASE}assets/models/athlete-shorts.glb`,
   head: `${ASSET_BASE}assets/models/athlete-head.glb`,
+  upperArm: `${ASSET_BASE}assets/models/athlete-upper-arm.glb`,
+  forearm: `${ASSET_BASE}assets/models/athlete-forearm.glb`,
+  hand: `${ASSET_BASE}assets/models/athlete-hand.glb`,
+  thigh: `${ASSET_BASE}assets/models/athlete-thigh.glb`,
+  calf: `${ASSET_BASE}assets/models/athlete-calf.glb`,
+  hairFade: `${ASSET_BASE}assets/models/hair-fade.glb`,
+  hairAfro: `${ASSET_BASE}assets/models/hair-afro.glb`,
+  hairDreads: `${ASSET_BASE}assets/models/hair-dreads.glb`,
+  hairLongFlow: `${ASSET_BASE}assets/models/hair-long-flow.glb`,
   hoop: `${ASSET_BASE}assets/models/hoop-stanchion.glb`,
   chair: `${ASSET_BASE}assets/models/arena-bench-chair.glb`,
   jumbotron: `${ASSET_BASE}assets/models/arena-jumbotron.glb`,
@@ -44,11 +66,10 @@ const MODEL_PATHS = {
 let cachedPackPromise: Promise<ScultaAssetPack | null> | null = null;
 
 /**
- * 为 Sculta 雕琢出的 V 型倒三角肌肉躯干自动生成无缝柱面 UV：
- * - u = 0.25 严格对准胸前主面（GLB 局部 -Z，挂载 rotation.y = Math.PI 后朝向球员正前方 +Z）
- * - u = 0.75 严格对准背后主面（GLB 局部 +Z）
- * - u = 0.0 / 0.5 严格对准左右侧肋撞色嵌条（±X）
- * - 自动展开三角面并修正跨 0/1 接缝的 U 跳变，杜绝任何球衣纹理拉丝！
+ * 为 Sculta 雕琢出的 V 型倒三角躯干 / 雕塑头颅 / 肌肉肢体生成无缝柱面 UV：
+ * - u = 0.25 严格对准正面（GLB 局部 -Z，挂载 rotation.y = Math.PI 后朝向球员正前方 +Z）
+ * - u = 0.75 严格对准背面（GLB 局部 +Z）
+ * - 自动展开三角面并修正跨 0/1 接缝的 U 跳变，杜绝任何纹理拉丝，并支持 PBR 法线贴图无缝平铺！
  */
 export function buildCylindricalJerseyUVs(srcGeo: THREE.BufferGeometry): THREE.BufferGeometry {
   const geo = srcGeo.index ? srcGeo.toNonIndexed() : srcGeo.clone();
@@ -68,13 +89,12 @@ export function buildCylindricalJerseyUVs(srcGeo: THREE.BufferGeometry): THREE.B
       const x = pos.getX(idx);
       const y = pos.getY(idx);
       const z = pos.getZ(idx);
-      const angle = Math.atan2(-z, x); // -PI..PI，胸前(-Z)为 +PI/2 -> u=0.25，背后(+Z)为 -PI/2 -> u=0.75
+      const angle = Math.atan2(-z, x); // 正面(-Z) -> +PI/2 -> u=0.25，背面(+Z) -> -PI/2 -> u=0.75
       let u = angle / (Math.PI * 2);
       if (u < 0) u += 1;
       triU[k] = u;
       uvs[idx * 2 + 1] = THREE.MathUtils.clamp((y - minY) / spanY, 0.01, 0.99);
     }
-    // 修正跨越 u=0 / u=1 接缝的三角形，避免单条面横穿整张贴图
     const maxU = Math.max(triU[0], triU[1], triU[2]);
     const minU = Math.min(triU[0], triU[1], triU[2]);
     if (maxU - minU > 0.5) {
@@ -93,6 +113,23 @@ export function buildCylindricalJerseyUVs(srcGeo: THREE.BufferGeometry): THREE.B
   return geo;
 }
 
+/**
+ * 为缺乏 UV 的 Sculta 子网格批量注入柱面 PBR UV，确保 CC0 法线/粗糙度贴图在任意肢体与装备上清晰生效
+ */
+function ensureGroupCylindricalUVs(root: THREE.Object3D): void {
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.geometry) return;
+    if (!mesh.geometry.attributes.uv) {
+      const oldGeo = mesh.geometry;
+      mesh.geometry = buildCylindricalJerseyUVs(oldGeo);
+      oldGeo.dispose();
+    } else {
+      mesh.geometry.userData.scultaShared = true;
+    }
+  });
+}
+
 function markSharedGeometries(root: THREE.Object3D): void {
   root.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
@@ -102,12 +139,16 @@ function markSharedGeometries(root: THREE.Object3D): void {
   });
 }
 
-function loadGlb(loader: GLTFLoader, url: string): Promise<THREE.Group> {
+function loadGlb(loader: GLTFLoader, url: string, withCylUV = false): Promise<THREE.Group> {
   return new Promise((resolve, reject) => {
     loader.load(
       url,
       (gltf) => {
-        markSharedGeometries(gltf.scene);
+        if (withCylUV) {
+          ensureGroupCylindricalUVs(gltf.scene);
+        } else {
+          markSharedGeometries(gltf.scene);
+        }
         resolve(gltf.scene);
       },
       undefined,
@@ -117,7 +158,7 @@ function loadGlb(loader: GLTFLoader, url: string): Promise<THREE.Group> {
 }
 
 /**
- * 异步加载并缓存全部 8 套 Sculta 复用资产（多次进出播报室仅加载 1 次，失败静默返回 null 保持程序化降级）
+ * 异步加载并缓存全部模块化高精度 CG 球员与场馆 Sculta GLB 资产
  */
 export function loadScultaAssets(): Promise<ScultaAssetPack | null> {
   if (cachedPackPromise) return cachedPackPromise;
@@ -127,42 +168,82 @@ export function loadScultaAssets(): Promise<ScultaAssetPack | null> {
 
   const loader = new GLTFLoader();
   cachedPackPromise = Promise.all([
-    loadGlb(loader, MODEL_PATHS.sneaker),
-    loadGlb(loader, MODEL_PATHS.torso),
-    loadGlb(loader, MODEL_PATHS.shorts),
-    loadGlb(loader, MODEL_PATHS.head),
-    loadGlb(loader, MODEL_PATHS.hoop),
-    loadGlb(loader, MODEL_PATHS.chair),
-    loadGlb(loader, MODEL_PATHS.jumbotron),
-    loadGlb(loader, MODEL_PATHS.scorersTable),
-    loadGlb(loader, MODEL_PATHS.cameraRig),
+    loadGlb(loader, MODEL_PATHS.sneaker, true),
+    loadGlb(loader, MODEL_PATHS.torso, true),
+    loadGlb(loader, MODEL_PATHS.shorts, true),
+    loadGlb(loader, MODEL_PATHS.head, true),
+    loadGlb(loader, MODEL_PATHS.upperArm, true),
+    loadGlb(loader, MODEL_PATHS.forearm, true),
+    loadGlb(loader, MODEL_PATHS.hand, true),
+    loadGlb(loader, MODEL_PATHS.thigh, true),
+    loadGlb(loader, MODEL_PATHS.calf, true),
+    loadGlb(loader, MODEL_PATHS.hairFade, true),
+    loadGlb(loader, MODEL_PATHS.hairAfro, true),
+    loadGlb(loader, MODEL_PATHS.hairDreads, true),
+    loadGlb(loader, MODEL_PATHS.hairLongFlow, true),
+    loadGlb(loader, MODEL_PATHS.hoop, false),
+    loadGlb(loader, MODEL_PATHS.chair, false),
+    loadGlb(loader, MODEL_PATHS.jumbotron, false),
+    loadGlb(loader, MODEL_PATHS.scorersTable, false),
+    loadGlb(loader, MODEL_PATHS.cameraRig, false),
   ])
     .then(
       ([
         sneakerTemplate,
-        torsoScene,
+        torsoTemplate,
         shortsTemplate,
         headTemplate,
+        upperArmTemplate,
+        forearmTemplate,
+        handTemplate,
+        thighTemplate,
+        calfTemplate,
+        hairFade,
+        hairAfro,
+        hairDreads,
+        hairLongFlow,
         hoopStanchionTemplate,
         benchChairTemplate,
         jumbotronTemplate,
         scorersTableTemplate,
         cameraRigTemplate,
       ]) => {
-        let rawTorsoGeo: THREE.BufferGeometry | null = null;
-        torsoScene.traverse((obj) => {
+        let torsoGeometry: THREE.BufferGeometry | null = null;
+        torsoTemplate.traverse((obj) => {
           const m = obj as THREE.Mesh;
-          if (!rawTorsoGeo && m.isMesh && m.geometry) {
-            rawTorsoGeo = m.geometry;
+          if (!m.isMesh || !m.geometry) return;
+          const matName = (m.material as THREE.Material | undefined)?.name ?? '';
+          if (!torsoGeometry && (matName.includes('jersey_torso') || m.name.includes('torso'))) {
+            torsoGeometry = m.geometry;
           }
         });
-        if (!rawTorsoGeo) return null;
-        const torsoGeometry = buildCylindricalJerseyUVs(rawTorsoGeo);
+        if (!torsoGeometry) {
+          torsoTemplate.traverse((obj) => {
+            const m = obj as THREE.Mesh;
+            if (!torsoGeometry && m.isMesh && m.geometry) {
+              torsoGeometry = m.geometry;
+            }
+          });
+        }
+        if (!torsoGeometry) return null;
+
         return {
           sneakerTemplate,
+          torsoTemplate,
           torsoGeometry,
           shortsTemplate,
           headTemplate,
+          upperArmTemplate,
+          forearmTemplate,
+          handTemplate,
+          thighTemplate,
+          calfTemplate,
+          hairTemplates: {
+            fade: hairFade,
+            afro: hairAfro,
+            dreads: hairDreads,
+            'long-flow': hairLongFlow,
+          },
           hoopStanchionTemplate,
           benchChairTemplate,
           jumbotronTemplate,
@@ -180,73 +261,362 @@ export function loadScultaAssets(): Promise<ScultaAssetPack | null> {
 }
 
 /**
- * 克隆可复用高帮球鞋节点（共享同一份 GPU 几何缓冲，按球队色调实例化球鞋鞋面材质）
+ * 克隆模块化高精度雕塑躯干（球衣主体 + 队色罗纹领口/袖口 + 裸露斜方肌颈部皮肤！）
+ */
+export function instantiateModularTorso(
+  pack: ScultaAssetPack,
+  torsoMat: THREE.MeshStandardMaterial,
+  skinMat: THREE.MeshStandardMaterial,
+  trimColor: THREE.Color,
+  pbr?: PbrTexturePack | null
+): { group: THREE.Group; jerseyMesh: THREE.Mesh | null } {
+  const clone = pack.torsoTemplate.clone(true);
+  clone.rotation.y = Math.PI;
+  let jerseyMesh: THREE.Mesh | null = null;
+  const trimMat = new THREE.MeshStandardMaterial({
+    color: trimColor,
+    roughness: 0.48,
+    metalness: 0.12,
+    normalMap: pbr?.knitNormal ?? null,
+    normalScale: new THREE.Vector2(0.48, 0.48),
+    roughnessMap: pbr?.knitRoughness ?? null,
+  });
+  clone.traverse((obj) => {
+    const m = obj as THREE.Mesh;
+    if (!m.isMesh) return;
+    const matName = (m.material as THREE.Material | undefined)?.name ?? '';
+    if (matName.includes('torso_skin')) {
+      m.material = skinMat;
+    } else if (matName.includes('jersey_trim')) {
+      m.material = trimMat;
+    } else {
+      m.material = torsoMat;
+      if (!jerseyMesh) jerseyMesh = m;
+    }
+  });
+  return { group: clone, jerseyMesh };
+}
+
+/**
+ * 克隆模块化高精度头雕（保留 3D 光泽眼球/深色虹膜/独立眉弓/雕塑双唇，主头颅绑定动态 CG 面部贴图！）
+ */
+export function instantiateHead(
+  pack: ScultaAssetPack,
+  skinMat: THREE.MeshStandardMaterial,
+  opts?: {
+    faceMat?: THREE.MeshStandardMaterial;
+    browMat?: THREE.MeshStandardMaterial;
+  }
+): { group: THREE.Group; faceSkullMesh: THREE.Mesh | null; lipMeshes: THREE.Mesh[] } {
+  const clone = pack.headTemplate.clone(true);
+  clone.rotation.y = Math.PI;
+  clone.scale.set(1.14, 1.04, 1.12);
+  let faceSkullMesh: THREE.Mesh | null = null;
+  const lipMeshes: THREE.Mesh[] = [];
+
+  const scleraMat = new THREE.MeshStandardMaterial({
+    color: 0xe6e4df,
+    roughness: 0.18,
+    metalness: 0.02,
+  });
+  const irisMat = new THREE.MeshStandardMaterial({
+    color: 0x18100a,
+    roughness: 0.08,
+    metalness: 0.14,
+  });
+  const defaultLipMat = new THREE.MeshStandardMaterial({
+    color: skinMat.color.clone().multiplyScalar(0.76),
+    roughness: 0.42,
+    metalness: 0.04,
+  });
+
+  clone.traverse((obj) => {
+    const m = obj as THREE.Mesh;
+    if (!m.isMesh) return;
+    const matName = (m.material as THREE.Material | undefined)?.name ?? '';
+    if (matName.includes('eye_sclera')) {
+      m.material = scleraMat;
+    } else if (matName.includes('eye_iris')) {
+      m.material = irisMat;
+    } else if (matName.includes('athlete_brow')) {
+      m.material = opts?.browMat ?? new THREE.MeshStandardMaterial({ color: 0x181412, roughness: 0.72 });
+    } else if (matName.includes('athlete_lip')) {
+      m.material = defaultLipMat;
+      lipMeshes.push(m);
+    } else if (matName === 'athlete_face') {
+      m.material = opts?.faceMat ?? skinMat;
+      faceSkullMesh = m;
+    } else {
+      m.material = skinMat;
+    }
+  });
+  return { group: clone, faceSkullMesh, lipMeshes };
+}
+
+/**
+ * 克隆模块化雕塑三角肌/二头肌上臂（左右自动镜像复用）
+ */
+export function instantiateModularUpperArm(
+  pack: ScultaAssetPack,
+  side: 'left' | 'right',
+  skinMat: THREE.MeshStandardMaterial
+): { group: THREE.Group; mesh: THREE.Mesh | null } {
+  const clone = pack.upperArmTemplate.clone(true);
+  clone.rotation.y = Math.PI;
+  if (side === 'left') clone.scale.x = -1;
+  let mesh: THREE.Mesh | null = null;
+  clone.traverse((obj) => {
+    const m = obj as THREE.Mesh;
+    if (!m.isMesh) return;
+    m.material = skinMat;
+    if (!mesh) mesh = m;
+  });
+  return { group: clone, mesh };
+}
+
+/**
+ * 克隆模块化雕塑前臂（支持实时切换肤色 / 压缩护臂袖套，左右自动镜像复用）
+ */
+export function instantiateModularForearm(
+  pack: ScultaAssetPack,
+  side: 'left' | 'right',
+  mat: THREE.MeshStandardMaterial
+): { group: THREE.Group; mesh: THREE.Mesh | null } {
+  const clone = pack.forearmTemplate.clone(true);
+  clone.rotation.y = Math.PI;
+  if (side === 'left') clone.scale.x = -1;
+  let mesh: THREE.Mesh | null = null;
+  clone.traverse((obj) => {
+    const m = obj as THREE.Mesh;
+    if (!m.isMesh) return;
+    m.material = mat;
+    if (!mesh) mesh = m;
+  });
+  return { group: clone, mesh };
+}
+
+/**
+ * 克隆模块化 5 指独立雕塑篮球手掌（大拇指+4根自然微曲手指，左右自动镜像复用！）
+ */
+export function instantiateModularHand(
+  pack: ScultaAssetPack,
+  side: 'left' | 'right',
+  skinMat: THREE.MeshStandardMaterial
+): THREE.Group {
+  const clone = pack.handTemplate.clone(true);
+  clone.rotation.y = Math.PI;
+  if (side === 'left') clone.scale.x = -1;
+  clone.traverse((obj) => {
+    const m = obj as THREE.Mesh;
+    if (!m.isMesh) return;
+    m.material = skinMat;
+  });
+  return clone;
+}
+
+/**
+ * 克隆模块化双段联动短裤裤管 + 雕塑股四头肌大腿（支持时代版型缩放与压缩裤材质热切）
+ */
+export function instantiateModularThigh(
+  pack: ScultaAssetPack,
+  shortsColor: THREE.Color,
+  trimColor: THREE.Color,
+  skinMat: THREE.MeshStandardMaterial,
+  pbr?: PbrTexturePack | null
+): { group: THREE.Group; shortsMesh: THREE.Mesh | null; quadMesh: THREE.Mesh | null } {
+  const clone = pack.thighTemplate.clone(true);
+  clone.rotation.y = Math.PI;
+  let shortsMesh: THREE.Mesh | null = null;
+  let quadMesh: THREE.Mesh | null = null;
+
+  const shortsMat = new THREE.MeshStandardMaterial({
+    color: shortsColor,
+    roughness: 0.52,
+    metalness: 0.06,
+    normalMap: pbr?.jerseyNormal ?? null,
+    normalScale: new THREE.Vector2(0.55, 0.55),
+    roughnessMap: pbr?.jerseyRoughness ?? null,
+  });
+  const trimMat = new THREE.MeshStandardMaterial({
+    color: trimColor,
+    roughness: 0.46,
+    metalness: 0.12,
+    normalMap: pbr?.knitNormal ?? null,
+    normalScale: new THREE.Vector2(0.45, 0.45),
+  });
+
+  clone.traverse((obj) => {
+    const m = obj as THREE.Mesh;
+    if (!m.isMesh) return;
+    const matName = (m.material as THREE.Material | undefined)?.name ?? '';
+    if (matName.includes('thigh_shorts')) {
+      m.material = shortsMat;
+      shortsMesh = m;
+    } else if (matName.includes('thigh_trim')) {
+      m.material = trimMat;
+    } else {
+      m.material = skinMat;
+      quadMesh = m;
+    }
+  });
+  return { group: clone, shortsMesh, quadMesh };
+}
+
+/**
+ * 克隆模块化雕塑腓肠肌小腿 + NBA 罗纹高筒球袜（支持全长紧身裤材质实时热切换）
+ */
+export function instantiateModularCalf(
+  pack: ScultaAssetPack,
+  skinMat: THREE.MeshStandardMaterial,
+  sockAccentColor: THREE.Color,
+  pbr?: PbrTexturePack | null
+): { group: THREE.Group; calfMesh: THREE.Mesh | null } {
+  const clone = pack.calfTemplate.clone(true);
+  clone.rotation.y = Math.PI;
+  let calfMesh: THREE.Mesh | null = null;
+
+  const sockMat = new THREE.MeshStandardMaterial({
+    color: 0xf4f6f9,
+    roughness: 0.68,
+    metalness: 0.02,
+    normalMap: pbr?.knitNormal ?? null,
+    normalScale: new THREE.Vector2(0.65, 0.65),
+    roughnessMap: pbr?.knitRoughness ?? null,
+  });
+  const sockAccentMat = new THREE.MeshStandardMaterial({
+    color: sockAccentColor,
+    roughness: 0.56,
+    metalness: 0.06,
+    normalMap: pbr?.knitNormal ?? null,
+    normalScale: new THREE.Vector2(0.55, 0.55),
+  });
+
+  clone.traverse((obj) => {
+    const m = obj as THREE.Mesh;
+    if (!m.isMesh) return;
+    const matName = (m.material as THREE.Material | undefined)?.name ?? '';
+    if (matName.includes('calf_sock_accent')) {
+      m.material = sockAccentMat;
+    } else if (matName.includes('calf_sock')) {
+      m.material = sockMat;
+    } else {
+      m.material = skinMat;
+      calfMesh = m;
+    }
+  });
+  return { group: clone, calfMesh };
+}
+
+/**
+ * 克隆模块化 3D 雕塑发型（与球员 hairMat 联动，按 DNA 自由组合！）
+ */
+export function instantiateModularHair(
+  pack: ScultaAssetPack,
+  key: SculptedHairModuleKey,
+  hairMat: THREE.MeshStandardMaterial
+): THREE.Group {
+  const clone = pack.hairTemplates[key].clone(true);
+  clone.rotation.y = Math.PI;
+  clone.scale.set(1.14, 1.04, 1.12);
+  clone.traverse((obj) => {
+    const m = obj as THREE.Mesh;
+    if (!m.isMesh) return;
+    m.material = hairMat;
+  });
+  return clone;
+}
+
+/**
+ * 克隆可复用高精度高帮/低帮签名篮球鞋（融合 CC0 Poly Haven 皮革法线与粗糙度贴图！）
  */
 export function instantiateSneaker(
   pack: ScultaAssetPack,
   upperColor: THREE.Color,
-  accentColor: THREE.Color
+  accentColor: THREE.Color,
+  pbr?: PbrTexturePack | null
 ): THREE.Group {
   const clone = pack.sneakerTemplate.clone(true);
-  clone.rotation.y = Math.PI; // Sculta +Y 鞋头 -> glTF -Z -> 旋转 180° 对齐球员 +Z 前方
+  clone.rotation.y = Math.PI;
+  const upperMat = new THREE.MeshStandardMaterial({
+    color: upperColor,
+    roughness: 0.38,
+    metalness: 0.14,
+    normalMap: pbr?.leatherNormal ?? null,
+    normalScale: new THREE.Vector2(0.62, 0.62),
+    roughnessMap: pbr?.leatherRoughness ?? null,
+  });
+  const accentMat = new THREE.MeshStandardMaterial({
+    color: accentColor,
+    roughness: 0.36,
+    metalness: 0.24,
+    normalMap: pbr?.knitNormal ?? null,
+    normalScale: new THREE.Vector2(0.48, 0.48),
+  });
+  const lacesMat = new THREE.MeshStandardMaterial({
+    color: 0xf8fafc,
+    roughness: 0.62,
+    metalness: 0.02,
+    normalMap: pbr?.knitNormal ?? null,
+    normalScale: new THREE.Vector2(0.55, 0.55),
+  });
+  const soleMat = new THREE.MeshStandardMaterial({
+    color: 0xf8fafc,
+    roughness: 0.42,
+    metalness: 0.06,
+  });
   clone.traverse((obj) => {
     const m = obj as THREE.Mesh;
     if (!m.isMesh) return;
     const matName = (m.material as THREE.Material | undefined)?.name ?? '';
     if (matName.includes('upper')) {
-      m.material = new THREE.MeshStandardMaterial({
-        color: upperColor,
-        roughness: 0.34,
-        metalness: 0.2,
-      });
+      m.material = upperMat;
+    } else if (matName.includes('laces')) {
+      m.material = lacesMat;
     } else if (matName.includes('accent')) {
-      m.material = new THREE.MeshStandardMaterial({
-        color: accentColor,
-        roughness: 0.45,
-        metalness: 0.22,
-      });
+      m.material = accentMat;
     } else {
-      m.material = new THREE.MeshStandardMaterial({
-        color: 0xf8fafc,
-        roughness: 0.42,
-        metalness: 0.06,
-      });
+      m.material = soleMat;
     }
   });
   return clone;
 }
 
 /**
- * 克隆可复用雕琢篮球短裤节点（共享 GPU 几何缓冲，动态染上主客队底色与侧边撞色腰带/嵌条）
+ * 克隆可复用雕琢篮球短裤骨盆模块（融合 CC0 织物法线与粗糙度贴图！）
  */
 export function instantiateShorts(
   pack: ScultaAssetPack,
   shortsColor: THREE.Color,
-  trimColor: THREE.Color
+  trimColor: THREE.Color,
+  pbr?: PbrTexturePack | null
 ): THREE.Group | null {
   if (!pack.shortsTemplate) return null;
   const clone = pack.shortsTemplate.clone(true);
   clone.rotation.y = Math.PI;
+  const trimMat = new THREE.MeshStandardMaterial({
+    color: trimColor,
+    roughness: 0.46,
+    metalness: 0.12,
+    normalMap: pbr?.knitNormal ?? null,
+    normalScale: new THREE.Vector2(0.5, 0.5),
+  });
+  const mainMat = new THREE.MeshStandardMaterial({
+    color: shortsColor,
+    roughness: 0.52,
+    metalness: 0.06,
+    normalMap: pbr?.jerseyNormal ?? null,
+    normalScale: new THREE.Vector2(0.58, 0.58),
+    roughnessMap: pbr?.jerseyRoughness ?? null,
+  });
   clone.traverse((obj) => {
     const m = obj as THREE.Mesh;
     if (!m.isMesh) return;
     const matName = (m.material as THREE.Material | undefined)?.name ?? '';
-    if (matName.includes('trim')) {
-      m.material = new THREE.MeshStandardMaterial({
-        color: trimColor,
-        roughness: 0.44,
-        metalness: 0.16,
-      });
-    } else {
-      m.material = new THREE.MeshStandardMaterial({
-        color: shortsColor,
-        roughness: 0.5,
-        metalness: 0.1,
-      });
-    }
+    m.material = matName.includes('trim') ? trimMat : mainMat;
   });
   return clone;
 }
+
 export function instantiateBenchChair(
   pack: ScultaAssetPack,
   teamColorHex: string
@@ -314,24 +684,6 @@ export function instantiateHoopStanchion(
         metalness: 0.8,
       });
     }
-  });
-  return clone;
-}
-
-/**
- * 克隆可复用雕琢头雕模块（全场 20x 复用，直接绑定球员已有 skinMat，换人换肤零额外开销）
- */
-export function instantiateHead(
-  pack: ScultaAssetPack,
-  skinMat: THREE.MeshStandardMaterial
-): THREE.Group {
-  const clone = pack.headTemplate.clone(true);
-  clone.rotation.y = Math.PI; // Sculta +Y 鼻梁面部 -> glTF -Z -> 旋转 180° 朝向球员正前方 +Z
-  clone.scale.set(1.24, 1.06, 1.16);
-  clone.traverse((obj) => {
-    const m = obj as THREE.Mesh;
-    if (!m.isMesh) return;
-    m.material = skinMat;
   });
   return clone;
 }

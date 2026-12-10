@@ -1,37 +1,38 @@
-# NBA 2K27 High-Top Basketball Sneaker Module (reused 20x across all 10 athletes)
-# Upgraded midsole rocker, sculpted ankle cuff, heel stabilizer clip & lateral wing support
-# Sculta Z-up (converted to glTF Y-up on export): width X, toe along +Y, height +Z
+# NBA 2K27 High-Precision Pro Signature Basketball Sneaker Module (reused 20x)
+# Rule: ALL scale/rot happen at origin BEFORE move(x,y,z) so laces, tongue & collar snap 100% flush!
+# Sculta Z-up -> glTF Y-up (mounted with rot.y = PI so +Y = toe, -Y = heel, +Z = up)
 
+# 1. Sculpted herringbone outsole + foam midsole rocker with forefoot outrigger
 sole = loft([
-  (0.000, [(-0.056, -0.106), (0.056, -0.106), (0.070, 0.036), (0.055, 0.148), (0.000, 0.172), (-0.055, 0.148), (-0.070, 0.036)]),
-  (0.020, [(-0.064, -0.114), (0.064, -0.114), (0.075, 0.040), (0.060, 0.156), (0.000, 0.180), (-0.060, 0.156), (-0.075, 0.040)]),
-  (0.044, [(-0.058, -0.108), (0.058, -0.108), (0.068, 0.036), (0.053, 0.144), (0.000, 0.166), (-0.053, 0.144), (-0.068, 0.036)])
-]) | smooth(45) | mat("sneaker_sole", color=(0.95, 0.96, 0.98), roughness=0.40, metallic=0.06)
+  (0.000, [(-0.054, -0.106), (0.000, -0.114), (0.054, -0.106), (0.072, 0.036), (0.056, 0.148), (0.000, 0.176), (-0.056, 0.148), (-0.072, 0.036)]),
+  (0.018, [(-0.064, -0.114), (0.000, -0.122), (0.064, -0.114), (0.078, 0.042), (0.062, 0.158), (0.000, 0.184), (-0.062, 0.158), (-0.078, 0.042)]),
+  (0.044, [(-0.058, -0.108), (0.000, -0.115), (0.058, -0.108), (0.070, 0.038), (0.054, 0.146), (0.000, 0.168), (-0.054, 0.146), (-0.070, 0.038)])
+]) | subsurf(1) | smooth(50) | mat("sneaker_sole", color=(0.96, 0.97, 0.99), roughness=0.38, metallic=0.06)
 
+# 2. Sleek knit/leather upper with curved toebox & ankle collar
 upper = loft([
-  (0.040, [(-0.056, -0.103), (0.056, -0.103), (0.064, 0.032), (0.050, 0.138), (0.000, 0.158), (-0.050, 0.138), (-0.064, 0.032)]),
-  (0.076, [(-0.054, -0.098), (0.054, -0.098), (0.058, 0.026), (0.042, 0.114), (0.000, 0.132), (-0.042, 0.114), (-0.058, 0.026)]),
-  (0.112, [(-0.050, -0.094), (0.050, -0.094), (0.051, 0.012), (0.034, 0.062), (0.000, 0.074), (-0.034, 0.062), (-0.051, 0.012)]),
-  (0.152, [(-0.046, -0.088), (0.046, -0.088), (0.046, -0.006), (0.033, 0.036), (0.000, 0.048), (-0.033, 0.036), (-0.046, -0.006)])
-]) | smooth(48) | mat("sneaker_upper", color=(0.85, 0.68, 0.22), roughness=0.32, metallic=0.20)
+  (0.038, [(-0.056, -0.104), (0.000, -0.112), (0.056, -0.104), (0.066, 0.034), (0.050, 0.142), (0.000, 0.162), (-0.050, 0.142), (-0.066, 0.034)]),
+  (0.076, [(-0.054, -0.098), (0.000, -0.106), (0.054, -0.098), (0.060, 0.026), (0.044, 0.116), (0.000, 0.134), (-0.044, 0.116), (-0.060, 0.026)]),
+  (0.114, [(-0.050, -0.092), (0.000, -0.100), (0.050, -0.092), (0.052, 0.012), (0.035, 0.062), (0.000, 0.074), (-0.035, 0.062), (-0.052, 0.012)]),
+  (0.156, [(-0.046, -0.086), (0.000, -0.094), (0.046, -0.086), (0.048, -0.006), (0.034, 0.036), (0.000, 0.048), (-0.034, 0.036), (-0.048, -0.006)])
+]) | subsurf(1) | smooth(55) | mat("sneaker_upper", color=(0.85, 0.68, 0.22), roughness=0.36, metallic=0.14)
 
-heel_cap = box(0.096, 0.036, 0.070, at=(0, -0.095, 0.076))
-  | bevel("all", 0.011, segs=2)
-  | smooth(42)
-  | mat("sneaker_accent", color=(0.12, 0.15, 0.22), roughness=0.40, metallic=0.26)
+# 3. Padded ankle collar bolster (scale BEFORE move!)
+collar_pad = torus(0.054, 0.013, segs=18) | scale(0.95, 1.24, 0.90) | move(0.0, -0.022, 0.152) | smooth(52) | mat("sneaker_accent", color=(0.12, 0.15, 0.22), roughness=0.44, metallic=0.12)
 
-tongue = box(0.064, 0.026, 0.068, at=(0, 0.042, 0.132))
-  | bevel("all", 0.009, segs=2)
-  | rot(18, 0, 0)
-  | smooth(42)
-  | mat("sneaker_accent", color=(0.12, 0.15, 0.22), roughness=0.40, metallic=0.26)
+# 4. TPU heel stabilizer counter & rear pull-tab (rot BEFORE move!)
+heel_cap = box(0.096, 0.036, 0.072) | bevel("all", 0.012, segs=2) | move(0.0, -0.095, 0.076) | smooth(46) | mat("sneaker_accent", color=(0.12, 0.15, 0.22), roughness=0.32, metallic=0.28)
+heel_tab = box(0.020, 0.011, 0.030) | bevel("all", 0.004, segs=1) | rot(-18, 0, 0) | move(0.0, -0.092, 0.162) | smooth(42) | mat("sneaker_accent", color=(0.12, 0.15, 0.22), roughness=0.42, metallic=0.16)
 
-wing_l = box(0.016, 0.092, 0.036, at=(-0.058, 0.018, 0.072))
-  | bevel("all", 0.005, segs=1)
-  | rot(0, 0, -8)
-  | mat("sneaker_accent", color=(0.12, 0.15, 0.22), roughness=0.38, metallic=0.28)
+# 5. Sculpted high-cut padded tongue resting flush on instep (rot BEFORE move!)
+tongue = box(0.064, 0.022, 0.072) | bevel("all", 0.008, segs=2) | rot(24, 0, 0) | move(0.0, 0.040, 0.144) | smooth(46) | mat("sneaker_accent", color=(0.12, 0.15, 0.22), roughness=0.40, metallic=0.16)
 
-wing_r = box(0.016, 0.092, 0.036, at=(0.058, 0.018, 0.072))
-  | bevel("all", 0.005, segs=1)
-  | rot(0, 0, 8)
-  | mat("sneaker_accent", color=(0.12, 0.15, 0.22), roughness=0.38, metallic=0.28)
+# 6. Four crisp white shoelace straps seated flush along instep slope (rot BEFORE move!)
+lace_1 = box(0.066, 0.011, 0.008) | bevel("all", 0.003, segs=1) | rot(-32, 0, 0) | move(0.0, 0.114, 0.088) | mat("sneaker_laces", color=(0.96, 0.97, 0.99), roughness=0.62, metallic=0.02)
+lace_2 = box(0.066, 0.011, 0.008) | bevel("all", 0.003, segs=1) | rot(-32, 0, 0) | move(0.0, 0.095, 0.103) | mat("sneaker_laces", color=(0.96, 0.97, 0.99), roughness=0.62, metallic=0.02)
+lace_3 = box(0.066, 0.011, 0.008) | bevel("all", 0.003, segs=1) | rot(-32, 0, 0) | move(0.0, 0.076, 0.118) | mat("sneaker_laces", color=(0.96, 0.97, 0.99), roughness=0.62, metallic=0.02)
+lace_4 = box(0.064, 0.011, 0.008) | bevel("all", 0.003, segs=1) | rot(-32, 0, 0) | move(0.0, 0.058, 0.132) | mat("sneaker_laces", color=(0.96, 0.97, 0.99), roughness=0.62, metallic=0.02)
+
+# 7. Lateral containment wings seated flush against upper sides (rot BEFORE move!)
+wing_l = box(0.016, 0.098, 0.034) | bevel("all", 0.006, segs=1) | rot(0, 0, -6) | move(-0.058, 0.012, 0.070) | smooth(42) | mat("sneaker_accent", color=(0.12, 0.15, 0.22), roughness=0.34, metallic=0.28)
+wing_r = box(0.016, 0.098, 0.034) | bevel("all", 0.006, segs=1) | rot(0, 0, 6) | move(0.058, 0.012, 0.070) | smooth(42) | mat("sneaker_accent", color=(0.12, 0.15, 0.22), roughness=0.34, metallic=0.28)

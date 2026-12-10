@@ -1,0 +1,17 @@
+# NBA 2K27 Modular Sculpted Hair: Swept Locs / Dreadlocks (~640 tris)
+# Sculta Z-up -> glTF Y-up (mounted inside headSlot with rot.y = PI so +Y = front, -Y = swept back)
+
+crown_base = loft([
+  (0.228, [(-0.114, -0.128), (0.000, -0.152), (0.114, -0.128), (0.138, -0.008), (0.118, 0.096), (0.000, 0.150), (-0.118, 0.096), (-0.138, -0.008)]),
+  (0.320, [(-0.100, -0.114), (0.000, -0.134), (0.100, -0.114), (0.122, -0.006), (0.104, 0.094), (0.000, 0.142), (-0.104, 0.094), (-0.122, -0.006)]),
+  (0.372, [(-0.048, -0.054), (0.000, -0.064), (0.048, -0.054), (0.058, -0.002), (0.050, 0.044), (0.000, 0.068), (-0.050, 0.044), (-0.058, -0.002)])
+]) | subsurf(1) | smooth(52) | mat("hair_main", color=(0.10, 0.09, 0.09), roughness=0.76, metallic=0.04)
+
+# Sculpted hanging curved dreadlock strands sweeping around back and temples
+loc_c0 = tube(bezier([(0.00, 0.04, 0.365), (0.00, -0.145, 0.345), (0.00, -0.175, 0.210), (0.00, -0.165, 0.085)], segs=12), 0.022, segs=8) | smooth(48) | mat("hair_main", color=(0.10, 0.09, 0.09), roughness=0.76, metallic=0.04)
+loc_l1 = tube(bezier([(-0.048, 0.05, 0.360), (-0.064, -0.132, 0.338), (-0.072, -0.164, 0.205), (-0.068, -0.152, 0.088)], segs=12), 0.021, segs=8) | smooth(48) | mat("hair_main", color=(0.10, 0.09, 0.09), roughness=0.76, metallic=0.04)
+loc_r1 = tube(bezier([(0.048, 0.05, 0.360), (0.064, -0.132, 0.338), (0.072, -0.164, 0.205), (0.068, -0.152, 0.088)], segs=12), 0.021, segs=8) | smooth(48) | mat("hair_main", color=(0.10, 0.09, 0.09), roughness=0.76, metallic=0.04)
+loc_l2 = tube(bezier([(-0.088, 0.04, 0.338), (-0.118, -0.094, 0.312), (-0.132, -0.128, 0.190), (-0.124, -0.118, 0.096)], segs=12), 0.020, segs=8) | smooth(48) | mat("hair_main", color=(0.10, 0.09, 0.09), roughness=0.76, metallic=0.04)
+loc_r2 = tube(bezier([(0.088, 0.04, 0.338), (0.118, -0.094, 0.312), (0.132, -0.128, 0.190), (0.124, -0.118, 0.096)], segs=12), 0.020, segs=8) | smooth(48) | mat("hair_main", color=(0.10, 0.09, 0.09), roughness=0.76, metallic=0.04)
+loc_l3 = tube(bezier([(-0.102, 0.08, 0.312), (-0.144, -0.018, 0.278), (-0.150, -0.056, 0.175), (-0.138, -0.058, 0.108)], segs=10), 0.019, segs=8) | smooth(48) | mat("hair_main", color=(0.10, 0.09, 0.09), roughness=0.76, metallic=0.04)
+loc_r3 = tube(bezier([(0.102, 0.08, 0.312), (0.144, -0.018, 0.278), (0.150, -0.056, 0.175), (0.138, -0.058, 0.108)], segs=10), 0.019, segs=8) | smooth(48) | mat("hair_main", color=(0.10, 0.09, 0.09), roughness=0.76, metallic=0.04)

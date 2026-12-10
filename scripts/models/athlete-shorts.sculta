@@ -1,25 +1,25 @@
-# NBA 2K27 Sculpted Pro Basketball Shorts Module (reused 20x: 10 on-court + 10 bench)
-# Features athletic waistband, anatomical hip contour & flared hem with team-color side stripe bands
-# Sculta Z-up -> glTF Y-up: width X, front +Y, height Z (-0.14..0.14m centered on pelvis)
+# NBA 2K27 Pro Articulated Basketball Shorts Pelvis Module (reused 20x)
+# Rule: 0.707 elliptical diagonals + ALL scale/rot BEFORE move!
+# Sculta Z-up -> glTF Y-up: width X, front +Y, height Z (-0.142..+0.142m centered on shortsSlot)
 
+# 1. Ribbed athletic waistband overlapping seamlessly into shorts_body
 waistband = loft([
-  (0.085, [(-0.205, -0.132), (0.00, -0.152), (0.205, -0.132), (0.228, 0.00), (0.198, 0.132), (0.00, 0.152), (-0.198, 0.132), (-0.228, 0.00)]),
-  (0.135, [(-0.198, -0.128), (0.00, -0.148), (0.198, -0.128), (0.220, 0.00), (0.192, 0.128), (0.00, 0.148), (-0.192, 0.128), (-0.220, 0.00)])
-]) | subsurf(1) | smooth(55) | mat("shorts_trim", color=(0.88, 0.72, 0.24), roughness=0.45, metallic=0.14)
+  (0.068, [(-0.158, -0.106), (0.000, -0.150), (0.158, -0.106), (0.224, 0.000), (0.156, 0.108), (0.000, 0.152), (-0.156, 0.108), (-0.224, 0.000)]),
+  (0.112, [(-0.156, -0.105), (0.000, -0.148), (0.156, -0.105), (0.220, 0.000), (0.154, 0.106), (0.000, 0.150), (-0.154, 0.106), (-0.220, 0.000)]),
+  (0.142, [(-0.148, -0.100), (0.000, -0.142), (0.148, -0.100), (0.210, 0.000), (0.146, 0.100), (0.000, 0.142), (-0.146, 0.100), (-0.210, 0.000)])
+]) | subsurf(1) | smooth(58) | mat("shorts_trim", color=(0.88, 0.72, 0.24), roughness=0.46, metallic=0.10)
 
+# 2. Smooth elliptical hip shorts body (seamless athletic drape)
 shorts_body = loft([
-  (-0.135, [(-0.226, -0.146), (0.00, -0.158), (0.226, -0.146), (0.258, 0.00), (0.224, 0.144), (0.00, 0.156), (-0.224, 0.144), (-0.258, 0.00)]),
-  (-0.040, [(-0.224, -0.148), (0.00, -0.168), (0.224, -0.148), (0.252, 0.00), (0.220, 0.146), (0.00, 0.164), (-0.220, 0.146), (-0.252, 0.00)]),
-  (0.045, [(-0.214, -0.140), (0.00, -0.160), (0.214, -0.140), (0.240, 0.00), (0.208, 0.138), (0.00, 0.156), (-0.208, 0.138), (-0.240, 0.00)]),
-  (0.095, [(-0.206, -0.133), (0.00, -0.153), (0.206, -0.133), (0.230, 0.00), (0.200, 0.133), (0.00, 0.153), (-0.200, 0.133), (-0.230, 0.00)])
-]) | subsurf(1) | smooth(58) | mat("shorts_main", color=(0.25, 0.30, 0.42), roughness=0.50, metallic=0.10)
+  (-0.142, [(-0.180, -0.114), (0.000, -0.160), (0.180, -0.114), (0.256, 0.000), (0.178, 0.112), (0.000, 0.158), (-0.178, 0.112), (-0.256, 0.000)]),
+  (-0.045, [(-0.178, -0.118), (0.000, -0.166), (0.178, -0.118), (0.252, 0.000), (0.176, 0.116), (0.000, 0.164), (-0.176, 0.116), (-0.252, 0.000)]),
+  ( 0.045, [(-0.168, -0.112), (0.000, -0.158), (0.168, -0.112), (0.238, 0.000), (0.166, 0.110), (0.000, 0.156), (-0.166, 0.110), (-0.238, 0.000)]),
+  ( 0.095, [(-0.158, -0.106), (0.000, -0.150), (0.158, -0.106), (0.224, 0.000), (0.156, 0.108), (0.000, 0.152), (-0.156, 0.108), (-0.224, 0.000)])
+]) | subsurf(1) | smooth(62) | mat("shorts_main", color=(0.25, 0.30, 0.42), roughness=0.52, metallic=0.06)
 
-stripe_l = box(0.032, 0.056, 0.215, at=(-0.248, 0.0, -0.022))
-  | bevel("all", 0.008, segs=1)
-  | smooth(45)
-  | mat("shorts_trim", color=(0.88, 0.72, 0.24), roughness=0.45, metallic=0.14)
+# 3. Front waistband team diamond crest (rot at origin BEFORE move!)
+front_emblem = box(0.046, 0.016, 0.046) | bevel("all", 0.005, segs=1) | rot(0, 45, 0) | move(0.0, 0.152, 0.092) | smooth(48) | mat("shorts_trim", color=(0.88, 0.72, 0.24), roughness=0.44, metallic=0.14)
 
-stripe_r = box(0.032, 0.056, 0.215, at=(0.248, 0.0, -0.022))
-  | bevel("all", 0.008, segs=1)
-  | smooth(45)
-  | mat("shorts_trim", color=(0.88, 0.72, 0.24), roughness=0.45, metallic=0.14)
+# 4. Flush contoured team side stripes embedded smoothly into the left & right hips
+stripe_l = box(0.022, 0.056, 0.202) | bevel("all", 0.007, segs=1) | rot(0, -6, 0) | move(-0.242, 0.0, -0.022) | smooth(48) | mat("shorts_trim", color=(0.88, 0.72, 0.24), roughness=0.46, metallic=0.10)
+stripe_r = box(0.022, 0.056, 0.202) | bevel("all", 0.007, segs=1) | rot(0, 6, 0) | move(0.242, 0.0, -0.022) | smooth(48) | mat("shorts_trim", color=(0.88, 0.72, 0.24), roughness=0.46, metallic=0.10)

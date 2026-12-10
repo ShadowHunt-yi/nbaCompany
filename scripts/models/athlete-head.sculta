@@ -1,34 +1,45 @@
-# NBA 2K27 Sculpted Athletic Head Module (reused 20x: 10 on-court + 10 bench)
-# Upgraded anatomical jawline, cheekbones, brow ridge, nose bridge & ears
-# Sculta Z-up -> glTF Y-up: width X, face along +Y (becomes -Z in glTF, rotated 180 deg to +Z), height Z (0..0.35m)
+# NBA 2K27 High-Precision CG Sculpted Athlete Head & Face Module (reused 20x)
+# Rule: ALL transforms (scale/rot) happen at origin BEFORE move(x,y,z)!
+# Rule: 8-pt / 10-pt anatomical rings use cos/sin (0.707) diagonals for silky-smooth organic curvature!
+# Sculta Z-up -> glTF Y-up (mounted with rot.y = PI so +Y = face front, +Z = up)
 
+# 1. Sculpted anatomical head (chin -> jaw -> cheekbones -> orbital brow -> cranium)
 head_skull = loft([
-  (0.000, [(-0.052, -0.050), (0.000, -0.060), (0.052, -0.050), (0.064, 0.012), (0.048, 0.096), (0.000, 0.120), (-0.048, 0.096), (-0.064, 0.012)]),
-  (0.052, [(-0.084, -0.078), (0.000, -0.094), (0.084, -0.078), (0.108, 0.008), (0.088, 0.132), (0.000, 0.158), (-0.088, 0.132), (-0.108, 0.008)]),
-  (0.118, [(-0.104, -0.106), (0.000, -0.124), (0.104, -0.106), (0.132, 0.004), (0.108, 0.140), (0.000, 0.166), (-0.108, 0.140), (-0.132, 0.004)]),
-  (0.188, [(-0.112, -0.120), (0.000, -0.140), (0.112, -0.120), (0.140, 0.002), (0.118, 0.146), (0.000, 0.172), (-0.118, 0.146), (-0.140, 0.002)]),
-  (0.258, [(-0.106, -0.118), (0.000, -0.138), (0.106, -0.118), (0.130, -0.004), (0.106, 0.132), (0.000, 0.156), (-0.106, 0.132), (-0.130, -0.004)]),
-  (0.320, [(-0.070, -0.080), (0.000, -0.094), (0.070, -0.080), (0.090, -0.004), (0.072, 0.088), (0.000, 0.106), (-0.072, 0.088), (-0.090, -0.004)]),
-  (0.355, [(-0.026, -0.030), (0.000, -0.036), (0.026, -0.030), (0.034, -0.002), (0.026, 0.032), (0.000, 0.040), (-0.026, 0.032), (-0.034, -0.002)])
-]) | subsurf(1) | smooth(60) | mat("athlete_skin", color=(0.78, 0.58, 0.42), roughness=0.52, metallic=0.04)
+  (0.000, [(-0.036, -0.038), (0.000, -0.052), (0.036, -0.038), (0.056, 0.008), (0.042, 0.084), (0.022, 0.114), (0.000, 0.124), (-0.022, 0.114), (-0.042, 0.084), (-0.056, 0.008)]),
+  (0.038, [(-0.062, -0.058), (0.000, -0.078), (0.062, -0.058), (0.094, 0.006), (0.076, 0.098), (0.040, 0.144), (0.000, 0.156), (-0.040, 0.144), (-0.076, 0.098), (-0.094, 0.006)]),
+  (0.086, [(-0.080, -0.080), (0.000, -0.106), (0.080, -0.080), (0.114, 0.004), (0.094, 0.106), (0.054, 0.152), (0.000, 0.164), (-0.054, 0.152), (-0.094, 0.106), (-0.114, 0.004)]),
+  (0.138, [(-0.092, -0.098), (0.000, -0.130), (0.092, -0.098), (0.130, 0.002), (0.106, 0.108), (0.066, 0.152), (0.000, 0.160), (-0.066, 0.152), (-0.106, 0.108), (-0.130, 0.002)]),
+  (0.186, [(-0.096, -0.110), (0.000, -0.144), (0.096, -0.110), (0.134, 0.000), (0.104, 0.102), (0.060, 0.140), (0.000, 0.150), (-0.060, 0.140), (-0.104, 0.102), (-0.134, 0.000)]),
+  (0.228, [(-0.096, -0.112), (0.000, -0.146), (0.096, -0.112), (0.132, -0.002), (0.104, 0.108), (0.062, 0.150), (0.000, 0.162), (-0.062, 0.150), (-0.104, 0.108), (-0.132, -0.002)]),
+  (0.282, [(-0.086, -0.100), (0.000, -0.132), (0.086, -0.100), (0.118, -0.006), (0.090, 0.092), (0.052, 0.132), (0.000, 0.144), (-0.052, 0.132), (-0.090, 0.092), (-0.118, -0.006)]),
+  (0.328, [(-0.058, -0.068), (0.000, -0.088), (0.058, -0.068), (0.080, -0.006), (0.060, 0.062), (0.032, 0.090), (0.000, 0.098), (-0.032, 0.090), (-0.060, 0.062), (-0.080, -0.006)]),
+  (0.354, [(-0.022, -0.026), (0.000, -0.034), (0.022, -0.026), (0.030, -0.002), (0.022, 0.022), (0.012, 0.032), (0.000, 0.036), (-0.012, 0.032), (-0.022, 0.022), (-0.030, -0.002)])
+]) | subsurf(1) | smooth(65) | mat("athlete_face", color=(0.78, 0.58, 0.42), roughness=0.50, metallic=0.04)
 
-# Sculpted brow ridge, nose bridge & ears for unmistakable broadcast profile
-brow = box(0.152, 0.032, 0.026, at=(0, 0.156, 0.214))
-  | bevel("all", 0.010, segs=1)
-  | smooth(55)
-  | mat("athlete_skin", color=(0.78, 0.58, 0.42), roughness=0.52, metallic=0.04)
+# 2. Smooth organic athletic nose (subsurf bridge + tip + nostril wings)
+nose_bridge = loft([
+  (0.130, [(-0.018, 0.148), (0.018, 0.148), (0.018, 0.172), (0.000, 0.184), (-0.018, 0.172)]),
+  (0.150, [(-0.015, 0.148), (0.015, 0.148), (0.013, 0.174), (0.000, 0.186), (-0.013, 0.174)]),
+  (0.184, [(-0.011, 0.144), (0.011, 0.144), (0.009, 0.164), (0.000, 0.171), (-0.009, 0.164)]),
+  (0.212, [(-0.012, 0.144), (0.012, 0.144), (0.009, 0.156), (0.000, 0.160), (-0.009, 0.156)])
+]) | subsurf(1) | smooth(62) | mat("athlete_face_part", color=(0.78, 0.58, 0.42), roughness=0.50, metallic=0.04)
 
-nose = box(0.032, 0.044, 0.066, at=(0, 0.164, 0.166))
-  | bevel("all", 0.012, segs=1)
-  | smooth(50)
-  | mat("athlete_skin", color=(0.78, 0.58, 0.42), roughness=0.52, metallic=0.04)
+# 3. Expressive eyebrows (rot BEFORE move!)
+eyebrow_l = box(0.052, 0.014, 0.011) | bevel("all", 0.004, segs=1) | rot(0, 6, 12) | move(-0.042, 0.152, 0.210) | smooth(48) | mat("athlete_brow", color=(0.11, 0.09, 0.08), roughness=0.68, metallic=0.02)
+eyebrow_r = box(0.052, 0.014, 0.011) | bevel("all", 0.004, segs=1) | rot(0, -6, -12) | move(0.042, 0.152, 0.210) | smooth(48) | mat("athlete_brow", color=(0.11, 0.09, 0.08), roughness=0.68, metallic=0.02)
 
-ear_l = box(0.026, 0.044, 0.074, at=(-0.136, -0.006, 0.168))
-  | bevel("all", 0.010, segs=1)
-  | smooth(50)
-  | mat("athlete_skin", color=(0.78, 0.58, 0.42), roughness=0.52, metallic=0.04)
+# 4. Recessed realistic 3D eyeballs + darker expressive irises + subtle upper eyelids (focused NBA gaze!)
+eye_white_l = sphere(0.015, segs=12) | scale(1.18, 0.68, 0.70) | move(-0.042, 0.147, 0.186) | smooth(60) | mat("eye_sclera", color=(0.90, 0.89, 0.87), roughness=0.18, metallic=0.02)
+eye_white_r = sphere(0.015, segs=12) | scale(1.18, 0.68, 0.70) | move(0.042, 0.147, 0.186) | smooth(60) | mat("eye_sclera", color=(0.90, 0.89, 0.87), roughness=0.18, metallic=0.02)
+eye_iris_l = sphere(0.0112, segs=10) | scale(1.0, 0.55, 1.0) | move(-0.041, 0.154, 0.186) | smooth(55) | mat("eye_iris", color=(0.09, 0.06, 0.04), roughness=0.08, metallic=0.08)
+eye_iris_r = sphere(0.0112, segs=10) | scale(1.0, 0.55, 1.0) | move(0.041, 0.154, 0.186) | smooth(55) | mat("eye_iris", color=(0.09, 0.06, 0.04), roughness=0.08, metallic=0.08)
+eyelid_l = box(0.040, 0.016, 0.010) | bevel("all", 0.004, segs=1) | rot(0, 4, 8) | move(-0.042, 0.151, 0.196) | smooth(55) | mat("athlete_face_part", color=(0.78, 0.58, 0.42), roughness=0.50, metallic=0.04)
+eyelid_r = box(0.040, 0.016, 0.010) | bevel("all", 0.004, segs=1) | rot(0, -4, -8) | move(0.042, 0.151, 0.196) | smooth(55) | mat("athlete_face_part", color=(0.78, 0.58, 0.42), roughness=0.50, metallic=0.04)
 
-ear_r = box(0.026, 0.044, 0.074, at=(0.136, -0.006, 0.168))
-  | bevel("all", 0.010, segs=1)
-  | smooth(50)
-  | mat("athlete_skin", color=(0.78, 0.58, 0.42), roughness=0.52, metallic=0.04)
+# 5. Sculpted upper & lower lips
+lip_upper = box(0.054, 0.022, 0.013) | bevel("all", 0.005, segs=1) | move(0.000, 0.154, 0.097) | smooth(58) | mat("athlete_lip", color=(0.64, 0.42, 0.34), roughness=0.44, metallic=0.04)
+lip_lower = box(0.048, 0.024, 0.015) | bevel("all", 0.006, segs=1) | move(0.000, 0.153, 0.084) | smooth(58) | mat("athlete_lip", color=(0.62, 0.40, 0.33), roughness=0.42, metallic=0.04)
+
+# 6. Rounded anatomical ears (subsurf + tucked naturally behind cheekbones)
+ear_l = sphere(0.036, segs=10) | scale(0.42, 0.62, 1.08) | rot(0, -10, -12) | move(-0.130, -0.008, 0.168) | smooth(60) | mat("athlete_face_part", color=(0.78, 0.58, 0.42), roughness=0.52, metallic=0.04)
+ear_r = sphere(0.036, segs=10) | scale(0.42, 0.62, 1.08) | rot(0, 10, 12) | move(0.130, -0.008, 0.168) | smooth(60) | mat("athlete_face_part", color=(0.78, 0.58, 0.42), roughness=0.52, metallic=0.04)

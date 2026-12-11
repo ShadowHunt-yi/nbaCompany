@@ -145,10 +145,12 @@ export function getSlotEligiblePlayers(
   slot: Position,
   currentAssignedId?: string | null
 ): { players: Player[]; isEmergencyFallback: boolean } {
-  const eligible = roster.filter((p) => canPlayerPlaySlot(p, slot));
+  const nbaActive = roster.filter((p) => !p.inGLeague);
+  const workingRoster = nbaActive.length >= 5 ? nbaActive : roster;
+  const eligible = workingRoster.filter((p) => canPlayerPlaySlot(p, slot));
   const healthyEligible = eligible.filter((p) => !p.injury || p.injury.playable);
   const isEmergencyFallback = healthyEligible.length === 0;
-  const baseList = isEmergencyFallback ? [...roster] : [...eligible];
+  const baseList = isEmergencyFallback ? [...workingRoster] : [...eligible];
 
   // 若当前已在该槽位的球员因旧存档/特殊状态不在列表内，保留其显示避免下拉空白
   if (currentAssignedId && !baseList.some((p) => p.id === currentAssignedId)) {
@@ -181,34 +183,42 @@ export function evaluateLineupTactics(
   let fullSortedPool: Player[] | null = null;
   const getHealthyPool = () => {
     if (!healthyPool) {
-      healthyPool = roster
-        .filter((p) => !p.injury || p.injury.playable)
-        .sort((a, b) => b.ovr - a.ovr);
+      const nbaHealthy = roster.filter((p) => !p.inGLeague && (!p.injury || p.injury.playable));
+      healthyPool = (
+        nbaHealthy.length >= 5 ? nbaHealthy : roster.filter((p) => !p.injury || p.injury.playable)
+      ).sort((a, b) => b.ovr - a.ovr);
     }
     return healthyPool;
   };
   const getFullSortedPool = () => {
     if (!fullSortedPool) {
-      fullSortedPool = [...roster].sort((a, b) => b.ovr - a.ovr);
+      fullSortedPool = [...roster].sort((a, b) => Number(Boolean(a.inGLeague)) - Number(Boolean(b.inGLeague)) || b.ovr - a.ovr);
     }
     return fullSortedPool;
   };
 
+  // 先预锁定全部健康且未下放 G-League 的既定首发，防止前面某单一位置伤停时顺序抢走后面健康的既定首发（多米诺错位！）
   const usedIds = new Set<string>();
+  const reservedHealthyBySlot: Partial<Record<Position, Player>> = {};
+  for (const slot of POSITION_ORDER) {
+    const assignedId = team.tactics.startingLineup?.[slot];
+    const p = assignedId ? byId.get(assignedId) ?? null : null;
+    if (p && !p.inGLeague && !usedIds.has(p.id) && (!p.injury || p.injury.playable)) {
+      reservedHealthyBySlot[slot] = p;
+      usedIds.add(p.id);
+    }
+  }
+
   const starters: SlotFitReport[] = POSITION_ORDER.map((slot) => {
     const assignedId = team.tactics.startingLineup?.[slot];
-    let player = assignedId ? byId.get(assignedId) ?? null : null;
+    const rawAssigned = assignedId ? byId.get(assignedId) ?? null : null;
+    let player: Player | null = reservedHealthyBySlot[slot] ?? null;
     let injuryWarning: string | undefined;
 
-    if (player && usedIds.has(player.id)) {
-      player = null;
-    }
-
-    if (player && player.injury && !player.injury.playable) {
+    if (!player && rawAssigned && rawAssigned.injury && !rawAssigned.injury.playable) {
       if (!skipInsights) {
-        injuryWarning = `${player.name} 因「${player.injury.type}」伤停（余 ${player.injury.gamesRemaining} 场），已自动由替补顶上`;
+        injuryWarning = `${rawAssigned.name} 因「${rawAssigned.injury.type}」伤停（余 ${rawAssigned.injury.gamesRemaining} 场），已自动由替补顶上`;
       }
-      player = null;
     }
 
     if (!player) {

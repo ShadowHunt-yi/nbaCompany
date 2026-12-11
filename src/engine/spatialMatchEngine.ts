@@ -35,14 +35,25 @@ import {
   type RapierMatchTelemetry,
   type RapierPlayerInput,
 } from './rapierPhysicsWorld';
+import {
+  advanceOnlineHandlerGrammar,
+  canGrammarCommitThreePoint,
+  canGrammarTransitionToDribble,
+  createOnlineHandlerGrammarState,
+  parsePossessionMotionGrammar,
+  resetOnlineHandlerGrammarState,
+  shouldGrammarSkipBreakawayPass,
+  type PossessionGrammarAudit,
+} from './basketballMotionGrammar';
+import { selectTacticalFlow } from './tacticalFlowPlanner';
 
 /**
  * Football Manager (FM 3D Match Engine) 行业标准：
- * 统一 20Hz（dt = 0.05s）权威空间微模拟引擎（纯 TypeScript，零 Three.js 依赖，100% 确定性可复现）
+ * 统一 24Hz（dt = 1/24s）权威空间微模拟引擎（纯 TypeScript，零 Three.js 依赖，100% 确定性可复现）
  *
  * 架构核心铁律：
- * 1. 唯一空间真相源：全部 10 名球员坐标、速度、跳跃、动作阶段、身体对抗与篮球 3D 轨迹均由本引擎在 20Hz 下积分生成。
- * 2. 物理到位裁决铁律：任何出手绝不提前起跳——三分球必须双脚真实跑到位且满足鞋尖+脚环清线（isThreePointToeClear === true），
+ * 1. 唯一空间真相源：全部 10 名球员坐标、速度、跳跃、动作阶段、身体对抗与篮球 3D 轨迹均由本引擎在 24Hz 下积分生成。
+ * 2. 物理到位裁决铁律：任何出手绝不提前起跳——三分球必须双脚真实跑到位且满足鞋尖+脚环清线（canGrammarCommitThreePoint === true），
  *    两分中投严格位于三分线内侧清线区，篮下终结严格突至距篮筐 ≤ 2.35m 才允许起跳！
  * 3. 100% 不可跳过全量出手记录（releaseRecord）：每次出手回合均在离手帧冻结真实物理坐标并同步回事件数据，Sim ↔ 3D 偏差 = 0.00m！
  * 4. 零瞬移连续性保证：连续回合严格继承上一回合末帧全部 10 名球员位置/速度与篮球位置；所有球员步速 ≤ 9.25 m/s，所有球速 ≤ 23.0 m/s。
@@ -354,6 +365,11 @@ export interface SpatialPossessionTimeline {
   releaseRecord: SpatialReleaseRecord | null;
   cues: SpatialCalloutCue[];
   frames: SpatialKeyframe[];
+  /** L1 Basketball_Flow 范式 5v5 条件战术流 ID 与中文名 */
+  tacticalFlowId?: string;
+  tacticalFlowLabelZh?: string;
+  /** L2 形式化篮球运动文法推导树与每帧 6-bit 接触图（Motion Grammars + Contact Graph） */
+  grammarAudit?: PossessionGrammarAudit;
 }
 
 export interface SpatialMatchTimeline {
@@ -367,8 +383,166 @@ export interface SpatialMatchTimeline {
   /** Rust-WASM Rapier3D 物理后端遥测（若未预热则无缝降级为 analytic-fallback） */
   physicsTelemetry: RapierMatchTelemetry;
   possessions: SpatialPossessionTimeline[];
-  /** 空间坐标已与 20Hz 权威物理释放点 100% 同步的整场模拟视图（Sim ↔ 3D 偏差 = 0.00m！） */
+  /** 空间坐标已与 24Hz 权威物理释放点 100% 同步的整场模拟视图（Sim ↔ 3D 偏差 = 0.00m！） */
   syncedSim: FullGameSimulation;
+}
+
+const RE_THREE_PT_CALLOUT = /三分|Logo|3分/i;
+const RE_MID_ONLY_CALLOUT = /中投|中距离/;
+const RE_FADEAWAY_CALLOUT = /后仰|翻身|金鸡独立|干拔/;
+const RE_FLOATER_CALLOUT = /抛投|高抛/;
+const RE_HOOK_CALLOUT = /勾手/;
+const RE_PAINT_ONLY_CALLOUT = /抛投|高抛|勾手|舔篮|篮下|禁区/;
+const RE_DUNK_CALLOUT = /暴扣|劈扣|隔扣|扣篮|补扣|炸筐|灌篮|挂筐|砸筐/;
+const RE_SPECIAL_DUNK_CALLOUT = /空接|补扣/;
+const RE_LAYUP_CALLOUT = /挑篮|上篮|反篮|放篮|拉杆|欧洲步|抛投|高抛|勾手|舔篮/;
+const RE_RIM_PROTECTOR_TAG = /护筐|禁飞区|长臂|封盖/;
+
+/**
+ * 按实际得分分值（2分/3分）、出手距离与投篮动作类型严格匹配球星招牌播报横幅，
+ * 彻底杜绝「2分翻身后仰显示 Logo三分 +2」或「3分命中显示勾手/中投 +3」等图文/动画自相矛盾！
+ */
+export function resolveShotMakeCallout(
+  profile: SpatialPlayerKinematicsProfile,
+  points: number,
+  releaseDistMeters: number,
+  actorShort: string,
+  flags: {
+    isStepback: boolean;
+    isFadeaway: boolean;
+    isFloater: boolean;
+    isPostHook: boolean;
+  }
+): string {
+  const rawShot = profile.isSuperstar ? profile.shotCallout : undefined;
+  const rawRim = profile.isSuperstar ? profile.rimCallout : undefined;
+
+  if (points === 3) {
+    if (
+      rawShot &&
+      !RE_MID_ONLY_CALLOUT.test(rawShot) &&
+      !RE_PAINT_ONLY_CALLOUT.test(rawShot) &&
+      !/后仰|翻身|金鸡独立|低位/.test(rawShot)
+    ) {
+      const normalized =
+        /Logo/i.test(rawShot) && releaseDistMeters < 8.2
+          ? rawShot.replace(/超远Logo三分|Logo三分/i, '招牌超远三分')
+          : rawShot;
+      return `🌟 招牌绝技 · ${normalized}！+3`;
+    }
+    return flags.isStepback
+      ? `🎯 后撤步三分！${actorShort} +3`
+      : `🎯 穿针引线三分！${actorShort} +3`;
+  }
+
+  // 两分跳投 / 抛投 / 勾手：严禁触发任何含「三分 / Logo / 3分」字样的招牌文案！
+  if (flags.isFloater) {
+    const floaterHit = [rawShot, rawRim].find(
+      (txt): txt is string =>
+        Boolean(txt) && !RE_THREE_PT_CALLOUT.test(txt!) && RE_FLOATER_CALLOUT.test(txt!)
+    );
+    return floaterHit
+      ? `🌟 招牌绝技 · ${floaterHit}！+2`
+      : `✨ 高弧抛投命中！${actorShort} +2`;
+  }
+
+  if (flags.isPostHook) {
+    const hookHit = [rawShot, rawRim].find(
+      (txt): txt is string =>
+        Boolean(txt) && !RE_THREE_PT_CALLOUT.test(txt!) && RE_HOOK_CALLOUT.test(txt!)
+    );
+    return hookHit
+      ? `🌟 招牌绝技 · ${hookHit}！+2`
+      : `✨ 经典天勾命中！${actorShort} +2`;
+  }
+
+  if (flags.isFadeaway) {
+    if (
+      rawShot &&
+      !RE_THREE_PT_CALLOUT.test(rawShot) &&
+      !RE_PAINT_ONLY_CALLOUT.test(rawShot) &&
+      RE_FADEAWAY_CALLOUT.test(rawShot)
+    ) {
+      return `🌟 招牌绝技 · ${rawShot}！+2`;
+    }
+    return `💫 翻身后仰跳投！${actorShort} +2`;
+  }
+
+  if (
+    rawShot &&
+    !RE_THREE_PT_CALLOUT.test(rawShot) &&
+    !RE_PAINT_ONLY_CALLOUT.test(rawShot) &&
+    !/后仰|翻身|金鸡独立/.test(rawShot)
+  ) {
+    return `🌟 招牌绝技 · ${rawShot}！+2`;
+  }
+  return `✓ 急停中投命中！${actorShort} +2`;
+}
+
+/**
+ * 按实际篮下终结方式（扣篮 vs 上篮/挑篮/空接/补扣）严格匹配招牌播报，杜绝上篮显示「暴扣/抛投」或普通劈扣显示「空接/补扣」！
+ */
+export function resolveRimMakeCallout(
+  profile: SpatialPlayerKinematicsProfile,
+  isDunk: boolean,
+  isAlleyOop: boolean,
+  style: SimPossessionEvent['shotStyle'],
+  dunkAction: SpatialDunkAction,
+  layupAction: SpatialLayupAction,
+  actorShort: string
+): string {
+  if (isAlleyOop) return `💥 空接炸筐！${actorShort} +2`;
+  if (style === 'putback') return `💥 补扣暴击！${actorShort} +2`;
+
+  const rawRim = profile.isSuperstar ? profile.rimCallout : undefined;
+  const rawShot = profile.isSuperstar ? profile.shotCallout : undefined;
+  if (isDunk) {
+    if (
+      rawRim &&
+      RE_DUNK_CALLOUT.test(rawRim) &&
+      !RE_LAYUP_CALLOUT.test(rawRim) &&
+      !RE_SPECIAL_DUNK_CALLOUT.test(rawRim)
+    ) {
+      return `🌟 招牌绝技 · ${rawRim}！+2`;
+    }
+    return dunkAction === 'dunk-windmill'
+      ? `💥 360° 大风车暴扣！${actorShort} +2`
+      : dunkAction === 'dunk-twohand'
+        ? `💥 双手霸王砸筐！${actorShort} +2`
+        : `💥 战斧隔人劈扣！${actorShort} +2`;
+  }
+
+  // 上篮/挑篮：严禁触发扣篮、抛投或勾手文案（如欧洲步上篮绝不能写「高抛」或「勾手」！）
+  const layupHit = [rawRim, rawShot].find(
+    (txt): txt is string =>
+      Boolean(txt) &&
+      !RE_DUNK_CALLOUT.test(txt!) &&
+      !RE_THREE_PT_CALLOUT.test(txt!) &&
+      !RE_FLOATER_CALLOUT.test(txt!) &&
+      !RE_HOOK_CALLOUT.test(txt!) &&
+      RE_LAYUP_CALLOUT.test(txt!)
+  );
+  if (layupHit) {
+    return `🌟 招牌绝技 · ${layupHit}！+2`;
+  }
+  return layupAction === 'layup-eurostep'
+    ? `✨ 蛇形欧洲步上篮！${actorShort} +2`
+    : layupAction === 'layup-reverse'
+      ? `✨ 梦幻拉杆反篮！${actorShort} +2`
+      : `✨ 柔和指尖挑篮！${actorShort} +2`;
+}
+
+/**
+ * 封盖横幅仅展示具备护筐/长臂属性的招牌标签，避免外线三分标签（如「库里极速三分」）误贴在血帽上！
+ */
+export function resolveBlockCallout(
+  profile: SpatialPlayerKinematicsProfile,
+  defShort: string
+): string {
+  if (profile.signatureTag && RE_RIM_PROTECTOR_TAG.test(profile.signatureTag)) {
+    return `🌟 ${profile.signatureTag} · 排球钉板血帽！`;
+  }
+  return `🚫 排球大帽扇飞！${defShort} 钉板血帽`;
 }
 
 // ===================== 内部持久物理实体 =====================
@@ -755,11 +929,18 @@ function syncLineupEntities(
     }
   }
 
+  const SLOT_POS_ORDER: readonly string[] = ['PG', 'SG', 'SF', 'PF', 'C'];
   const incoming = desired.filter((p) => !assignedIds.has(p.id));
-  for (let i = 0; i < emptySlots.length; i++) {
-    const ent = emptySlots[i];
-    const p = incoming[i] ?? desired[ent.slotIndex] ?? desired[0];
+  const usedIncoming = new Set<string>();
+  for (const ent of emptySlots) {
+    const slotPos = SLOT_POS_ORDER[ent.slotIndex] ?? '';
+    const p =
+      incoming.find((cand) => !usedIncoming.has(cand.id) && cand.pos === slotPos) ??
+      incoming.find((cand) => !usedIncoming.has(cand.id)) ??
+      desired[ent.slotIndex] ??
+      desired[0];
     if (p) {
+      usedIncoming.add(p.id);
       ent.playerId = p.id;
       ent.name = p.name;
       ent.englishName = p.englishName ?? '';
@@ -1070,6 +1251,7 @@ export function compileSpatialMatch(
         teamSide: ent.teamSide,
       }));
       const contacts = rapierCourt.detectAndSolveCapsuleContacts(rInputs);
+      const plantedCorrBudget = [0.036, 0.036, 0.036, 0.036, 0.036, 0.036, 0.036, 0.036, 0.036, 0.036];
       for (const ct of contacts) {
         const entA = allEntities[ct.idxA];
         const entB = allEntities[ct.idxB];
@@ -1079,17 +1261,37 @@ export function compileSpatialMatch(
 
         const strA = Math.max(0.55, entA.profile.contactStrength);
         const strB = Math.max(0.55, entB.profile.contactStrength);
-        const wA = lockA ? 0 : lockB ? 1 : strB / (strA + strB);
-        const wB = lockB ? 0 : lockA ? 1 : strA / (strA + strB);
-        // 严格限幅单步法线去穿透位移（<= 0.14m），100% 杜绝瞬移且保持胶囊实体不重叠！
-        const corr = Math.min(0.14, ct.penetration * 0.62);
-        if (wA > 0) {
-          entA.x = clampX(entA.x - ct.nx * corr * wA);
-          entA.z = clampZ(entA.z - ct.nz * corr * wA);
+        const spdA = Math.hypot(entA.vx, entA.vz);
+        const spdB = Math.hypot(entB.vx, entB.vz);
+        const plantedA = entA.jumpY <= 0.04 && (spdA < 0.45 || entA.action === 'screen-set');
+        const plantedB = entB.jumpY <= 0.04 && (spdB < 0.45 || entB.action === 'screen-set');
+        // 双脚扎地静止/掩护球员具备地面静摩擦锚定：优先由高速移动方绕行去穿透，且单帧多接触总位移预算 <= 0.036m 彻底杜绝滑步！
+        let wA = lockA ? 0 : lockB ? 1 : strB / (strA + strB);
+        let wB = lockB ? 0 : lockA ? 1 : strA / (strA + strB);
+        if (plantedA && !plantedB && !lockB) {
+          wA = Math.min(wA, 0.22);
+          wB = 1 - wA;
+        } else if (plantedB && !plantedA && !lockA) {
+          wB = Math.min(wB, 0.22);
+          wA = 1 - wB;
         }
-        if (wB > 0) {
-          entB.x = clampX(entB.x + ct.nx * corr * wB);
-          entB.z = clampZ(entB.z + ct.nz * corr * wB);
+        // 严格限幅单步法线去穿透位移（<= 0.14m；静止扎地整帧多接触累计 <= 0.036m，叠加速度位移恒 < 0.056m！）
+        const corr = Math.min(0.14, ct.penetration * 0.62);
+        const stepA = plantedA
+          ? Math.min(plantedCorrBudget[ct.idxA], corr * wA)
+          : corr * wA;
+        const stepB = plantedB
+          ? Math.min(plantedCorrBudget[ct.idxB], corr * wB)
+          : corr * wB;
+        if (plantedA) plantedCorrBudget[ct.idxA] = Math.max(0, plantedCorrBudget[ct.idxA] - stepA);
+        if (plantedB) plantedCorrBudget[ct.idxB] = Math.max(0, plantedCorrBudget[ct.idxB] - stepB);
+        if (stepA > 0) {
+          entA.x = clampX(entA.x - ct.nx * stepA);
+          entA.z = clampZ(entA.z - ct.nz * stepA);
+        }
+        if (stepB > 0) {
+          entB.x = clampX(entB.x + ct.nx * stepB);
+          entB.z = clampZ(entB.z + ct.nz * stepB);
         }
 
         if (ct.isScreenHit) {
@@ -1185,9 +1387,69 @@ export function compileSpatialMatch(
     }
   };
 
+  // 在线篮球运动文法状态机（每回合重置；强制合球后禁二次运球）
+  const handlerGrammar = createOnlineHandlerGrammarState();
+
+  /** 显式持球锁手门禁：仅当篮球水平距离真正抵达持球人 ≤ 1.20m 时置 hold 并绑定 owner，否则忠实维持 pass 飞行态！ */
+  const setBallHoldFrame = (
+    owner: SimEntity,
+    tx: number,
+    ty: number,
+    tz: number,
+    maxSpeedMps: number,
+    countAsLiveGather = false
+  ) => {
+    moveBallSmooth(tx, ty, tz, maxSpeedMps);
+    const horizToOwner = Math.hypot(ball.x - owner.x, ball.z - owner.z);
+    if (horizToOwner > 1.2) {
+      ball.mode = 'pass';
+      ball.carrierTeam = undefined;
+      ball.carrierSlot = undefined;
+      ball.dribbleAction = undefined;
+      return;
+    }
+    ball.mode = 'hold';
+    ball.carrierTeam = owner.teamSide;
+    ball.carrierSlot = owner.slotIndex;
+    ball.dribbleAction = undefined;
+    if (countAsLiveGather) {
+      advanceOnlineHandlerGrammar(
+        handlerGrammar,
+        `${owner.teamSide}-${owner.slotIndex}`,
+        'hold',
+        owner.action
+      );
+    }
+  };
+
   const setBallDribbleFrame = (carrier: SimEntity, mode: SpatialDribbleAction) => {
+    const carrierKey = `${carrier.teamSide}-${carrier.slotIndex}`;
+    // 在线运动文法守卫：同一持球人合球后禁止二次运球，降级为双手持球护球态
+    if (carrierKey === handlerGrammar.carrierKey && !canGrammarTransitionToDribble(handlerGrammar)) {
+      const h = estimateRightHand(carrier, 1.18);
+      carrier.action = 'idle';
+      carrier.ikMode = 'both-ball';
+      carrier.ikBlend = 0.82;
+      setBallHoldFrame(carrier, h.x, h.y, h.z, 20.0, false);
+      return;
+    }
     const res = computeSpatialDribbleBall(carrier, mode);
     moveBallSmooth(res.x, res.y, res.z, 21.5);
+    const horizToCarrier = Math.hypot(ball.x - carrier.x, ball.z - carrier.z);
+    if (horizToCarrier > 1.15) {
+      // 篮球仍在飞往持球人的最后 1~3 帧：维持 pass 飞行态与接球迎球姿态，彻底消除隔空拍球与错误 dribble 动作标记！
+      ball.scaleXZ = 1;
+      ball.scaleY = 1;
+      ball.mode = 'pass';
+      ball.carrierTeam = undefined;
+      ball.carrierSlot = undefined;
+      ball.dribbleAction = undefined;
+      ball.showArc = false;
+      carrier.action = 'pass-chest';
+      carrier.ikMode = 'both-ball';
+      carrier.ikBlend = 0.52;
+      return;
+    }
     ball.scaleXZ = res.scaleXZ;
     ball.scaleY = res.scaleY;
     ball.spinSpeedX = 0;
@@ -1197,6 +1459,7 @@ export function compileSpatialMatch(
     ball.carrierSlot = carrier.slotIndex;
     ball.dribbleAction = mode;
     ball.showArc = false;
+    advanceOnlineHandlerGrammar(handlerGrammar, carrierKey, 'dribble', mode);
     // 平滑三次包络 IK（最高点轻柔吻合球顶，绝不生硬拽直手臂破坏运球肘腕弹射节奏！）
     const ikU = clamp((res.handContactStrength - 0.16) / 0.72, 0, 1);
     const smoothIk = ikU * ikU * (3 - 2 * ikU) * 0.52;
@@ -1252,8 +1515,9 @@ export function compileSpatialMatch(
     ball.scaleY = 1;
   };
 
-  // ===================== 逐回合编译 20Hz 空间物理时间轴 =====================
+  // ===================== 逐回合编译 24Hz 空间物理时间轴 =====================
   for (let evIdx = 0; evIdx < sim.events.length; evIdx++) {
+    resetOnlineHandlerGrammarState(handlerGrammar, '');
     const ev = sim.events[evIdx];
     const prevEv = evIdx > 0 ? sim.events[evIdx - 1] : null;
     const isDeadBallStart = evIdx === 0 || (prevEv !== null && ev.quarter !== prevEv.quarter);
@@ -1412,18 +1676,22 @@ export function compileSpatialMatch(
     const simEndX = ev.endCourtX !== undefined ? courtToWorldX(ev.endCourtX) : undefined;
     const simEndZ = ev.endCourtY !== undefined ? courtToWorldZ(ev.endCourtY) : undefined;
 
+    const isQuarterSidelineInbound =
+      ev.transitionType === 'tipoff' && ev.quarter >= 2 && ev.quarter <= 4;
     const defBaselineX = -offSign * 13.35;
     const inboundSpot: Vec2 =
       ev.transitionType === 'after-make'
         ? { x: defBaselineX, z: simStartZ ?? (ball.z >= 0 ? 1.1 : -1.1) }
-        : ev.transitionType === 'after-dreb' ||
-            ev.transitionType === 'after-block' ||
-            ev.transitionType === 'after-steal' ||
-            isSecondChance
-          ? isDeadBallStart && simStartX !== undefined && simStartZ !== undefined
-            ? { x: clampX(simStartX), z: clampZ(simStartZ) }
-            : { x: inbounder.x, z: inbounder.z }
-          : { x: clampX(simStartX ?? -offSign * 1.5), z: clampZ(simStartZ ?? -6.2) };
+        : isQuarterSidelineInbound
+          ? { x: 0, z: ev.quarter % 2 === 0 ? 7.25 : -7.25 }
+          : ev.transitionType === 'after-dreb' ||
+              ev.transitionType === 'after-block' ||
+              ev.transitionType === 'after-steal' ||
+              isSecondChance
+            ? isDeadBallStart && simStartX !== undefined && simStartZ !== undefined
+              ? { x: clampX(simStartX), z: clampZ(simStartZ) }
+              : { x: inbounder.x, z: inbounder.z }
+            : { x: clampX(simStartX ?? -offSign * 1.5), z: clampZ(simStartZ ?? -6.2) };
 
     const clampForwardX = (minProg: number, maxProg: number, candX: number) =>
       offSign * clamp(offSign * candX, minProg, maxProg);
@@ -1489,6 +1757,23 @@ export function compileSpatialMatch(
     }
 
     const sideSign = actorFinishSpot.z >= 0 ? 1 : -1;
+    // L1 宏观 5v5 条件战术流（借鉴 Basketball_Flow：按战术呼叫 × 防守策略 × 回合种子采样多变体连续样条）
+    const tacticalFlow = selectTacticalFlow(
+      playCall,
+      defenseScheme,
+      ev.index * 37 + ev.quarter * 13 + (offenseIsHome ? 5 : 11),
+      offSign,
+      sideSign
+    );
+    // 5v5 严格 1-to-1 双射对位表（精确对调 primaryDef 与 actor 槽位，杜绝两人包夹同一人而漏人！）
+    const actorOffIdx = Math.max(0, offPool.indexOf(actor));
+    const primaryDefIdx = Math.max(0, defPool.indexOf(primaryDef));
+    const defToOffMatchIdx: number[] = [0, 1, 2, 3, 4];
+    if (primaryDefIdx !== actorOffIdx) {
+      defToOffMatchIdx[primaryDefIdx] = actorOffIdx;
+      defToOffMatchIdx[actorOffIdx] = primaryDefIdx;
+    }
+
     let ftNonActorIdx = 0;
     const offHalfCourtSpots: Vec2[] = offPool.map((ent, idx) => {
       if (isFreeThrow) {
@@ -1505,6 +1790,11 @@ export function compileSpatialMatch(
       if (ent === handler) return { ...handlerTopSpot };
       if (ent === screener && (playCall === 'pick-and-roll' || playCall === 'horns-set')) {
         return { ...screenSpot };
+      }
+      // 半场阵地无球槽位直接以 tacticalFlow u=0 为起始落位，确保 Stage 1 -> Stage 2 零跳变连续衔接！
+      if (!isInjury && !tacticalFlow.isTransitionFlow) {
+        const fp0 = tacticalFlow.sampleOffenseSlot(idx, 0);
+        return { x: fp0.x, z: fp0.z };
       }
       if (playCall === 'post-up') {
         const postSpacing: Vec2[] = [
@@ -1547,9 +1837,8 @@ export function compileSpatialMatch(
       if (defenseScheme === 'zone-2-3') {
         return { ...zoneSlots[idx % zoneSlots.length] };
       }
-      const matchOff = ent === primaryDef ? actor : offPool[idx];
-      const matchIdx = offPool.indexOf(matchOff);
-      const oSpot = offHalfCourtSpots[matchIdx >= 0 ? matchIdx : idx];
+      const matchIdx = defToOffMatchIdx[idx] ?? idx;
+      const oSpot = offHalfCourtSpots[matchIdx];
       if (ent === rimProtector && ent !== primaryDef) {
         const dropDist =
           defenseScheme === 'drop-coverage' || defenseScheme === 'pack-paint' ? 1.85 : 2.35;
@@ -1648,6 +1937,8 @@ export function compileSpatialMatch(
         ball.y = 1.52;
         ball.z = -1.45;
         ball.mode = 'hold';
+        ball.carrierTeam = undefined;
+        ball.carrierSlot = undefined;
         ball.showArc = false;
       } else {
         // Q2/Q3/Q4 开节死球发球阵型（非跳球，裁判站边线/底线交球给发球人！）
@@ -1689,6 +1980,8 @@ export function compileSpatialMatch(
         ball.y = 1.28;
         ball.z = refState.z;
         ball.mode = 'hold';
+        ball.carrierTeam = undefined;
+        ball.carrierSlot = undefined;
         ball.showArc = false;
       }
     } else if (ev.substitutions && ev.substitutions.length > 0) {
@@ -1746,14 +2039,16 @@ export function compileSpatialMatch(
             ? 'shoot-floater'
             : style === 'post-hook'
               ? 'shoot-hook'
-              : actor.profile.isSuperstar
-                ? canUsePaintPreferred
-                  ? actor.profile.preferredShot
-                  : actor.profile.preferredShot === 'shoot-stepback' ||
-                      actor.profile.preferredShot === 'shoot-fadeaway'
+              : style === 'catch-and-shoot' || style === 'pullup'
+                ? 'shoot-jumper'
+                : actor.profile.isSuperstar
+                  ? canUsePaintPreferred
                     ? actor.profile.preferredShot
-                    : 'shoot-jumper'
-                : 'shoot-jumper';
+                    : actor.profile.preferredShot === 'shoot-stepback' ||
+                        actor.profile.preferredShot === 'shoot-fadeaway'
+                      ? actor.profile.preferredShot
+                      : 'shoot-jumper'
+                  : 'shoot-jumper';
 
     const isStepback = style === 'stepback' || shotAction === 'shoot-stepback';
     const isFadeaway = style === 'fadeaway' || shotAction === 'shoot-fadeaway';
@@ -1764,6 +2059,9 @@ export function compileSpatialMatch(
     const hasAnkleBreaker =
       handler === actor &&
       !ev.assistPlayerId &&
+      !isBlock &&
+      !isSteal &&
+      !isTurnover &&
       (dribbleAction === 'dribble-crossover' ||
         dribbleAction === 'dribble-spin' ||
         dribbleAction === 'dribble-hesi' ||
@@ -1826,7 +2124,8 @@ export function compileSpatialMatch(
     const countDefendersAhead = (refX: number): number => {
       let c = 0;
       for (const d of defPool) {
-        if (offSign * d.x > offSign * refX - 0.65) c++;
+        // 与 basketballMotionGrammar 严格统一：防守人必须真实位于持球人前方 > 0.35m 才计为前方拦截人
+        if (offSign * (d.x - refX) > 0.35) c++;
       }
       return c;
     };
@@ -1965,6 +2264,17 @@ export function compileSpatialMatch(
         frontcourtEstablished = true;
       }
 
+      // 死球/发球/篮板松球节点同步清空在线文法状态（绝不在此处隐式篡改 ball.carrierTeam 或跨队劫持球权！）
+      if (
+        phase === 'officiating' ||
+        phase === 'inbound' ||
+        phase === 'post' ||
+        ball.mode === 'rim-bounce' ||
+        ball.mode === 'loose'
+      ) {
+        resetOnlineHandlerGrammarState(handlerGrammar, '');
+      }
+
       frames.push({
         timeSec: Math.round(curTimeSec * 1000) / 1000,
         tNorm: 0, // 回合完成后回填精确 0..1 比例
@@ -2016,22 +2326,58 @@ export function compileSpatialMatch(
       curTimeSec += SPATIAL_DT;
     };
 
-    const setDefaultOffDefTargets = (exclude?: Set<SimEntity>, speedScale = 1.0) => {
+    const setDefaultOffDefTargets = (
+      exclude?: Set<SimEntity>,
+      speedScale = 1.0,
+      uFlow?: number
+    ) => {
+      const useTacticalFlow = uFlow !== undefined && !isFreeThrow && !isInjury;
       offPool.forEach((ent, idx) => {
         if (exclude?.has(ent)) return;
-        ent.targetX = offHalfCourtSpots[idx].x;
-        ent.targetZ = offHalfCourtSpots[idx].z;
-        ent.maxSpeed = baseSpeed * speedScale;
+        if (useTacticalFlow && ent !== actor && ent !== handler && ent !== screener) {
+          const fp = tacticalFlow.sampleOffenseSlot(idx, uFlow);
+          ent.targetX = fp.x;
+          ent.targetZ = fp.z;
+          ent.maxSpeed = baseSpeed * speedScale * 0.96;
+        } else {
+          ent.targetX = offHalfCourtSpots[idx].x;
+          ent.targetZ = offHalfCourtSpots[idx].z;
+          ent.maxSpeed = baseSpeed * speedScale;
+        }
       });
       defPool.forEach((ent, idx) => {
         if (exclude?.has(ent)) return;
-        ent.targetX = defHalfCourtSpots[idx].x;
-        ent.targetZ = defHalfCourtSpots[idx].z;
-        ent.maxSpeed = baseSpeed * speedScale;
-        // 半场阵地无球防守人自然采用协防滑步站姿（defense-slide），高速回防转换才全速冲刺（run）！
+        const matchOffIdx = defToOffMatchIdx[idx] ?? idx;
+        const matchedOff = offPool[matchOffIdx] ?? offPool[0];
+        if (useTacticalFlow && ent !== primaryDef) {
+          const matchedOffUsesFlow =
+            matchedOff !== actor && matchedOff !== handler && matchedOff !== screener;
+          // 2-3 区域联防按防守人自身防区槽位 idx 落位，杜绝与 primaryDef 堆叠在同一防区！
+          const zoneOrMatchSlot = ev.defenseScheme === 'zone-2-3' ? idx : matchOffIdx;
+          const dp = tacticalFlow.sampleDefenseReaction(
+            zoneOrMatchSlot,
+            matchedOff.targetX,
+            matchedOff.targetZ,
+            ball.x,
+            ball.z,
+            uFlow,
+            ent === rimProtector,
+            matchedOffUsesFlow
+          );
+          ent.targetX = dp.x;
+          ent.targetZ = dp.z;
+          ent.maxSpeed = baseSpeed * speedScale * 0.95;
+        } else {
+          ent.targetX = defHalfCourtSpots[idx].x;
+          ent.targetZ = defHalfCourtSpots[idx].z;
+          ent.maxSpeed = baseSpeed * speedScale;
+        }
+        // 半场阵地无球防守人自然采用协防滑步站姿（defense-slide）；罚球死球落位保持自然站姿 idle 绝不张臂滑步！
         const inFrontCourtDef = offSign * ent.x > -1.0;
         const curDefSpd = Math.hypot(ent.vx, ent.vz);
-        if (inFrontCourtDef && curDefSpd < 4.8) {
+        if (isFreeThrow || isInjury) {
+          if (curDefSpd < 1.2) ent.action = 'idle';
+        } else if (inFrontCourtDef && curDefSpd < 4.8) {
           ent.action = 'defense-slide';
         }
       });
@@ -2170,8 +2516,15 @@ export function compileSpatialMatch(
                     : '🦓 死球停表 · 裁判鸣哨交球发球';
         cues.push({ timeSec: tWhistleSec, text: offLabel, tone: 'purple' });
 
-        const refBoundaryX = clamp(inboundSpot.x - offSign * 0.72, -13.6, 13.6);
-        const refBoundaryZ = inboundSpot.z >= 0 ? 7.65 : -7.65;
+        const isBaselineInbound = Math.abs(inboundSpot.x) > 12.2;
+        const refBoundaryX = isBaselineInbound
+          ? (inboundSpot.x >= 0 ? 14.1 : -14.1)
+          : clamp(inboundSpot.x - offSign * 0.72, -13.6, 13.6);
+        const refBoundaryZ = isBaselineInbound
+          ? clamp(inboundSpot.z + (inboundSpot.z >= 0 ? 1.15 : -1.15), -6.5, 6.5)
+          : inboundSpot.z >= 0
+            ? 7.65
+            : -7.65;
         const handoffTicks = subInPlayerIds.length > 0 ? ticksFromSec(0.72, 16) : ticksFromSec(0.52, 12); // 0.52-0.72s 裁判吹哨示意 + 替补跑入 + 交球给发球手
         const ballStartO = { x: ball.x, y: ball.y, z: ball.z };
         for (let k = 0; k < handoffTicks; k++) {
@@ -2287,7 +2640,8 @@ export function compileSpatialMatch(
         const h = estimateRightHand(actor);
         evalArcBall(pickStart.x, pickStart.y, pickStart.z, h.x, h.y, h.z, (k + 1) / pickTicks, 0.42);
         ball.mode = 'pass';
-        recordFrame('inbound', { contactEvent: contactEvt });
+        // 活球转换期间推进至禁区造犯规绝不标记为 inbound（避免文法树误判为死球发球 DeadBallSetup！）
+        recordFrame(isDeadBallStart ? 'inbound' : 'bringup', { contactEvent: contactEvt });
       }
       tInboundEndSec = curTimeSec;
 
@@ -2360,8 +2714,7 @@ export function compileSpatialMatch(
           moveBallSmooth(refState.x, 1.25, refState.z + 0.3, 19.0);
           ball.mode = 'pass';
         } else {
-          moveBallSmooth(hAct.x, hAct.y, hAct.z, 19.0);
-          ball.mode = 'hold';
+          setBallHoldFrame(actor, hAct.x, hAct.y, hAct.z, 19.0, false);
         }
         recordFrame('officiating', { contactEvent: contactEvt });
         walkTicks++;
@@ -2394,8 +2747,7 @@ export function compileSpatialMatch(
         const liftY = lerp(1.18 * actor.profile.heightScale, ft1Start.y, uP * uP * (3 - 2 * uP));
         const fwdX = Math.sin(actor.facingYaw);
         const fwdZ = Math.cos(actor.facingYaw);
-        moveBallSmooth(actor.x + fwdX * 0.34, liftY, actor.z + fwdZ * 0.34, 18.0);
-        ball.mode = 'hold';
+        setBallHoldFrame(actor, actor.x + fwdX * 0.34, liftY, actor.z + fwdZ * 0.34, 18.0, false);
         recordFrame('drive-or-shot', { contactEvent: contactEvt });
       }
       const ft1Ticks = ticksFromSec(0.58, 13);
@@ -2450,7 +2802,7 @@ export function compileSpatialMatch(
       const ftHandTarget = estimateRightHand(actor, 1.15);
       const rapierBounceArc = rapierCourt
         ? rapierCourt.simulateFloorBouncePass(
-            { x: ftRefX, y: 1.25, z: ftRefZ + 0.25 },
+            { x: refState.x, y: 1.25, z: refState.z + 0.25 },
             ftHandTarget,
             ftBounceEndTick - ftBounceStartTick,
             SPATIAL_DT
@@ -2519,8 +2871,7 @@ export function compileSpatialMatch(
         const liftY = lerp(1.18 * actor.profile.heightScale, ft2Start.y, uP * uP * (3 - 2 * uP));
         const fwdX = Math.sin(actor.facingYaw);
         const fwdZ = Math.cos(actor.facingYaw);
-        moveBallSmooth(actor.x + fwdX * 0.34, liftY, actor.z + fwdZ * 0.34, 18.0);
-        ball.mode = 'hold';
+        setBallHoldFrame(actor, actor.x + fwdX * 0.34, liftY, actor.z + fwdZ * 0.34, 18.0, false);
         recordFrame('drive-or-shot', { contactEvent: contactEvt });
       }
       const ft2Ticks = ticksFromSec(0.58, 13);
@@ -2647,8 +2998,7 @@ export function compileSpatialMatch(
             }
             ball.mode = 'rim-bounce';
           } else {
-            moveBallSmooth(grabHands.x, grabHands.y, grabHands.z, 18.0);
-            ball.mode = 'hold';
+            setBallHoldFrame(rebounder, grabHands.x, grabHands.y, grabHands.z, 18.0, false);
           }
           recordFrame('post', { contactEvent: contactEvt });
         } else {
@@ -2701,56 +3051,92 @@ export function compileSpatialMatch(
           let waitSec = 0;
           let pushTicks = 0;
           const leadSideZ = actorFinishSpot.z >= 0 ? Math.max(2.6, actorFinishSpot.z) : Math.min(-2.6, actorFinishSpot.z);
-          const leadTargetX = isRimFinish ? actorGatherSpot.x : actorFinishSpot.x;
+          const rawLeadTargetX = isRimFinish ? actorGatherSpot.x : actorFinishSpot.x;
+          // 若生断后紧接失误/再抢断且 actorFinishSpot 落在抢断者身后，须先沿进攻方向前推领跑，严禁向后发出负前进量 fastbreak-lead 传球！
+          const leadTargetX =
+            (isTurnover || isSteal) && offSign * (rawLeadTargetX - inbounder.x) < 1.2
+              ? clampX(inbounder.x + offSign * 2.4)
+              : rawLeadTargetX;
           const leadTargetZ = isRimFinish ? clampZ(leadSideZ * 0.65) : actorFinishSpot.z;
           const deepestDef = defPool.reduce(
             (best, d) => (offSign * d.x > offSign * best.x ? d : best),
             defPool[0]
           );
 
-          // 持续行进间推进直到终结者已跑出领跑身位且有回防人牵制（绝不原地停球等落后队友，也绝不跑过外线射手身后！）
+          // 持续行进间推进直到终结者跑出领跑身位（或前场深位抢断遇协防回传外线射手）
           const maxPasserAdvanceX = isRimFinish
-            ? clampX(hoopX - offSign * 3.6)
+            ? clampX(hoopX - offSign * 2.8)
             : clampX(leadTargetX - offSign * 1.15);
+          let lateralWeaveTargetZ = leadSideZ >= 0 ? -5.4 : 5.4;
           while (
-            pushTicks < 46 &&
-            offSign * (maxPasserAdvanceX - inbounder.x) > 0.35 &&
+            pushTicks < 76 &&
             (pushTicks < 4 ||
-              offSign * (actor.x - inbounder.x) < 0.75 ||
-              countDefendersAhead(inbounder.x) === 0)
+              (offSign * (maxPasserAdvanceX - inbounder.x) > 0.35 &&
+                (offSign * (actor.x - inbounder.x) < 0.75 ||
+                  shouldGrammarSkipBreakawayPass(isAfterSteal, countDefendersAhead(inbounder.x)))) ||
+              (offSign * (leadTargetX - inbounder.x) > -0.25 &&
+                offSign * (actor.x - inbounder.x) < -0.35) ||
+              (shouldGrammarSkipBreakawayPass(isAfterSteal, countDefendersAhead(inbounder.x)) &&
+                offSign * (actor.x - inbounder.x) < 0.35))
           ) {
             resetTickActions();
-            setDefaultOffDefTargets();
-            const needWingOvertake =
-              offSign * (actor.x - inbounder.x) < 0.75 || countDefendersAhead(inbounder.x) === 0;
-            // 抢断者保持中路前进至领跑传球窗口（绝不倒退、绝不原地站定、绝不越过外线射手！）
+            setDefaultOffDefTargets(
+              undefined,
+              1.05,
+              tacticalFlow.isTransitionFlow ? Math.min(1, pushTicks / 24) : undefined
+            );
+            const openBreakaway = shouldGrammarSkipBreakawayPass(
+              isAfterSteal,
+              countDefendersAhead(inbounder.x)
+            );
+            const actorFarBehind = offSign * (actor.x - inbounder.x) < -0.5;
+            const needWingOvertake = offSign * (actor.x - inbounder.x) < 0.75 || openBreakaway;
+            const atRunwayCap = offSign * (maxPasserAdvanceX - inbounder.x) <= 0.35;
+            if (atRunwayCap && Math.abs(inbounder.z - lateralWeaveTargetZ) < 1.2) {
+              lateralWeaveTargetZ = -lateralWeaveTargetZ;
+            }
+            // 抢断者保持前推（触及推进上限时沿既定弱侧方向持续弧线运球，保持速度 >= 2.6m/s 绝不原地停球或零点震荡！）
             const rawNextX = clampX(inbounder.x + offSign * 6.5);
-            inbounder.targetX =
-              offSign > 0
+            inbounder.targetX = atRunwayCap
+              ? maxPasserAdvanceX
+              : offSign > 0
                 ? Math.min(maxPasserAdvanceX, rawNextX)
                 : Math.max(maxPasserAdvanceX, rawNextX);
-            inbounder.targetZ = clampZ(-leadSideZ * 0.32);
-            inbounder.maxSpeed = needWingOvertake ? 4.2 : 7.8;
+            inbounder.targetZ = atRunwayCap
+              ? lateralWeaveTargetZ
+              : clampZ(-leadSideZ * 0.32);
+            inbounder.maxSpeed = atRunwayCap
+              ? 4.2
+              : actorFarBehind
+                ? 3.6
+                : needWingOvertake
+                  ? 4.2
+                  : 7.8;
             inbounder.action = 'dribble-run';
             // 终结者全速冲刺异侧快攻道抢占领跑身位！
             actor.targetX = leadTargetX;
             actor.targetZ = leadTargetZ;
-            actor.maxSpeed = 9.2;
+            actor.maxSpeed = 9.4;
             actor.action = 'run';
-            // 退防人全速回追至抢断者身前形成真实 2打1 协防牵制
-            primaryDef.targetX = clampX(inbounder.x + offSign * 3.8);
+            // 退防人全速回追至球前与禁区篮下形成真实 2打1 协防牵制
+            primaryDef.targetX = clampX(
+              offSign > 0
+                ? Math.min(HOOP_X - 0.85, Math.max(inbounder.x + 2.4, HOOP_X - 3.0))
+                : Math.max(-(HOOP_X - 0.85), Math.min(inbounder.x - 2.4, -(HOOP_X - 3.0)))
+            );
             primaryDef.targetZ = inbounder.z * 0.45;
-            primaryDef.maxSpeed = 9.2;
+            primaryDef.maxSpeed = 9.4;
             primaryDef.action = 'defense-slide';
             if (deepestDef !== primaryDef) {
-              deepestDef.targetX = clampX(offSign * (HOOP_X - 2.4));
+              deepestDef.targetX = clampX(offSign * (HOOP_X - 0.95));
               deepestDef.targetZ = clampZ(inbounder.z * 0.25);
-              deepestDef.maxSpeed = 9.2;
+              deepestDef.maxSpeed = 9.4;
               deepestDef.action = 'run';
             }
 
             const contactEvt = stepPhysicsTick(actor, false, false, cues, curTimeSec, contactCooldownRef);
-            if (Math.hypot(inbounder.vx, inbounder.vz) < 1.8) waitSec += SPATIAL_DT;
+            // 前 4 帧（0.16s）属于抢断后反方向急停转身启动，不算原地等待
+            if (pushTicks >= 4 && Math.hypot(inbounder.vx, inbounder.vz) < 1.8) waitSec += SPATIAL_DT;
             setBallDribbleFrame(inbounder, 'dribble-run');
             recordFrame('bringup', { contactEvent: contactEvt, activeBeatLabel: '2打1 快攻推进吸引协防' });
             pushTicks++;
@@ -2759,34 +3145,41 @@ export function compileSpatialMatch(
           tInboundEndSec = curTimeSec;
           tBringUpEndSec = curTimeSec;
 
-          // 行进间向前直塞领跑队友（强制前向领跑点 + 前场保护，杜绝倒退回传与回场违例！）
+          // 行进间直塞领跑队友（若前场深位生断且防守已落位，按真实篮球突分回传拖车射手记为 assist-feed）
           const pFromX = ball.x;
           const pFromY = ball.y;
           const pFromZ = ball.z;
           const recvHandEst = estimateRightHand(actor);
-          const leadPassX = enforceFrontcourtX(
-            clampX(
-              offSign > 0
-                ? Math.max(inbounder.x + 0.85, recvHandEst.x)
-                : Math.min(inbounder.x - 0.85, recvHandEst.x)
-            )
-          );
+          const rawPassX = enforceFrontcourtX(clampX(recvHandEst.x));
+          const isFrontcourtKickout =
+            offSign * inbounder.x > 2.5 &&
+            offSign * (rawPassX - inbounder.x) < -0.4 &&
+            countDefendersAhead(inbounder.x) >= 1;
+          // 向前快攻领跑直塞自然给足提前量（>= 0.35m 领先身位），杜绝接球手回身接球出现 -0.05m 微负增量！
+          const truePassX = isFrontcourtKickout
+            ? rawPassX
+            : clampX(
+                offSign > 0
+                  ? Math.max(rawPassX, inbounder.x + 0.35)
+                  : Math.min(rawPassX, inbounder.x - 0.35)
+              );
+          const truePassZ = clampZ(recvHandEst.z);
           recordLivePass(
             inbounder,
             actor,
-            'fastbreak-lead',
+            isFrontcourtKickout ? 'assist-feed' : 'fastbreak-lead',
             inbounder.x,
             inbounder.z,
-            leadPassX,
-            actor.z,
+            truePassX,
+            truePassZ,
             waitSec
           );
-          const pDist = dist3(pFromX, pFromY, pFromZ, leadPassX, recvHandEst.y, recvHandEst.z);
+          const pDist = dist3(pFromX, pFromY, pFromZ, truePassX, recvHandEst.y, truePassZ);
           const pTicks = Math.max(4, Math.min(12, Math.ceil(pDist / 18.5 / SPATIAL_DT)));
           for (let k = 0; k < pTicks; k++) {
             const u = (k + 1) / pTicks;
             resetTickActions();
-            setDefaultOffDefTargets();
+            setDefaultOffDefTargets(undefined, 1.0, tacticalFlow.isTransitionFlow ? 1.0 : undefined);
             inbounder.targetX = clampX(inbounder.x + offSign * 3.0);
             inbounder.targetZ = inbounder.z;
             inbounder.action = 'pass-chest';
@@ -2801,7 +3194,7 @@ export function compileSpatialMatch(
               pFromX,
               pFromY,
               pFromZ,
-              curRecv.x,
+              enforceFrontcourtX(clampX(curRecv.x)),
               curRecv.y,
               curRecv.z,
               u,
@@ -2955,7 +3348,7 @@ export function compileSpatialMatch(
         ) {
           const u = Math.min(1, (k + 1) / bringTicks);
           resetTickActions();
-          setDefaultOffDefTargets();
+          setDefaultOffDefTargets(undefined, tacticalFlow.isTransitionFlow ? 1.08 : 1.0, tacticalFlow.isTransitionFlow ? u : undefined);
           const wingTrailing = needFastBreakLead && offSign * (actor.x - handler.x) < 1.15;
           const rawHandlerX = enforceFrontcourtX(lerp(handlerReceiveSpot.x, handlerTopSpot.x, u));
           const maxHandlerX = needFastBreakLead
@@ -3001,7 +3394,11 @@ export function compileSpatialMatch(
             const uBeat = (k + 1) / beatTicks;
             const uPlayOverall = (bIdx * beatTicks + k + 1) / (resolvedBeats.length * beatTicks);
             resetTickActions();
-            setDefaultOffDefTargets();
+            setDefaultOffDefTargets(
+              undefined,
+              1.0,
+              tacticalFlow.isTransitionFlow ? 1.0 : uPlayOverall * 0.85
+            );
 
             let screenRingOut: SpatialKeyframe['screenRing'] | undefined;
             const doingIsoCombo =
@@ -3272,8 +3669,7 @@ export function compileSpatialMatch(
               if (uPass >= 0.9) currentBallOwner = beat.toEnt;
             } else {
               const toHand = estimateRightHand(beat.toEnt);
-              moveBallSmooth(toHand.x, toHand.y, toHand.z, 20.0);
-              ball.mode = 'hold';
+              setBallHoldFrame(beat.toEnt, toHand.x, toHand.y, toHand.z, 20.0, false);
               currentBallOwner = beat.toEnt;
             }
 
@@ -3310,7 +3706,11 @@ export function compileSpatialMatch(
         for (let k = 0; k < playTicks; k++) {
           const u = (k + 1) / playTicks;
           resetTickActions();
-          setDefaultOffDefTargets();
+          setDefaultOffDefTargets(
+            undefined,
+            1.0,
+            tacticalFlow.isTransitionFlow ? 1.0 : u * 0.85
+          );
           const dest = isRimFinish ? actorGatherSpot : actorFinishSpot;
           actor.targetX = enforceFrontcourtX(dest.x);
           actor.targetZ = dest.z;
@@ -3355,7 +3755,11 @@ export function compileSpatialMatch(
         for (let k = 0; k < pTicks; k++) {
           const u = (k + 1) / pTicks;
           resetTickActions();
-          setDefaultOffDefTargets();
+          setDefaultOffDefTargets(
+            undefined,
+            1.0,
+            tacticalFlow.isTransitionFlow ? 1.0 : 0.85 + u * 0.15
+          );
           const dest = isRimFinish ? actorGatherSpot : actorFinishSpot;
           actor.targetX = enforceFrontcourtX(dest.x);
           actor.targetZ = dest.z;
@@ -3390,10 +3794,10 @@ export function compileSpatialMatch(
         if (isThreeEvent) {
           const curSigned = signedDistanceOutsideThreeLine(actor.x, actor.z, offenseIsHome);
           const dxFromHoop = offenseIsHome ? HOOP_X - actor.x : actor.x + HOOP_X;
-          const needMargin = dxFromHoop <= 2.30 ? 0.39 : 0.49;
+          const needMargin = dxFromHoop <= 2.39 ? 0.39 : 0.49;
           return (
-            isThreePointToeClear(actor.x, actor.z, offenseIsHome) &&
-            isThreePointToeClear(lookX, lookZ, offenseIsHome) &&
+            canGrammarCommitThreePoint(actor.x, actor.z, offSign) &&
+            canGrammarCommitThreePoint(lookX, lookZ, offSign) &&
             curSigned >= needMargin &&
             dist2(actor.x, actor.z, actorFinishSpot.x, actorFinishSpot.z) <= 0.45
           );
@@ -3422,7 +3826,7 @@ export function compileSpatialMatch(
       const MAX_APPROACH_TICKS = ticksFromSec(5.6, 132); // 最多 5.6s（26m / 8.5m/s ≈ 3.1s，24Hz 下绝对够从全场任意角落双脚跑到位！）
       while (!isActorPhysicallyReady() && approachTicks < MAX_APPROACH_TICKS) {
         resetTickActions();
-        setDefaultOffDefTargets();
+        setDefaultOffDefTargets(undefined, 1.0, 1.0);
         actor.targetX = actorFinishSpot.x;
         actor.targetZ = actorFinishSpot.z;
         actor.maxSpeed = 8.95;
@@ -3504,16 +3908,29 @@ export function compileSpatialMatch(
         for (let k = 0; k < postStealTicks; k++) {
           resetTickActions();
           setDefaultOffDefTargets();
-          stealer.targetX = stealRunX;
-          stealer.targetZ = stealRunZ;
-          stealer.maxSpeed = nextIs2on1Steal ? 5.2 : 8.9;
-          stealer.action = 'dribble-run';
-          actor.targetX = clampX(stealRunX + offSign * 1.8);
-          actor.targetZ = stealRunZ;
-          actor.maxSpeed = 7.6;
-          if (k < 6) {
-            actor.action = 'stumble';
-            actor.actionPhase = (k + 1) / 6;
+          if (isTurnover && !isSteal) {
+            // 非抢断违例/出界失误：哨响即停表死球，持球人与防守人自然减速站立，绝不哨后 8.9m/s 狂奔运球！
+            stealer.targetX = stealer.x;
+            stealer.targetZ = stealer.z;
+            stealer.maxSpeed = 2.6;
+            stealer.action = 'idle';
+            actor.targetX = actor.x;
+            actor.targetZ = actor.z;
+            actor.maxSpeed = 2.6;
+            actor.action = k < 5 ? 'stumble' : 'idle';
+            if (k < 5) actor.actionPhase = (k + 1) / 5;
+          } else {
+            stealer.targetX = stealRunX;
+            stealer.targetZ = stealRunZ;
+            stealer.maxSpeed = nextIs2on1Steal ? 5.2 : 8.9;
+            stealer.action = 'dribble-run';
+            actor.targetX = clampX(stealRunX + offSign * 1.8);
+            actor.targetZ = stealRunZ;
+            actor.maxSpeed = 7.6;
+            if (k < 6) {
+              actor.action = 'stumble';
+              actor.actionPhase = (k + 1) / 6;
+            }
           }
           if (nextWing) {
             nextWing.targetX = clampX(nextOffSign * (HOOP_X - 3.5));
@@ -3539,8 +3956,20 @@ export function compileSpatialMatch(
               ball.x,
               ball.z
             );
-          }
-          if (k < deflectTicks) {
+            const refHand = { x: refState.x, y: 1.2, z: refState.z + 0.28 };
+            evalArcBall(
+              stealOrigin.x,
+              stealOrigin.y,
+              stealOrigin.z,
+              refHand.x,
+              refHand.y,
+              refHand.z,
+              Math.min(1, (k + 1) / Math.max(6, postStealTicks - 3)),
+              0.48,
+              18.0
+            );
+            ball.mode = 'pass';
+          } else if (k < deflectTicks) {
             const stHand = estimateRightHand(stealer);
             evalArcBall(
               stealOrigin.x,
@@ -3632,21 +4061,23 @@ export function compileSpatialMatch(
 
           const handPos = estimateRightHand(actor);
           if (isBlock) {
-            moveBallSmooth(handPos.x, handPos.y, handPos.z, 21.0);
-            ball.mode = 'hold';
+            setBallHoldFrame(actor, handPos.x, handPos.y, handPos.z, 21.0, true);
           } else if (isDunk) {
             const snapRim = uAir > 0.72 ? (uAir - 0.72) / 0.28 : 0;
-            moveBallSmooth(
-              lerp(handPos.x, hoopX, snapRim),
-              lerp(handPos.y, HOOP_Y, snapRim),
-              lerp(handPos.z, 0, snapRim),
-              21.0
-            );
-            ball.mode = snapRim > 0 ? 'shot' : 'hold';
+            if (snapRim > 0) {
+              moveBallSmooth(
+                lerp(handPos.x, hoopX, snapRim),
+                lerp(handPos.y, HOOP_Y, snapRim),
+                lerp(handPos.z, 0, snapRim),
+                21.0
+              );
+              ball.mode = 'shot';
+            } else {
+              setBallHoldFrame(actor, handPos.x, handPos.y, handPos.z, 21.0, true);
+            }
           } else {
             if (uAir < 0.7) {
-              moveBallSmooth(handPos.x, handPos.y, handPos.z, 21.0);
-              ball.mode = 'hold';
+              setBallHoldFrame(actor, handPos.x, handPos.y, handPos.z, 21.0, true);
             } else {
               const uRoll = (uAir - 0.7) / 0.3;
               evalArcBall(handPos.x, handPos.y, handPos.z, hoopX, HOOP_Y, 0, uRoll, 0.52, 21.0);
@@ -3669,9 +4100,7 @@ export function compileSpatialMatch(
         if (isBlock) {
           cues.push({
             timeSec: tImpactSec,
-            text: rimProtector.profile.signatureTag
-              ? `🌟 ${rimProtector.profile.signatureTag} · 排球钉板血帽！`
-              : `🚫 排球大帽扇飞！${defShort} 钉板血帽`,
+            text: resolveBlockCallout(rimProtector.profile, defShort),
             tone: 'red',
             sparkBurst: { ...blkOrigin, colorHex: 0xf87171, power: 1.35 },
             shockRing: { x: blkOrigin.x, z: blkOrigin.z, colorHex: 0xf87171, scale: 0.55 },
@@ -3729,8 +4158,7 @@ export function compileSpatialMatch(
               }
               ball.mode = 'rim-bounce';
             } else {
-              moveBallSmooth(rHands.x, rHands.y, rHands.z, 18.0);
-              ball.mode = 'hold';
+              setBallHoldFrame(rebounder, rHands.x, rHands.y, rHands.z, 18.0, false);
             }
             recordFrame('post', { contactEvent: contactEvt });
           }
@@ -3796,34 +4224,23 @@ export function compileSpatialMatch(
               }
               ball.mode = 'rim-bounce';
             } else {
-              moveBallSmooth(rHands.x, rHands.y, rHands.z, 18.0);
-              ball.mode = 'hold';
+              setBallHoldFrame(rebounder, rHands.x, rHands.y, rHands.z, 18.0, false);
             }
             recordFrame('post', { contactEvent: contactEvt });
           }
         } else {
           // 篮下命中（暴扣 / 上篮）
-          const sigRim = actor.profile.isSuperstar ? actor.profile.rimCallout : undefined;
           cues.push({
             timeSec: tImpactSec,
-            text:
-              sigRim && !isAlleyOop && style !== 'putback'
-                ? `🌟 招牌绝技 · ${sigRim}！+2`
-                : isAlleyOop
-                  ? `💥 空接炸筐！${actorShort} +2`
-                  : style === 'putback'
-                    ? `💥 补扣暴击！${actorShort} +2`
-                    : isDunk
-                      ? dunkAction === 'dunk-windmill'
-                        ? `💥 360° 大风车暴扣！${actorShort} +2`
-                        : dunkAction === 'dunk-twohand'
-                          ? `💥 双手霸王砸筐！${actorShort} +2`
-                          : `💥 战斧隔人劈扣！${actorShort} +2`
-                      : layupAction === 'layup-eurostep'
-                        ? `✨ 蛇形欧洲步上篮！${actorShort} +2`
-                        : layupAction === 'layup-reverse'
-                          ? `✨ 梦幻拉杆反篮！${actorShort} +2`
-                          : `✨ 柔和指尖挑篮！${actorShort} +2`,
+            text: resolveRimMakeCallout(
+              actor.profile,
+              isDunk,
+              isAlleyOop,
+              style,
+              dunkAction,
+              layupAction,
+              actorShort
+            ),
             tone: isDunk ? 'gold' : 'green',
             sparkBurst: {
               x: hoopX,
@@ -3869,7 +4286,12 @@ export function compileSpatialMatch(
           }
         }
       } else if (isMidBlock) {
-        // 中距离跳投被封盖 —— 同样遵循 Dip -> Overhead Set Point 四阶段举球，在最高点被封盖！
+        // 中距离跳投被封盖 —— 优先由贴身对位防守人扑防封盖（而非禁区中锋隔空拍空气！），在最高点完成扇飞！
+        const midBlocker =
+          dist2(primaryDef.x, primaryDef.z, actor.x, actor.z) <=
+          dist2(rimProtector.x, rimProtector.z, actor.x, actor.z) + 1.2
+            ? primaryDef
+            : rimProtector;
         const riseTicks = ticksFromSec(0.42, 10);
         for (let k = 0; k < riseTicks; k++) {
           const u = (k + 1) / riseTicks;
@@ -3887,13 +4309,13 @@ export function compileSpatialMatch(
           actor.ikMode = 'both-ball';
           actor.ikBlend = 0.88;
 
-          rimProtector.targetX = clampX(actor.x + offSign * 0.78);
-          rimProtector.targetZ = actor.z;
-          rimProtector.maxSpeed = 8.6;
-          rimProtector.action = u > 0.3 ? 'block-swat' : 'block-load';
-          rimProtector.jumpY = u > 0.3 ? Math.sin(((u - 0.3) / 0.7) * Math.PI * 0.88) * 0.94 : 0;
-          rimProtector.ikMode = 'right-ball';
-          rimProtector.ikBlend = u > 0.3 ? 0.88 : 0.2;
+          midBlocker.targetX = clampX(actor.x + offSign * 0.78);
+          midBlocker.targetZ = actor.z;
+          midBlocker.maxSpeed = 8.6;
+          midBlocker.action = u > 0.3 ? 'block-swat' : 'block-load';
+          midBlocker.jumpY = u > 0.3 ? Math.sin(((u - 0.3) / 0.7) * Math.PI * 0.88) * 0.94 : 0;
+          midBlocker.ikMode = 'right-ball';
+          midBlocker.ikBlend = u > 0.3 ? 0.88 : 0.2;
 
           const contactEvt = stepPhysicsTick(actor, true, true, cues, curTimeSec, contactCooldownRef);
           const fwdX = Math.sin(actor.facingYaw);
@@ -3903,13 +4325,14 @@ export function compileSpatialMatch(
           const liftU = Math.max(0, (u - 0.24) / 0.76);
           const targetBallY =
             (1.18 + liftU * 1.0) * actor.profile.heightScale + actor.jumpY;
-          moveBallSmooth(
+          setBallHoldFrame(
+            actor,
             actor.x + fwdX * (0.34 - liftU * 0.14) + rightX * (0.08 + liftU * 0.04),
             targetBallY,
             actor.z + fwdZ * (0.34 - liftU * 0.14) + rightZ * (0.08 + liftU * 0.04),
-            20.0
+            20.0,
+            true
           );
-          ball.mode = 'hold';
           if (k === riseTicks - 2 && releaseBox.val === null) {
             captureReleaseRecord(shotAction, false);
             recordFrame('release', { contactEvent: contactEvt });
@@ -3925,14 +4348,14 @@ export function compileSpatialMatch(
           tone: 'red',
           sparkBurst: { ...blkOrigin, colorHex: 0xf87171, power: 1.25 },
           shockRing: { x: blkOrigin.x, z: blkOrigin.z, colorHex: 0xf87171, scale: 0.52 },
-          blockSlash: { ...blkOrigin, yaw: rimProtector.facingYaw },
+          blockSlash: { ...blkOrigin, yaw: midBlocker.facingYaw },
         });
         const postTicks = ticksFromSec(0.7, 16);
         for (let k = 0; k < postTicks; k++) {
           const u = (k + 1) / postTicks;
           resetTickActions();
           setDefaultOffDefTargets();
-          rimProtector.action = u < 0.22 ? 'block-swat' : 'block-land';
+          midBlocker.action = u < 0.22 ? 'block-swat' : 'block-land';
           rebounder.targetX = reboundLandPos.x;
           rebounder.targetZ = reboundLandPos.z;
           rebounder.maxSpeed = 8.4;
@@ -3948,8 +4371,7 @@ export function compileSpatialMatch(
             evalArcBall(blkOrigin.x, blkOrigin.y, blkOrigin.z, rHands.x, rHands.y, rHands.z, u / 0.68, 1.15, 22.0);
             ball.mode = 'rim-bounce';
           } else {
-            moveBallSmooth(rHands.x, rHands.y, rHands.z, 18.0);
-            ball.mode = 'hold';
+            setBallHoldFrame(rebounder, rHands.x, rHands.y, rHands.z, 18.0, false);
           }
           recordFrame('post', { contactEvent: contactEvt });
         }
@@ -3989,7 +4411,7 @@ export function compileSpatialMatch(
           const uG = (k + 1) / totalGatherTicks;
           const uRise = isDip ? 0 : (k - dipTicks + 1) / riseTicks;
           resetTickActions();
-          setDefaultOffDefTargets();
+          setDefaultOffDefTargets(undefined, 1.0, 1.0);
           actor.targetX = lerp(hopAnchor.x, hopTargetX, uG);
           actor.targetZ = hopAnchor.z;
           actor.maxSpeed = 6.5;
@@ -4024,13 +4446,14 @@ export function compileSpatialMatch(
             : lerp(pocketY, overheadSetY + actor.jumpY, smoothRise);
           const ballFwd = isDip ? 0.34 : lerp(0.34, 0.26, smoothRise);
           const ballLat = isDip ? 0.12 : lerp(0.12, 0.15, smoothRise);
-          moveBallSmooth(
+          setBallHoldFrame(
+            actor,
             actor.x + fwdX * ballFwd + rightX * ballLat,
             ballTargetY,
             actor.z + fwdZ * ballFwd + rightZ * ballLat,
-            21.0
+            21.0,
+            true
           );
-          ball.mode = 'hold';
           recordFrame('drive-or-shot', { contactEvent: contactEvt });
         }
 
@@ -4047,7 +4470,7 @@ export function compileSpatialMatch(
         for (let k = 0; k < flightTicks; k++) {
           const uF = (k + 1) / flightTicks;
           resetTickActions();
-          setDefaultOffDefTargets();
+          setDefaultOffDefTargets(undefined, 1.0, 1.0);
           actor.targetX = hopTargetX;
           actor.targetZ = hopAnchor.z;
           actor.facingYaw = Math.atan2(hoopX - actor.x, hoopZ - actor.z);
@@ -4116,22 +4539,15 @@ export function compileSpatialMatch(
         tImpactSec = Math.round(curTimeSec * 1000) / 1000;
 
         if (isMake) {
-          const sigShot = actor.profile.isSuperstar ? actor.profile.shotCallout : undefined;
+          const releaseDist = releaseBox.val?.distToHoop ?? (ev.points === 3 ? 7.6 : 4.8);
           cues.push({
             timeSec: tImpactSec,
-            text: sigShot
-              ? `🌟 招牌绝技 · ${sigShot}！+${ev.points}`
-              : ev.points === 3
-                ? isStepback
-                  ? `🎯 后撤步三分！${actorShort} +3`
-                  : `🎯 穿针引线三分！${actorShort} +3`
-                : isFadeaway
-                  ? `💫 翻身后仰跳投！${actorShort} +2`
-                  : isFloater
-                    ? `✨ 高弧抛投命中！${actorShort} +2`
-                    : isPostHook
-                      ? `✨ 经典天勾命中！${actorShort} +2`
-                      : `✓ 急停中投命中！${actorShort} +2`,
+            text: resolveShotMakeCallout(actor.profile, ev.points, releaseDist, actorShort, {
+              isStepback,
+              isFadeaway,
+              isFloater,
+              isPostHook,
+            }),
             tone: ev.points === 3 ? 'green' : 'gold',
             sparkBurst: {
               x: hoopX,
@@ -4238,8 +4654,7 @@ export function compileSpatialMatch(
               }
               ball.mode = 'rim-bounce';
             } else {
-              moveBallSmooth(rHands.x, rHands.y, rHands.z, 18.0);
-              ball.mode = 'hold';
+              setBallHoldFrame(rebounder, rHands.x, rHands.y, rHands.z, 18.0, false);
             }
             recordFrame('post', { contactEvent: contactEvt });
           }
@@ -4275,7 +4690,7 @@ export function compileSpatialMatch(
       ? `${actorShort} · ${actor.profile.shotBaseLabelZh} × ${actor.profile.shotUpperLabelZh}`
       : `${actorShort} · ${actor.profile.dribbleStyleLabelZh} · ${actor.profile.primaryDribblePkgLabelZh}`;
 
-    possessions[evIdx] = {
+    const compiledPos: SpatialPossessionTimeline = {
       eventIndex: ev.index,
       quarter: ev.quarter,
       clockStr: ev.clockStr,
@@ -4326,7 +4741,11 @@ export function compileSpatialMatch(
       releaseRecord: finalRelease,
       cues,
       frames,
+      tacticalFlowId: tacticalFlow.flowId,
+      tacticalFlowLabelZh: tacticalFlow.labelZh,
     };
+    compiledPos.grammarAudit = parsePossessionMotionGrammar(compiledPos);
+    possessions[evIdx] = compiledPos;
 
     totalFrames += frames.length;
   }

@@ -17,6 +17,9 @@ import {
 import { simulateFullGame, type SimCheckpoint } from '@/engine/simEngine';
 import {
   compileSpatialMatch,
+  resolveBlockCallout,
+  resolveRimMakeCallout,
+  resolveShotMakeCallout,
   SPATIAL_BALL_RADIUS,
   SPATIAL_DT,
   SPATIAL_HZ,
@@ -457,5 +460,125 @@ describe('FM-Standard Unified 24Hz Authoritative Spatial Match Engine (Option A 
     expect(minJumpShotGatherFrames).toBeGreaterThanOrEqual(8);
     // 举球至头顶 Set Point，高度清晰超过头顶（≥ 1.95m）
     expect(minOverheadBallY).toBeGreaterThanOrEqual(1.95);
+  });
+
+  it('matches superstar callout banners strictly to actual points/shotStyle/dunk vs layup and audits mismatches', () => {
+    const trae = resolveRealProfile('Trae Young', 'PG', 'p-trae');
+    const curry = resolveRealProfile('Stephen Curry', 'PG', 'p-curry');
+    const giannis = resolveRealProfile('Giannis Antetokounmpo', 'PF', 'p-giannis');
+    const lebron = resolveRealProfile('LeBron James', 'SF', 'p-lebron');
+    const wemby = resolveRealProfile('Victor Wembanyama', 'C', 'p-wemby');
+
+    // 复现用户实测缺陷：特雷·杨 2 分翻身后仰跳投绝不能出现「Logo三分 +2」！
+    const traeFade2 = resolveShotMakeCallout(trae, 2, 4.9, '杨', {
+      isStepback: false,
+      isFadeaway: true,
+      isFloater: false,
+      isPostHook: false,
+    });
+    expect(traeFade2).toContain('翻身后仰跳投');
+    expect(traeFade2).toContain('+2');
+    expect(traeFade2).not.toMatch(/三分|Logo/i);
+
+    // 特雷·杨 2 分抛投应精准触发他的招牌高抛文案（且无三分字样）
+    const traeFloater2 = resolveShotMakeCallout(trae, 2, 2.8, '杨', {
+      isStepback: false,
+      isFadeaway: false,
+      isFloater: true,
+      isPostHook: false,
+    });
+    expect(traeFloater2).toContain('特雷杨招牌高抛打进');
+    expect(traeFloater2).toContain('+2');
+    expect(traeFloater2).not.toMatch(/三分|Logo/i);
+
+    // 特雷·杨 8.5m 真超远三分才允许 Logo 三分；7.5m 常规三分不乱标 Logo
+    const traeLogo3 = resolveShotMakeCallout(trae, 3, 8.5, '杨', {
+      isStepback: false,
+      isFadeaway: false,
+      isFloater: false,
+      isPostHook: false,
+    });
+    expect(traeLogo3).toContain('Logo三分');
+    expect(traeLogo3).toContain('+3');
+
+    const traeNormal3 = resolveShotMakeCallout(trae, 3, 7.5, '杨', {
+      isStepback: false,
+      isFadeaway: false,
+      isFloater: false,
+      isPostHook: false,
+    });
+    expect(traeNormal3).toContain('三分');
+    expect(traeNormal3).not.toContain('Logo');
+
+    // 库里 2 分中投绝不显示「后撤三分 +2」，字母哥 3 分绝不显示「小勾手 +3」
+    const curryMid2 = resolveShotMakeCallout(curry, 2, 4.5, '库里', {
+      isStepback: false,
+      isFadeaway: false,
+      isFloater: false,
+      isPostHook: false,
+    });
+    expect(curryMid2).not.toMatch(/三分|Logo/i);
+    expect(curryMid2).toContain('+2');
+
+    const giannisThree = resolveShotMakeCallout(giannis, 3, 7.6, '字母哥', {
+      isStepback: false,
+      isFadeaway: false,
+      isFloater: false,
+      isPostHook: false,
+    });
+    expect(giannisThree).not.toMatch(/勾手|中投|抛投/);
+    expect(giannisThree).toContain('+3');
+
+    // 詹姆斯上篮绝不显示「战斧劈扣」，库里罕见扣篮绝不显示「高打板挑篮」
+    const lebronLayup = resolveRimMakeCallout(
+      lebron,
+      false,
+      false,
+      'eurostep',
+      'dunk-tomahawk',
+      'layup-scoop',
+      '詹姆斯'
+    );
+    expect(lebronLayup).not.toMatch(/劈扣|暴扣|砸筐/);
+    const curryDunk = resolveRimMakeCallout(
+      curry,
+      true,
+      false,
+      undefined,
+      'dunk-twohand',
+      'layup-scoop',
+      '库里'
+    );
+    expect(curryDunk).not.toMatch(/挑篮|上篮/);
+
+    // 封盖横幅：库里不贴「库里极速三分」，文班保留「文班外星长臂」
+    expect(resolveBlockCallout(curry, '库里')).not.toContain('三分');
+    expect(resolveBlockCallout(wemby, '文班')).toContain('文班外星长臂');
+
+    // 反证审计：若强行往 2 分回合注入「Logo三分 +2」横幅，审计引擎必须立刻检出 SHOT_STYLE_ZONE_MATCH 错误！
+    const league = createInitialLeagueState('WAS');
+    const sim = simulateFullGame(
+      'callout-audit-proof',
+      league.teams.WAS,
+      league.teams.BOS,
+      Object.values(league.players).filter((p) => p.teamId === 'WAS'),
+      Object.values(league.players).filter((p) => p.teamId === 'BOS'),
+      9017
+    );
+    const cleanSpatial = compileSpatialMatch(sim, 'WAS', resolveRealProfile);
+    expect(auditSpatialMatchTimeline(cleanSpatial).anomalies).toHaveLength(0);
+
+    const brokenCallout = structuredClone(cleanSpatial);
+    const twoPtIdx = brokenCallout.syncedSim.events.findIndex(
+      (e) => e.type === 'mid-make' && e.points === 2
+    );
+    expect(twoPtIdx).toBeGreaterThanOrEqual(0);
+    brokenCallout.possessions[twoPtIdx].cues.push({
+      timeSec: 2.0,
+      text: '🌟 招牌绝技 · 特雷杨超远Logo三分！+2',
+      tone: 'gold',
+    });
+    const auditRes = auditSpatialMatchTimeline(brokenCallout);
+    expect(auditRes.anomalies.some((a) => a.rule === 'SHOT_STYLE_ZONE_MATCH')).toBe(true);
   });
 });

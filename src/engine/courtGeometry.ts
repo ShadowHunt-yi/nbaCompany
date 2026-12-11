@@ -377,8 +377,8 @@ export function classifyShotZone14(
 ): ShotZone14Id {
   const hoopX = attackRight ? HOOP_X : -HOOP_X;
   const dx = attackRight ? hoopX - worldX : worldX - hoopX; // >= 0 向半场延伸
-  // 进攻视角左侧为负（面朝篮筐时左手边）
-  const lateral = attackRight ? -worldZ : worldZ;
+  // 进攻视角左侧为负（面朝篮筐时左手边：attackRight 时 +X 方向左手边为 -Z，attackLeft 时 -X 方向左手边为 +Z）
+  const lateral = attackRight ? worldZ : -worldZ;
   const dist = Math.hypot(dx, lateral);
   const isThree = isThreePointWorld(worldX, worldZ, attackRight);
 
@@ -524,18 +524,8 @@ export function buildPlayer14ZoneProfile(player: Pick<Player, 'id' | 'ratings' |
     const baseTemp: HotZoneTemp = player.hotZones[meta.legacyKey] ?? 'neutral';
     const noise = (stableHash(`${player.id}|${id}`) - 0.5) * 6.4;
 
-    // 同一大类内允许左右翼/深浅区有细腻的个体差异，同时保持主热区与模拟引擎一致
-    let temp: HotZoneTemp = baseTemp;
-    if (meta.legacyKey === 'midRange' || meta.legacyKey === 'topArc') {
-      if (baseTemp === 'neutral') {
-        if (noise > 2.3) temp = 'hot';
-        else if (noise < -2.4) temp = 'cold';
-      } else if (baseTemp === 'hot' && noise < -2.6) {
-        temp = 'neutral';
-      } else if (baseTemp === 'cold' && noise > 2.6) {
-        temp = 'neutral';
-      }
-    }
+    // 严格保持 14 分区冷热色温与模拟引擎 player.hotZones[meta.legacyKey] 100% 同源，杜绝 UI 标红热但引擎算冷/中！
+    const temp: HotZoneTemp = baseTemp;
 
     const tempPctDelta = temp === 'hot' ? 4.4 : temp === 'cold' ? -5.1 : 0;
     const skillDelta = id === 'rim' || id === 'paint_non_ra'
@@ -544,7 +534,15 @@ export function buildPlayer14ZoneProfile(player: Pick<Player, 'id' | 'ratings' |
         ? threeDelta
         : shootDelta;
 
-    const rawPct = meta.nbaAvgFgPct + skillDelta + tempPctDelta + noise * 0.55;
+    const seasonOffset =
+      player.stats && player.stats.gp > 0
+        ? meta.isThree && player.stats.tpPct > 0
+          ? (player.stats.tpPct - 36.2) * 0.25
+          : !meta.isThree && player.stats.fgPct > 0
+            ? (player.stats.fgPct - 46.8) * 0.22
+            : 0
+        : 0;
+    const rawPct = meta.nbaAvgFgPct + skillDelta + tempPctDelta + seasonOffset + noise * 0.45;
     const minPct = meta.isThree ? 21.5 : id === 'rim' ? 46.0 : 28.0;
     const maxPct = meta.isThree ? 47.8 : id === 'rim' ? 76.5 : 57.5;
     const fgPct = Number(Math.max(minPct, Math.min(maxPct, rawPct)).toFixed(1));

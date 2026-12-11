@@ -27,6 +27,17 @@ import type {
   SimShotStyle,
 } from './simEngine';
 import type { SpatialMatchTimeline } from './spatialMatchEngine';
+import {
+  GRAMMAR_CONTACT_BIT,
+  parsePossessionMotionGrammar,
+  type PossessionParseNode,
+} from './basketballMotionGrammar';
+import {
+  auditPoseAnatomyBounds,
+  createZeroPose,
+  POSE_KEYS,
+} from '@/features/simcast/rigPoseTypes';
+import { getRegisteredMocapClips } from '@/features/simcast/mocapClipRuntime';
 
 export type AuditRuleId =
   | 'RIM_ACTION_IN_PAINT'
@@ -48,7 +59,11 @@ export type AuditRuleId =
   | 'NO_BACKCOURT_VIOLATION'
   | 'NO_LIVE_BALL_SUBSTITUTION'
   | 'DEAD_BALL_REFEREE_OFFICIATING'
-  | 'FASTBREAK_CONTINUOUS_PROGRESS';
+  | 'FASTBREAK_CONTINUOUS_PROGRESS'
+  | 'GRAMMAR_LEGAL_TRANSITION'
+  | 'CONTACT_GRAPH_HAND_BALL_LOCK'
+  | 'FOOT_LOCK_ZERO_SKATE'
+  | 'MOCAP_POSE_ANATOMY_BOUNDS';
 
 export interface EngineAuditAnomaly {
   id: string;
@@ -201,7 +216,24 @@ export interface DualEngineAuditSummary {
   rapierSubstepHz?: number;
   rapierContactsResolved?: number;
   rapierRimCaroms?: number;
+  /** L2 形式化运动文法与接触图审计指标（24 条硬门禁） */
+  grammarAuditedPossessions?: number;
+  grammarLegalPct?: number;
+  grammarTransitionsTotal?: number;
+  activeMocapClipsCount?: number;
   verdict: 'PASS' | 'FAIL';
+}
+
+export interface GrammarTreeAuditRow {
+  eventIndex: number;
+  quarter: number;
+  clockStr: string;
+  playCall: string;
+  legal: boolean;
+  summaryLine: string;
+  transitionCount: number;
+  activeMocapClips: readonly string[];
+  root: PossessionParseNode;
 }
 
 export interface DualEngineAuditReport {
@@ -215,6 +247,7 @@ export interface DualEngineAuditReport {
   zone14Breakdown: Record<ShotZone14Id, { fga: number; fgm: number; fgPct: number }>;
   simAuditRows: SimPossessionAuditRow[];
   render3DSamples: Render3DFrameSample[];
+  grammarTrees?: GrammarTreeAuditRow[];
   allAnomalies: EngineAuditAnomaly[];
 }
 
@@ -657,11 +690,11 @@ export function audit3DPhysicsContinuity(
         : Math.max(0.016, (cur.timestampMs - prev.timestampMs) / 1000);
     const subSet = new Set(cur.subInPlayerIds ?? []);
 
-    // 若本帧已有实时逐帧检测捕获的瞬移，则避免同帧重复计数
-    const alreadyFlaggedIds = new Set(
+    // 若本帧已有实时逐帧检测捕获的该球员瞬移，则仅对该球员去重（绝不跳过其余 9 名球员！）
+    const alreadyFlaggedPlayerIds = new Set(
       (cur.physicsAnomalies ?? [])
         .filter((a) => a.rule === 'PLAYER_TELEPORT_CONTINUITY')
-        .map((a) => a.id)
+        .map((a) => a.id.split('-').pop() ?? a.id)
     );
     const prevMap = new Map(prev.players.map((pl) => [pl.id, pl]));
     const maxPlayerDisp = Math.max(0.65, 10.6 * dt + 0.55);
@@ -671,7 +704,7 @@ export function audit3DPhysicsContinuity(
       const prevP = prevMap.get(p.id);
       if (!prevP) continue;
       const disp = Math.hypot(p.x - prevP.x, p.z - prevP.z);
-      if (disp > maxPlayerDisp && alreadyFlaggedIds.size === 0) {
+      if (disp > maxPlayerDisp && !alreadyFlaggedPlayerIds.has(p.id)) {
         teleportCount += 1;
         anomalies.push({
           id: `3d-pteleport-${cur.sampleId}-${p.id}`,
@@ -736,6 +769,11 @@ export interface SpatialTimelineAuditResult {
   maxDriftMeters: number;
   anomalies: EngineAuditAnomaly[];
   releaseFrameSamples: Render3DFrameSample[];
+  grammarAuditedPossessions: number;
+  grammarLegalCount: number;
+  grammarTransitionsTotal: number;
+  activeMocapClips: string[];
+  grammarTrees: GrammarTreeAuditRow[];
 }
 
 /**
@@ -767,10 +805,44 @@ export function auditSpatialMatchTimeline(
   let driftSum = 0;
   let maxDriftMeters = 0;
   let sampleSeq = 0;
+  let grammarAuditedPossessions = 0;
+  let grammarLegalCount = 0;
+  let grammarTransitionsTotal = 0;
+  const activeMocapClipsSet = new Set<string>();
+  const grammarTrees: GrammarTreeAuditRow[] = [];
 
-  let prevFramePlayers: Map<string, { x: number; z: number }> | null = null;
+  let prevFramePlayers: Map<string, { x: number; z: number; speed: number }> | null = null;
   let prevBall: { x: number; y: number; z: number } | null = null;
   let prevQuarter = -1;
+
+  // 规则 #24 动捕库静态 36 通道解剖边界全检（若动捕库已加载，逐帧校验所有编译姿态！）
+  const mocapAuditPose = createZeroPose();
+  for (const clip of getRegisteredMocapClips()) {
+    let clipViolReported = false;
+    for (let fi = 0; fi < clip.frameCount && !clipViolReported; fi++) {
+      const base = fi * POSE_KEYS.length;
+      for (let ch = 0; ch < POSE_KEYS.length; ch++) {
+        mocapAuditPose[POSE_KEYS[ch]] = clip.poseQ1000[base + ch] * 0.001;
+      }
+      const viols = auditPoseAnatomyBounds(mocapAuditPose);
+      if (viols.length > 0) {
+        clipViolReported = true;
+        const v0 = viols[0];
+        anomalies.push({
+          id: `mocap-clip-bounds-${clip.id}-f${fi}-${v0.channel}`,
+          severity: 'error',
+          engine: '3d',
+          rule: 'MOCAP_POSE_ANATOMY_BOUNDS',
+          eventIndex: -1,
+          quarter: 0,
+          clockStr: '00:00',
+          message: `动捕切片 ${clip.id} 第 ${fi} 帧通道 ${v0.channel} 超出人体解剖学安全边界`,
+          expected: `[${v0.min}, ${v0.max}]`,
+          actual: `${v0.value.toFixed(3)}`,
+        });
+      }
+    }
+  }
 
   for (let pIdx = 0; pIdx < spatialMatch.possessions.length; pIdx++) {
     const pos = spatialMatch.possessions[pIdx];
@@ -785,6 +857,40 @@ export function auditSpatialMatchTimeline(
       ev.type === 'mid-make' ||
       ev.type === 'two-miss' ||
       ev.type === 'block';
+
+    // === 规则 #21：形式化运动文法 CFG 审计 ===
+    const gAudit = pos.grammarAudit ?? parsePossessionMotionGrammar(pos);
+    grammarAuditedPossessions += 1;
+    if (gAudit.legal) grammarLegalCount += 1;
+    grammarTransitionsTotal += gAudit.transitionCount;
+    for (const cid of gAudit.activeMocapClips) activeMocapClipsSet.add(cid);
+    grammarTrees.push({
+      eventIndex: ev.index,
+      quarter: ev.quarter,
+      clockStr: ev.clockStr,
+      playCall: pos.playCall,
+      legal: gAudit.legal,
+      summaryLine: gAudit.summaryLine,
+      transitionCount: gAudit.transitionCount,
+      activeMocapClips: gAudit.activeMocapClips,
+      root: gAudit.root,
+    });
+    for (let vi = 0; vi < gAudit.violations.length; vi++) {
+      const v = gAudit.violations[vi];
+      anomalies.push({
+        id: `grammar-${ev.index}-${vi}-${v.code}`,
+        severity: 'error',
+        engine: 'cross-engine',
+        rule: 'GRAMMAR_LEGAL_TRANSITION',
+        eventIndex: ev.index,
+        quarter: ev.quarter,
+        clockStr: ev.clockStr,
+        message: `运动文法违规 [${v.code}]：${v.message}`,
+        expected: 'CFG 产生式合法转移（0 二次运球 / 0 缺清线三分 / 0 空位快攻回传）',
+        actual: v.code,
+      });
+    }
+
     if (isFieldGoal) {
       expectedShotCount += 1;
       if (!pos.releaseRecord) {
@@ -803,8 +909,15 @@ export function auditSpatialMatchTimeline(
       }
     }
 
+    let contactWarnLogged = false;
+    let contactErrLogged = false;
+    let skateWarnLogged = false;
+    let skateErrLogged = false;
+    let anatomyErrLogged = false;
+
     for (let fIdx = 0; fIdx < pos.frames.length; fIdx++) {
       const fr = pos.frames[fIdx];
+      const cg = gAudit.frameContactMasks[fIdx] ?? 0;
       totalFramesAudited += 1;
 
       const isContinuous =
@@ -814,9 +927,132 @@ export function auditSpatialMatchTimeline(
         pos.quarter === prevQuarter;
       const subSet = fr.subInPlayerIds ? new Set(fr.subInPlayerIds) : null;
 
+      // 规则 #22：Contact Graph 3D 手球接触锁校验（error 与 warn 独立去重，防止 warn 掩盖后续 error 造成假 PASS！）
+      if (
+        !contactErrLogged &&
+        (fr.ball.mode === 'dribble' || fr.ball.mode === 'hold')
+      ) {
+        if (fr.ball.mode === 'dribble' && (fr.ball.carrierTeam === undefined || fr.ball.carrierSlot === undefined)) {
+          contactErrLogged = true;
+          anomalies.push({
+            id: `cg-handball-nocarr-${ev.index}-${fIdx}`,
+            severity: 'error',
+            engine: '3d',
+            rule: 'CONTACT_GRAPH_HAND_BALL_LOCK',
+            eventIndex: ev.index,
+            quarter: ev.quarter,
+            clockStr: ev.clockStr,
+            message: '运球帧缺失合法持球人绑定（无主持球）',
+            expected: 'carrierTeam & carrierSlot defined',
+            actual: 'undefined',
+          });
+        } else if (
+          (cg & (GRAMMAR_CONTACT_BIT.L_HAND_BALL | GRAMMAR_CONTACT_BIT.R_HAND_BALL)) !== 0 &&
+          fr.ball.carrierTeam !== undefined &&
+          fr.ball.carrierSlot !== undefined
+        ) {
+          const cIdx = (fr.ball.carrierTeam === 'home' ? 0 : 5) + fr.ball.carrierSlot;
+          const carrier = fr.players[cIdx];
+          if (carrier) {
+            const horizReach = Math.hypot(fr.ball.x - carrier.x, fr.ball.z - carrier.z);
+            const maxReachY = 2.85 + Math.max(0, carrier.jumpY);
+            const badY = fr.ball.y < 0.14 || fr.ball.y > maxReachY;
+            if (horizReach > 1.25 || badY) {
+              const isErr = horizReach > 1.45 || badY;
+              if (isErr || !contactWarnLogged) {
+                if (isErr) contactErrLogged = true;
+                else contactWarnLogged = true;
+                anomalies.push({
+                  id: `cg-handball-${ev.index}-${fIdx}`,
+                  severity: isErr ? 'error' : 'warn',
+                  engine: '3d',
+                  rule: 'CONTACT_GRAPH_HAND_BALL_LOCK',
+                  eventIndex: ev.index,
+                  quarter: ev.quarter,
+                  clockStr: ev.clockStr,
+                  message: `Contact Graph 手球接触帧持球人 ${carrier.name} 与篮球 3D 脱节`,
+                  expected: `horizReach <= 1.25m & y in [0.14, ${maxReachY.toFixed(2)}]m`,
+                  actual: `horiz=${horizReach.toFixed(2)}m, y=${fr.ball.y.toFixed(2)}m`,
+                });
+              }
+            }
+          }
+        }
+      }
+
+      // 规则 #24（篮球 + 裁判标量有限性与合理下界校验）
+      if (!anatomyErrLogged) {
+        const ballBad =
+          !Number.isFinite(fr.ball.x) ||
+          !Number.isFinite(fr.ball.y) ||
+          !Number.isFinite(fr.ball.z) ||
+          !Number.isFinite(fr.ball.scaleXZ) ||
+          !Number.isFinite(fr.ball.scaleY) ||
+          fr.ball.y < 0.05;
+        const refBad =
+          fr.referee !== undefined &&
+          (!Number.isFinite(fr.referee.x) ||
+            !Number.isFinite(fr.referee.z) ||
+            !Number.isFinite(fr.referee.facingYaw) ||
+            !Number.isFinite(fr.referee.stridePhase) ||
+            !Number.isFinite(fr.referee.speed));
+        if (ballBad || refBad) {
+          anatomyErrLogged = true;
+          anomalies.push({
+            id: `pose-anatomy-ballref-${ev.index}-${fIdx}`,
+            severity: 'error',
+            engine: '3d',
+            rule: 'MOCAP_POSE_ANATOMY_BOUNDS',
+            eventIndex: ev.index,
+            quarter: ev.quarter,
+            clockStr: ev.clockStr,
+            message: ballBad ? '篮球 3D 状态出现非有限值或穿地板' : '主裁判运动学参数出现非有限值',
+            expected: 'Ball/Referee kinematic scalars finite & ball.y >= 0.05m',
+            actual: ballBad
+              ? `ball=(${fr.ball.x}, ${fr.ball.y}, ${fr.ball.z})`
+              : `ref=(${fr.referee?.x}, ${fr.referee?.z})`,
+          });
+        }
+      }
+
       for (const pl of fr.players) {
         if (pl.speed > maxPlayerSpeedMps) maxPlayerSpeedMps = pl.speed;
         if (pl.jumpY > maxJumpHeightMeters) maxJumpHeightMeters = pl.jumpY;
+
+        // 规则 #24（全员 10 人全部运动学标量有限性与范围边界）
+        if (
+          !anatomyErrLogged &&
+          (!Number.isFinite(pl.x) ||
+            !Number.isFinite(pl.z) ||
+            !Number.isFinite(pl.vx) ||
+            !Number.isFinite(pl.vz) ||
+            !Number.isFinite(pl.speed) ||
+            !Number.isFinite(pl.jumpY) ||
+            pl.jumpY < -0.001 ||
+            !Number.isFinite(pl.facingYaw) ||
+            !Number.isFinite(pl.stridePhase) ||
+            !Number.isFinite(pl.dribblePhase) ||
+            !Number.isFinite(pl.actionPhase) ||
+            pl.actionPhase < -0.001 ||
+            pl.actionPhase > 1.001 ||
+            !Number.isFinite(pl.ikBlend) ||
+            pl.ikBlend < -0.001 ||
+            pl.ikBlend > 1.001)
+        ) {
+          anatomyErrLogged = true;
+          anomalies.push({
+            id: `pose-anatomy-nan-${ev.index}-${fIdx}-${pl.playerId}`,
+            severity: 'error',
+            engine: '3d',
+            rule: 'MOCAP_POSE_ANATOMY_BOUNDS',
+            eventIndex: ev.index,
+            quarter: ev.quarter,
+            clockStr: ev.clockStr,
+            message: `球员 ${pl.name} 运动学姿态参数越界或出现非有限值`,
+            expected: 'All kinematic scalars finite, jumpY>=0, actionPhase/ikBlend in [0,1]',
+            actual: `x=${pl.x}, z=${pl.z}, jumpY=${pl.jumpY}, phase=${pl.actionPhase}, ik=${pl.ikBlend}`,
+          });
+        }
 
         if (Math.abs(pl.x) > HALF_LENGTH + 0.5 || Math.abs(pl.z) > HALF_WIDTH + 0.5) {
           anomalies.push({
@@ -880,6 +1116,32 @@ export function auditSpatialMatchTimeline(
                 actual: `(${prevP.x.toFixed(2)},${prevP.z.toFixed(2)}) -> (${pl.x.toFixed(2)},${pl.z.toFixed(2)})`,
               });
             }
+            // 规则 #23：全员 10 人双脚触地静止零滑步门禁（error 与 warn 独立去重，防止 warn 掩盖后续 error！）
+            if (
+              !skateErrLogged &&
+              pl.jumpY <= 0.04 &&
+              pl.speed < 0.45 &&
+              prevP.speed < 0.45 &&
+              disp > 0.06
+            ) {
+              const isErr = disp > 0.14;
+              if (isErr || !skateWarnLogged) {
+                if (isErr) skateErrLogged = true;
+                else skateWarnLogged = true;
+                anomalies.push({
+                  id: `foot-skate-${ev.index}-${fIdx}-${pl.playerId}`,
+                  severity: isErr ? 'error' : 'warn',
+                  engine: '3d',
+                  rule: 'FOOT_LOCK_ZERO_SKATE',
+                  eventIndex: ev.index,
+                  quarter: ev.quarter,
+                  clockStr: ev.clockStr,
+                  message: `双脚锁地静止帧检测到支撑脚水平滑步（${pl.name}）`,
+                  expected: 'disp <= 0.06m (stationary grounded)',
+                  actual: `${disp.toFixed(3)}m`,
+                });
+              }
+            }
           }
         }
       }
@@ -907,7 +1169,9 @@ export function auditSpatialMatchTimeline(
         }
       }
 
-      prevFramePlayers = new Map(fr.players.map((pl) => [pl.playerId, { x: pl.x, z: pl.z }]));
+      prevFramePlayers = new Map(
+        fr.players.map((pl) => [pl.playerId, { x: pl.x, z: pl.z, speed: pl.speed }])
+      );
       prevBall = { x: fr.ball.x, y: fr.ball.y, z: fr.ball.z };
       prevQuarter = pos.quarter;
     }
@@ -1051,6 +1315,79 @@ export function auditSpatialMatchTimeline(
       }
     }
 
+    // 校验 3D 得分播报横幅与实际回合分值/终结方式 100% 语义一致（严禁出现「2分球写 Logo三分 +2」或「上篮写暴扣」！）
+    for (let ci = 0; ci < pos.cues.length; ci++) {
+      const cueTxt = pos.cues[ci].text;
+      // 仅审查投篮/终结得分横幅（跳过罚球提示、运球晃飞与偏出提示）
+      const isShotMakeBanner =
+        (/\+[23](?:\b|[^0-9])/.test(cueTxt) || cueTxt.includes('招牌绝技')) &&
+        !cueTxt.includes('罚') &&
+        !cueTxt.includes('偏出') &&
+        !cueTxt.includes('晃飞');
+      if (!isShotMakeBanner) continue;
+
+      const claimsThree = /三分|Logo|3分/i.test(cueTxt);
+      const claimsTwoOnly = /中投|中距离|抛投|高抛|勾手|舔篮|挑篮|上篮|反篮|放篮|暴扣|劈扣|隔扣|扣篮|补扣|炸筐|灌篮|挂筐|砸筐/.test(cueTxt);
+      const claimsDunk = /暴扣|劈扣|隔扣|扣篮|补扣|炸筐|灌篮|挂筐|砸筐/.test(cueTxt);
+      const claimsLayup = /挑篮|上篮|反篮|放篮|舔篮/.test(cueTxt);
+      const claimsPlus3 = /\+3(?:\b|[^0-9])/.test(cueTxt);
+      const claimsPlus2 = /\+2(?:\b|[^0-9])/.test(cueTxt);
+
+      if ((claimsThree || claimsPlus3) && ev.points !== 3) {
+        anomalies.push({
+          id: `spatial-cue-3pt-mismatch-${ev.index}-${ci}`,
+          severity: 'error',
+          engine: 'cross-engine',
+          rule: 'SHOT_STYLE_ZONE_MATCH',
+          eventIndex: ev.index,
+          quarter: ev.quarter,
+          clockStr: ev.clockStr,
+          message: `3D 播报横幅语义与实际得分冲突：非三分回合却展示了三分/Logo文案（"${cueTxt}"）！`,
+          expected: `ev.points === 3`,
+          actual: `ev.type=${ev.type}, ev.points=${ev.points}, cue="${cueTxt}"`,
+        });
+      } else if ((claimsTwoOnly && ev.points === 3) || (claimsPlus2 && ev.points !== 2)) {
+        anomalies.push({
+          id: `spatial-cue-2pt-mismatch-${ev.index}-${ci}`,
+          severity: 'error',
+          engine: 'cross-engine',
+          rule: 'SHOT_STYLE_ZONE_MATCH',
+          eventIndex: ev.index,
+          quarter: ev.quarter,
+          clockStr: ev.clockStr,
+          message: `3D 播报横幅语义与实际得分冲突：文案（"${cueTxt}"）与实际得分 +${ev.points} 不一致！`,
+          expected: `ev.points === 2`,
+          actual: `ev.type=${ev.type}, ev.points=${ev.points}, cue="${cueTxt}"`,
+        });
+      } else if (claimsDunk && ev.type !== 'dunk') {
+        anomalies.push({
+          id: `spatial-cue-dunk-mismatch-${ev.index}-${ci}`,
+          severity: 'error',
+          engine: 'cross-engine',
+          rule: 'SHOT_STYLE_ZONE_MATCH',
+          eventIndex: ev.index,
+          quarter: ev.quarter,
+          clockStr: ev.clockStr,
+          message: `3D 播报横幅语义冲突：非扣篮回合（${ev.type}）却展示了扣篮文案（"${cueTxt}"）！`,
+          expected: `ev.type === 'dunk'`,
+          actual: `ev.type=${ev.type}, cue="${cueTxt}"`,
+        });
+      } else if (claimsLayup && ev.type === 'dunk') {
+        anomalies.push({
+          id: `spatial-cue-layup-mismatch-${ev.index}-${ci}`,
+          severity: 'error',
+          engine: 'cross-engine',
+          rule: 'SHOT_STYLE_ZONE_MATCH',
+          eventIndex: ev.index,
+          quarter: ev.quarter,
+          clockStr: ev.clockStr,
+          message: `3D 播报横幅语义冲突：扣篮回合却展示了上篮/挑篮文案（"${cueTxt}"）！`,
+          expected: `ev.type !== 'dunk'`,
+          actual: `ev.type=${ev.type}, cue="${cueTxt}"`,
+        });
+      }
+    }
+
     // 100% 强制审查本次出手释放记录
     if (pos.releaseRecord) {
       const rel = pos.releaseRecord;
@@ -1072,7 +1409,6 @@ export function auditSpatialMatchTimeline(
       const relFrame = pos.frames[Math.min(pos.frames.length - 1, rel.frameIndex)];
       if (relFrame) {
         const playersFrame: Render3DPlayerFrame[] = relFrame.players.map((pl) => {
-          const isOff = pl.teamSide === (pos.offenseIsHome ? 'home' : 'away');
           return {
             id: pl.playerId,
             name: pl.englishName || pl.name,
@@ -1087,8 +1423,9 @@ export function auditSpatialMatchTimeline(
             speed: pl.speed,
             action: pl.action,
             ikMode: pl.ikMode,
+            // 攻防双方统一量测至本回合进攻篮筐的距离（修复防守人误测对面 25m 篮筐的 Bug！）
             distToHoop: Number(
-              distanceToHoopMeters(pl.x, pl.z, isOff ? pos.offenseIsHome : !pos.offenseIsHome).toFixed(2)
+              distanceToHoopMeters(pl.x, pl.z, pos.offenseIsHome).toFixed(2)
             ),
           };
         });
@@ -1150,6 +1487,11 @@ export function auditSpatialMatchTimeline(
     maxDriftMeters: Number(maxDriftMeters.toFixed(2)),
     anomalies,
     releaseFrameSamples,
+    grammarAuditedPossessions,
+    grammarLegalCount,
+    grammarTransitionsTotal,
+    activeMocapClips: Array.from(activeMocapClipsSet),
+    grammarTrees,
   };
 }
 
@@ -1233,14 +1575,22 @@ export function buildDualEngineAuditReport(
   const spatialAudit = spatialMatch ? auditSpatialMatchTimeline(spatialMatch) : null;
   const releaseSamples = render3DSamples.filter((s) => s.releaseAudit !== undefined);
   const physicsAudit = audit3DPhysicsContinuity(render3DSamples);
-  const render3DAnomaliesList = [
+  const rawRender3DAnomalies = [
     ...(spatialAudit ? spatialAudit.anomalies : []),
     ...releaseSamples.flatMap((s) => s.releaseAudit!.anomalies),
     ...render3DSamples.flatMap((s) => s.boundsAnomalies),
     ...physicsAudit.anomalies,
   ];
+  // 按异常 id 去重，杜绝 spatialAudit 与 live render3DSamples 同一出手异常重复计数及重复 React key！
+  const seenAnomalyIds = new Set<string>();
+  const render3DAnomaliesList: EngineAuditAnomaly[] = [];
+  for (const an of rawRender3DAnomalies) {
+    if (seenAnomalyIds.has(an.id)) continue;
+    seenAnomalyIds.add(an.id);
+    render3DAnomaliesList.push(an);
+  }
 
-  // 当存在权威 20Hz 时间轴时，将全量 100% 权威出手释放帧合并进 3D 展示采样流（零漏审！）
+  // 当存在权威 24Hz 时间轴时，将全量 100% 权威出手释放帧合并进 3D 展示采样流（零漏审！）
   const mergedRenderSamples =
     spatialAudit && spatialAudit.releaseFrameSamples.length > 0
       ? [
@@ -1254,12 +1604,10 @@ export function buildDualEngineAuditReport(
         ]
       : render3DSamples;
 
-  const allDrifts = spatialAudit
-    ? [
-        ...spatialAudit.releaseFrameSamples.map((s) => s.releaseAudit!.driftMeters),
-        ...releaseSamples.map((s) => s.releaseAudit!.driftMeters),
-      ]
-    : releaseSamples.map((s) => s.releaseAudit!.driftMeters);
+  const allDrifts =
+    spatialAudit && spatialAudit.releaseFrameSamples.length > 0
+      ? spatialAudit.releaseFrameSamples.map((s) => s.releaseAudit!.driftMeters)
+      : releaseSamples.map((s) => s.releaseAudit!.driftMeters);
   const meanDrift =
     allDrifts.length > 0
       ? Number((allDrifts.reduce((a, b) => a + b, 0) / allDrifts.length).toFixed(2))
@@ -1277,7 +1625,9 @@ export function buildDualEngineAuditReport(
     physicsAudit.maxJumpHeightMeters,
     spatialAudit?.maxJumpHeightMeters ?? 0
   );
-  const totalTeleports = physicsAudit.teleportCount + (spatialAudit?.teleportCount ?? 0);
+  const totalTeleports = spatialAudit
+    ? Math.max(spatialAudit.teleportCount, physicsAudit.teleportCount)
+    : physicsAudit.teleportCount;
 
   return {
     schemaVersion: '2.0',
@@ -1318,11 +1668,21 @@ export function buildDualEngineAuditReport(
       rapierSubstepHz: spatialMatch?.physicsTelemetry.substepHz,
       rapierContactsResolved: spatialMatch?.physicsTelemetry.capsuleContactsResolved,
       rapierRimCaroms: spatialMatch?.physicsTelemetry.rimCaromsSimulated,
+      grammarAuditedPossessions: spatialAudit?.grammarAuditedPossessions,
+      grammarLegalPct:
+        spatialAudit && spatialAudit.grammarAuditedPossessions > 0
+          ? Number(
+              ((spatialAudit.grammarLegalCount / spatialAudit.grammarAuditedPossessions) * 100).toFixed(1)
+            )
+          : undefined,
+      grammarTransitionsTotal: spatialAudit?.grammarTransitionsTotal,
+      activeMocapClipsCount: spatialAudit?.activeMocapClips.length,
       verdict: errorCount === 0 ? 'PASS' : 'FAIL',
     },
     zone14Breakdown,
     simAuditRows,
     render3DSamples: mergedRenderSamples,
+    grammarTrees: spatialAudit?.grammarTrees,
     allAnomalies,
   };
 }
@@ -1338,8 +1698,8 @@ export function exportAuditReportJson(report: DualEngineAuditReport): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-/** 导出流式 JSONL（每行一条回合或 3D 采样帧记录，便于 Python / DuckDB / BI 外部批量审计） */
-export function exportAuditReportJsonl(report: DualEngineAuditReport): void {
+/** 序列化完整流式 JSONL（含 header / zone14_breakdown / sim_possession / render_3d_frame / grammar_tree / anomaly） */
+export function serializeAuditReportJsonl(report: DualEngineAuditReport): string {
   const lines: string[] = [
     JSON.stringify({
       recordType: 'header',
@@ -1351,10 +1711,21 @@ export function exportAuditReportJsonl(report: DualEngineAuditReport): void {
       finalScore: report.finalScore,
       summary: report.summary,
     }),
+    JSON.stringify({
+      recordType: 'zone14_breakdown',
+      zones: report.zone14Breakdown,
+    }),
     ...report.simAuditRows.map((row) => JSON.stringify({ recordType: 'sim_possession', ...row })),
     ...report.render3DSamples.map((s) => JSON.stringify({ recordType: 'render_3d_frame', ...s })),
+    ...(report.grammarTrees ?? []).map((gt) => JSON.stringify({ recordType: 'grammar_tree', ...gt })),
+    ...report.allAnomalies.map((an) => JSON.stringify({ recordType: 'anomaly', ...an })),
   ];
-  const blob = new Blob([lines.join('\n') + '\n'], { type: 'application/x-ndjson' });
+  return lines.join('\n') + '\n';
+}
+
+/** 导出流式 JSONL（每行一条完整审计记录，便于 Python / DuckDB / BI 外部批量审计） */
+export function exportAuditReportJsonl(report: DualEngineAuditReport): void {
+  const blob = new Blob([serializeAuditReportJsonl(report)], { type: 'application/x-ndjson' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;

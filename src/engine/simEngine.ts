@@ -434,19 +434,22 @@ export function simulateFullGame(
   const homeOffCounter = evaluateMatchupCounter(homeTeam, awayTeam);
   const awayOffCounter = evaluateMatchupCounter(awayTeam, homeTeam);
 
-  // 构建可出战阵容（伤停不可出战球员自动剔除，同时保留第 11–18 人 deepBench 应对极端犯满/伤停）
+  // 构建可出战阵容（伤停不可出战与下放 G-League 球员自动剔除，同时保留第 11–18 人 deepBench 应对极端犯满/伤停）
   const buildActiveRotation = (roster: Player[], report: LineupTacticsReport, team: Team) => {
     const starterIds = new Set(report.starters.map((s) => s.player?.id).filter(Boolean));
     const starters = report.starters.map((s) => s.player).filter((p): p is Player => Boolean(p));
     const healthyBenchSorted = roster
-      .filter((p) => !starterIds.has(p.id) && (!p.injury || p.injury.playable))
+      .filter((p) => !starterIds.has(p.id) && !p.inGLeague && (!p.injury || p.injury.playable))
       .sort(
         (a, b) =>
           (team.tactics.rotationMinutes[b.id] ?? 0) - (team.tactics.rotationMinutes[a.id] ?? 0) ||
           b.ovr - a.ovr
       );
+    const emergencyGLeague = roster
+      .filter((p) => !starterIds.has(p.id) && p.inGLeague && (!p.injury || p.injury.playable))
+      .sort((a, b) => b.ovr - a.ovr);
     const bench = healthyBenchSorted.slice(0, 5);
-    const deepBench = healthyBenchSorted.slice(5);
+    const deepBench = [...healthyBenchSorted.slice(5), ...emergencyGLeague];
     const all = [...starters, ...bench];
     const fullPool = [...all, ...deepBench];
     return { starters, bench, deepBench, all, fullPool };
@@ -750,7 +753,8 @@ export function simulateFullGame(
       (quarter === 1 && secLeft > 390) ||
       (quarter === 3 && secLeft > 390)
     ) {
-      const five = rot.starters.filter((p) => isEligible(p) && (honorStartersNow || !isInFoulTrouble(p)));
+      // 即使暂停点名首发，也尊重常规时段犯规保护，避免刚换上犯规麻烦主力 12 秒后又立刻被换下形成乒乓抖动
+      const five = rot.starters.filter((p) => isEligible(p) && !isInFoulTrouble(p));
       for (const b of rot.bench) {
         if (five.length >= 5) break;
         if (isEligible(b) && !isInFoulTrouble(b) && !five.some((x) => x.id === b.id)) five.push(b);
@@ -975,8 +979,12 @@ export function simulateFullGame(
     let awayQuarterFouls = isResumingSameQuarter
       ? (events[events.length - 1].awayQuarterFouls ?? 0)
       : 0;
-    // 节间休息略微回落势头（模拟节间布置暂停效果）
-    if (!checkpoint || quarter !== checkpoint.quarter) {
+    // 节间休息略微回落势头（若已在暂停断点刚衰减过势头且恰好跨节，则不重复双倍衰减）
+    if (
+      !checkpoint ||
+      (quarter !== checkpoint.quarter &&
+        !(checkpoint.dampenMomentumOnTimeout && quarter === checkpoint.quarter + 1 && checkpoint.secondsRemaining <= 4))
+    ) {
       momentum = Math.round(momentum * 0.45);
     }
     // 追踪上一回合结局与权威球坐标，驱动下一回合的真实空间连续衔接（底线发球 / 后场板快攻 / 前场板二次进攻 / 生断反击）
@@ -1036,30 +1044,52 @@ export function simulateFullGame(
       isResumingSameQuarter && events.length > 0 && events[events.length - 1].type === 'injury'
     );
 
-    while (secLeft > 4) {
+    while (secLeft > 0) {
       const preHomeScore = homeScore;
       const preAwayScore = awayScore;
       const shotClockStart: 24 | 14 =
         prevTransition.type === 'after-oreb' ? eraRules.orbShotClockSeconds : 24;
-      const rawElapsed = Math.round((11 + rand() * 7.5) * paceMultiplier);
+
+      // 先判定是否触发末节故意犯规战术（必须在扣表前判定，以便 2–4 秒内立刻犯规冻结停表！）
+      const defTeamPrelim = homeHasBall ? awayTeam : homeTeam;
+      const defTrailingPrelim =
+        defTeamPrelim.id === homeTeam.id ? awayScore - homeScore : homeScore - awayScore;
+      const triggerIntentionalFoul =
+        Boolean(intentionalFoulTeamId && defTeamPrelim.id === intentionalFoulTeamId) &&
+        quarter >= 4 &&
+        secLeft <= 90 &&
+        defTrailingPrelim >= 1 &&
+        defTrailingPrelim <= 9;
+
+      const rawElapsed = triggerIntentionalFoul
+        ? Math.round(2 + rand() * 2)
+        : secLeft <= 4
+          ? secLeft
+          : Math.round((11 + rand() * 7.5) * paceMultiplier);
       const unclampedElapsed =
-        shotClockStart === 14 ? Math.max(4, Math.min(13, Math.round(rawElapsed * 0.68))) : rawElapsed;
+        triggerIntentionalFoul || secLeft <= 4
+          ? rawElapsed
+          : shotClockStart === 14
+            ? Math.max(4, Math.min(13, Math.round(rawElapsed * 0.68)))
+            : rawElapsed;
       const elapsed = Math.min(secLeft, Math.max(1, unclampedElapsed));
       secLeft = Math.max(0, secLeft - elapsed);
       const shotClockRemaining =
-        secLeft <= 0 ? 0 : Math.max(1, shotClockStart - Math.min(shotClockStart - 1, elapsed));
+        secLeft <= 0
+          ? 0
+          : Math.min(secLeft, Math.max(1, shotClockStart - Math.min(shotClockStart - 1, elapsed)));
 
       // Hawkes 互激势头自然指数衰减（半衰期 ~21 秒，防止极端 30-0 雪球，自然涌现 10-0 ~ 18-0 真实 NBA 攻击波）
       momentum *= Math.exp(-0.032 * elapsed);
 
       const isClutch = quarter >= 4 && secLeft <= 150 && Math.abs(homeScore - awayScore) <= 7;
+      const wasQuarterFirst = isQuarterFirstPoss;
       const forceTimeoutCheck = pendingTimeoutSubCheck;
       pendingTimeoutSubCheck = false;
-      if (forceTimeoutCheck) {
-        // 球队叫暂停后立即转入死球边线发球（ATO），不再沿用上一回合的活球抢板/生断转换态
+      if (forceTimeoutCheck && !wasQuarterFirst) {
+        // 球队叫暂停后立即转入死球边线发球（ATO），不再沿用上一回合的活球抢板/生断转换态（开节跳球/开节发球保持原状！）
         prevTransition = { type: 'after-tov', ballX: prevTransition.ballX, ballY: prevTransition.ballY };
       }
-      const wasQuarterFirst = isQuarterFirstPoss;
       // NBA Official Rule No. 3：仅开节、暂停、犯规罚球命中/界外失误/伤病死球、或常规时段进球后官方电视暂停允许换人，严禁活球（生断/抢板/盖帽）换人！
       const isLiveBallTransition =
         prevTransition.type === 'after-steal' ||
@@ -1128,14 +1158,14 @@ export function simulateFullGame(
                   : undefined;
       prevWasInjury = false;
 
-      // 修复攻防体能消耗方向：进攻方打七秒快打/防守方打全场紧逼都会真实消耗自身与对手体能
+      // 攻防作用域精准拆分：七秒快打仅消耗进攻方体能，全场紧逼仅消耗防守方体能！
       const homeDrainMod =
-        (homeTeam.tactics.offenseScheme === 'seven-seconds' ? 1.09 : 1.0) *
-        (homeTeam.tactics.defenseFocus === 'full-court-press' ? 1.12 : 1.0) *
+        (homeHasBall && homeTeam.tactics.offenseScheme === 'seven-seconds' ? 1.09 : 1.0) *
+        (!homeHasBall && homeTeam.tactics.defenseFocus === 'full-court-press' ? 1.12 : 1.0) *
         (homeHasBall ? homeOffCounter.staminaDrainMod : awayOffCounter.staminaDrainMod);
       const awayDrainMod =
-        (awayTeam.tactics.offenseScheme === 'seven-seconds' ? 1.09 : 1.0) *
-        (awayTeam.tactics.defenseFocus === 'full-court-press' ? 1.12 : 1.0) *
+        (!homeHasBall && awayTeam.tactics.offenseScheme === 'seven-seconds' ? 1.09 : 1.0) *
+        (homeHasBall && awayTeam.tactics.defenseFocus === 'full-court-press' ? 1.12 : 1.0) *
         (homeHasBall ? homeOffCounter.staminaDrainMod : awayOffCounter.staminaDrainMod);
       updateStaminaForTick(homeRot.fullPool, homeFive, elapsed, homeDrainMod);
       updateStaminaForTick(awayRot.fullPool, awayFive, elapsed, awayDrainMod);
@@ -1150,12 +1180,22 @@ export function simulateFullGame(
       const defReport = homeHasBall ? awayTacticsReport : homeTacticsReport;
       const counter = homeHasBall ? homeOffCounter : awayOffCounter;
 
-      const hasLockerLeader = activeOff.some((p) => p.traits.some((t) => t.id === 'locker_leader'));
+      const lockerLeaderCanon = resolveCanonicalBadgeId('locker_leader');
+      const clutchCanon = resolveCanonicalBadgeId('clutch');
+      const hasLockerLeader = activeOff.some((p) =>
+        p.traits.some((t) => resolveCanonicalBadgeId(t.id) === lockerLeaderCanon)
+      );
 
-      // 精准定位在场最高 OVR 核心球星（修复 feed-star 错喂给 PG 的 Bug！）
+      // 读取本回合生效的暂停后 ATO 专项战术（在选出手人/对位防守人之前即生效，且回合结束必清防泄漏！）
+      const activeAtoNow =
+        pendingAtoPlay && (!atoTeamId || atoTeamId === offTeam.id) ? pendingAtoPlay : null;
+      if (activeAtoNow) pendingAtoPlay = null;
+      const atoAccuracyBonus = activeAtoNow ? 0.036 : 0;
+
+      // 精准定位在场最高 OVR 核心球星（修复 feed-star / iso-star 错喂给非核心的 Bug！）
       const offStarId = activeOff.reduce((b, c) => (c.ovr > b.ovr ? c : b), activeOff[0])?.id;
 
-      // 球权分配（结合能力值 + 进攻专注“喂球头号核心” + 生断快攻 1打0 一条龙真实球商！）
+      // 球权分配（结合能力值 + ATO 专项点名 + 进攻专注“喂球头号核心” + 生断快攻 1打0 一条龙真实球商！）
       const stealerOnOffNow =
         prevTransition.type === 'after-steal' && prevTransition.triggerPlayerId
           ? activeOff.find((p) => p.id === prevTransition.triggerPlayerId)
@@ -1164,7 +1204,15 @@ export function simulateFullGame(
         const effOvr = p.ovr - (p.injury?.ovrPenalty ?? 0);
         let w = Math.pow(Math.max(1, effOvr - 65), 1.65);
         if (offTeam.tactics.offenseFocus === 'feed-star' && p.id === offStarId) w *= 1.55;
-        if (isClutch && p.traits.some((t) => t.id === 'clutch')) w *= 1.35;
+        if (isClutch && p.traits.some((t) => resolveCanonicalBadgeId(t.id) === clutchCanon)) w *= 1.35;
+        if (activeAtoNow === 'iso-star' && p.id === offStarId) w *= 6.0;
+        if (activeAtoNow === 'elevator-three') w *= Math.pow(Math.max(40, p.ratings.shooting) / 72, 3.2);
+        if (activeAtoNow === 'post-seal') {
+          w *= (p.position === 'C' || p.position === 'PF' ? 3.5 : 0.45) * (p.ratings.finishing / 75);
+        }
+        if (activeAtoNow === 'pnr-mismatch' && (p.position === 'PG' || p.position === 'SG' || p.id === offStarId)) {
+          w *= 2.4;
+        }
         // 真实 NBA 抢断反击：抢断者本人大概率 1打0 一条龙高速直冲篮筐终结，杜绝无故减速等队友！
         if (stealerOnOffNow && p.id === stealerOnOffNow.id) {
           w *= p.position === 'C' ? 1.8 : 3.6;
@@ -1172,7 +1220,10 @@ export function simulateFullGame(
         return w;
       });
 
-      const shooter = pickWeighted(activeOff, usageWeights, rand);
+      const shooter =
+        activeAtoNow === 'iso-star'
+          ? (activeOff.find((p) => p.id === offStarId) ?? pickWeighted(activeOff, usageWeights, rand))
+          : pickWeighted(activeOff, usageWeights, rand);
       const passerPool = activeOff.filter((p) => p.id !== shooter.id);
       // 若抢断后由前场领跑队友终结（2打1），传球助攻人严格锁定为抢断者本人（绝不出现三人无效倒手！）
       const passer =
@@ -1185,15 +1236,21 @@ export function simulateFullGame(
                 rand
               )
             : shooter;
-      // 防守对位指派逻辑（NBA 2K27 Defensive Matchups）：若防守方指派大闸锁防对方头号巨星
+      // 防守对位指派逻辑（NBA 2K27 Defensive Matchups + ATO 挡拆点名弱环）
       const isOffStarShooting = shooter.id === offStarId;
       const designatedStopper = defTeam.tactics.defensiveMatchup?.stopperId
         ? activeDef.find((p) => p.id === defTeam.tactics.defensiveMatchup.stopperId)
         : undefined;
+      const weakestDefender = activeDef.reduce(
+        (weak, cur) => (cur.ratings.defense < weak.ratings.defense ? cur : weak),
+        activeDef[0]
+      );
       const defender =
-        isOffStarShooting && designatedStopper
-          ? designatedStopper
-          : activeDef[Math.floor(rand() * activeDef.length)] ?? activeDef[0];
+        activeAtoNow === 'pnr-mismatch'
+          ? weakestDefender
+          : isOffStarShooting && designatedStopper
+            ? designatedStopper
+            : activeDef[Math.floor(rand() * activeDef.length)] ?? activeDef[0];
       const doubleStarActive =
         Boolean(defTeam.tactics.defensiveMatchup?.doubleTeamStar) && isOffStarShooting;
       const doubleTeamPenalty = doubleStarActive ? 0.045 : 0;
@@ -1234,6 +1291,20 @@ export function simulateFullGame(
           teamId: shooter.teamId,
           injury: newInj,
         });
+        const injStartX = prevTransition.ballX ?? (homeHasBall ? 18 : 82);
+        const injOutletX =
+          prevTransition.type === 'after-oreb'
+            ? homeHasBall
+              ? Math.max(58, injStartX)
+              : Math.min(42, injStartX)
+            : prevTransition.type === 'after-steal'
+              ? homeHasBall
+                ? Math.max(injStartX, 54)
+                : Math.min(injStartX, 46)
+              : homeHasBall
+                ? Math.max(injStartX, 52)
+                : Math.min(injStartX, 48);
+
         events.push({
           index: eventIdx++,
           quarter,
@@ -1272,9 +1343,9 @@ export function simulateFullGame(
           shotClockStart,
           shotClockRemaining,
           activeTakeovers: buildActiveTakeoversList(homeFive, awayFive),
-          startCourtX: prevTransition.ballX ?? (homeHasBall ? 18 : 82),
+          startCourtX: injStartX,
           startCourtY: prevTransition.ballY ?? 50,
-          outletCourtX: homeHasBall ? 48 : 52,
+          outletCourtX: injOutletX,
           outletCourtY: 50,
           endCourtX: homeHasBall ? 76 : 24,
           endCourtY: 92,
@@ -1330,7 +1401,8 @@ export function simulateFullGame(
         (p) => (takeoverLeft[p.id] ?? 0) > 0 && getTakeoverProfile(p).category === 'playmaking'
       );
 
-      // 1. 失误与抢断检定（护球宗师 / 铁腕控球 / 空中救球 / 全能视野 + Hawkes 势头 + 2K27 Takeover）
+      // 1. 失误与抢断检定（先将检定徽章暂存至 tovBadges，仅当真正发生抢断/失误时才写入 triggeredBadges，杜绝投篮回合冒出死亡缠绕/手套徽章！）
+      const tovBadges: TriggeredBadgeTag[] = [];
       let tovRate =
         0.108 -
         (shooter.ratings.playmaking - 78) * 0.0012 +
@@ -1339,16 +1411,18 @@ export function simulateFullGame(
         (defTakeoverLock ? 0.022 : 0) -
         (floorMaestroTakeover ? 0.018 : 0) +
         effectiveFatiguePenalty * 0.35;
-      tovRate -= getBadgeBonus(shooter, 'unpluckable', 0.022, triggeredBadges);
-      tovRate -= getBadgeBonus(shooter, 'floor_general', 0.012, triggeredBadges);
-      tovRate -= getBadgeBonus(shooter, 'strong_handle', 0.01, triggeredBadges);
-      tovRate -= getBadgeBonus(passer, 'versatile_visionary', 0.01, triggeredBadges);
+      tovRate -= getBadgeBonus(shooter, 'unpluckable', 0.022, tovBadges);
+      tovRate -= getBadgeBonus(shooter, 'floor_general', 0.012, tovBadges);
+      tovRate -= getBadgeBonus(shooter, 'strong_handle', 0.01, tovBadges);
+      tovRate -= getBadgeBonus(passer, 'versatile_visionary', 0.01, tovBadges);
       if (doubleTeamPenalty > 0) {
-        tovRate -= getBadgeBonus(shooter, 'bail_out', 0.022, triggeredBadges);
+        // 双人包夹超巨显著提升压迫失误率（空中救球徽章仅抵消其中一部分，即使传奇空中救球仍净增失误风险！）
+        tovRate += 0.032;
+        tovRate -= getBadgeBonus(shooter, 'bail_out', 0.022, tovBadges);
       }
-      tovRate += getBadgeBonus(defender, 'lockdown', 0.018, triggeredBadges);
-      tovRate += getBadgeBonus(defender, 'glove', 0.015, triggeredBadges);
-      tovRate += getBadgeBonus(defender, 'interceptor', 0.012, triggeredBadges);
+      tovRate += getBadgeBonus(defender, 'lockdown', 0.018, tovBadges);
+      tovRate += getBadgeBonus(defender, 'glove', 0.015, tovBadges);
+      tovRate += getBadgeBonus(defender, 'interceptor', 0.012, tovBadges);
       tovRate = Math.max(0.04, Math.min(0.24, tovRate));
 
       let playType: SimPlayType = 'two-miss';
@@ -1378,7 +1452,10 @@ export function simulateFullGame(
       let commentary = '';
       let isHighlight = false;
 
-      if (rand() < tovRate) {
+      if (!triggerIntentionalFoul && rand() < tovRate) {
+        for (const tb of tovBadges) {
+          if (!triggeredBadges.some((b) => b.id === tb.id)) triggeredBadges.push(tb);
+        }
         const isSteal = rand() < 0.64;
         playType = isSteal ? 'steal' : 'turnover';
         defenderName = defender.name;
@@ -1394,11 +1471,6 @@ export function simulateFullGame(
         }
       } else {
         // 2. 出手区域选择（结合球员倾向 + 进攻体系 + 进攻专注 + NBA 2K 时代三分规则缩放 + ATO 暂停专项战术）
-        const activeAtoNow =
-          pendingAtoPlay && (!atoTeamId || atoTeamId === offTeam.id) ? pendingAtoPlay : null;
-        if (activeAtoNow) pendingAtoPlay = null;
-        const atoAccuracyBonus = activeAtoNow ? 0.036 : 0;
-
         const shooterThreeBias = shooter.tendencies.threePtPct / 100;
         let threeShare =
           shooterThreeBias * 0.44 +
@@ -1417,16 +1489,8 @@ export function simulateFullGame(
         else if (activeAtoNow === 'post-seal') threeShare = 0.04;
         threeShare = Math.max(0.04, Math.min(0.88, threeShare));
 
-        // 故意犯规战术（末节/加时最后 90 秒内落后 1–9 分，防守方立即执行战术犯规停表）
-        const defTrailingBy = defTeam.id === homeTeam.id ? awayScore - homeScore : homeScore - awayScore;
-        const triggerIntentionalFoul =
-          Boolean(intentionalFoulTeamId && defTeam.id === intentionalFoulTeamId) &&
-          quarter >= 4 &&
-          secLeft <= 90 &&
-          defTrailingBy >= 1 &&
-          defTrailingBy <= 9;
-
-        const defTeamInBonus = homeHasBall ? awayQuarterFouls >= 5 : homeQuarterFouls >= 5;
+        // 第 5 次团队犯规即触发 NBA BONUS，与事件记录的 homeInBonus/awayInBonus 保持 100% 同步！
+        const defTeamInBonus = homeHasBall ? awayQuarterFouls + 1 >= 5 : homeQuarterFouls + 1 >= 5;
         const foulChance = triggerIntentionalFoul
           ? 0.96
           : 0.11 +
@@ -1463,10 +1527,17 @@ export function simulateFullGame(
           box[shooter.id].pts += pts;
           box[shooter.id].ftm += pts;
           box[shooter.id].fta += 2;
-          // 第二罚偏出时产生真实篮板争夺！
+          // 第二罚偏出时产生真实篮板争夺（6 犯毕业球员已离场，严禁再抢该次罚球篮板！）
           if (ft2 === 0) {
             const ftOrb = rand() < 0.12;
-            const rebPool = ftOrb ? activeOff : activeDef;
+            const eligibleDefReb = isFoulOut
+              ? activeDef.filter((p) => p.id !== defender.id)
+              : activeDef;
+            const rebPool = ftOrb
+              ? activeOff
+              : eligibleDefReb.length > 0
+                ? eligibleDefReb
+                : activeDef;
             const rebber = pickWeighted(
               rebPool,
               rebPool.map((p) => Math.max(25, p.ratings.rebounding)),
@@ -1615,18 +1686,34 @@ export function simulateFullGame(
               : `${shooter.name} 外线三分打铁弹出，${rebounder.name} 强硬卡位保护后场篮板。`;
           }
         } else {
-          // 两分进攻（严格按权威 NBA 球场几何采样：篮下合理冲撞区 ≤1.7m vs 油漆区近框 2.0-3.8m vs 三分线内中距离！）
+          // 两分进攻（先区分篮下冲框 vs 油漆区抛投/勾手 vs 三分线内中距离，让抛投/勾手真实存在命中与打铁！）
           const atRim =
             rand() <
             (0.6 +
               (shooter.tendencies.drivePct - 55) * 0.002 +
-              (offTeam.tactics.offenseFocus === 'attack-paint' ? 0.1 : 0));
-          const sampled2 = sampleShotPoint(atRim ? 'rim' : 'mid', attackRight, rand);
+              (offTeam.tactics.offenseFocus === 'attack-paint' ? 0.1 : 0) +
+              (activeAtoNow === 'post-seal' ? 0.24 : 0));
+          const isPostBig = shooter.position === 'C' || shooter.position === 'PF';
+          const hasFloatGame = shooter.traits.some((t) => t.id === 'float_game');
+          const hasPosterPre = shooter.traits.some(
+            (t) => t.id === 'posterizer' || t.id === 'aerial_wizard' || t.id === 'rise_up'
+          );
+          const preSelectedPaintStyle: 'post-hook' | 'floater' | null =
+            atRim && (activeAtoNow === 'post-seal' || (isPostBig && rand() < (hasPosterPre ? 0.16 : 0.28)))
+              ? 'post-hook'
+              : atRim && hasFloatGame && rand() < (hasPosterPre ? 0.16 : 0.26)
+                ? 'floater'
+                : null;
+          const sampled2 = sampleShotPoint(
+            preSelectedPaintStyle ? 'paint-floater' : atRim ? 'rim' : 'mid',
+            attackRight,
+            rand
+          );
           courtX = sampled2.courtX;
           courtY = sampled2.courtY;
           shotZone14 = sampled2.zone14;
           shotDistMeters = sampled2.distMeters;
-          isRimAttempt = atRim;
+          isRimAttempt = atRim && !preSelectedPaintStyle;
           box[shooter.id].fga += 1;
 
           const rimProtector = activeDef.reduce(
@@ -1663,12 +1750,14 @@ export function simulateFullGame(
             reboundPlayerId = rimProtector.id;
             reboundType = 'defensive';
             rebounderName = rimProtector.name;
-            shotStyle = atRim ? 'eurostep' : 'pullup';
-            isRimAttempt = atRim;
+            shotStyle = preSelectedPaintStyle ?? (atRim ? 'eurostep' : 'pullup');
+            isRimAttempt = atRim && !preSelectedPaintStyle;
             isHighlight = true;
-            commentary = atRim
-              ? `禁飞区封盖！${rimProtector.name} 遮天大帽直接扇飞 ${shooter.name} 的攻框！`
-              : `外线飞身血帽！${rimProtector.name} 扑防封盖了 ${shooter.name} 的中距离跳投！`;
+            commentary = preSelectedPaintStyle
+              ? `禁飞区封盖！${rimProtector.name} 长臂起跳帽掉了 ${shooter.name} 的近框${preSelectedPaintStyle === 'post-hook' ? '小勾手' : '抛投'}！`
+              : atRim
+                ? `禁飞区封盖！${rimProtector.name} 遮天大帽直接扇飞 ${shooter.name} 的攻框！`
+                : `外线飞身血帽！${rimProtector.name} 扑防封盖了 ${shooter.name} 的中距离跳投！`;
           } else {
             const zoneTemp = atRim ? shooter.hotZones.rim : shooter.hotZones.midRange;
             const zoneMod = zoneTemp === 'hot' ? 0.022 : zoneTemp === 'cold' ? -0.024 : 0;
@@ -1712,6 +1801,7 @@ export function simulateFullGame(
               twoBadgeNet += getBadgeBonus(shooter, 'paint_prodigy', 0.009, triggeredBadges);
               twoBadgeNet += getBadgeBonus(shooter, 'layup_mixmaster', 0.008, triggeredBadges);
               twoBadgeNet += getBadgeBonus(shooter, 'hook_specialist', 0.008, triggeredBadges);
+              twoBadgeNet += getBadgeBonus(shooter, 'float_game', 0.009, triggeredBadges);
               twoBadgeNet += getBadgeBonus(shooter, 'lightning_launch', 0.008, triggeredBadges);
               twoBadgeNet += getBadgeBonus(shooter, 'post_up_poet', 0.007, triggeredBadges);
               if (offTeam.tactics.offenseScheme === 'post-centric') {
@@ -1725,7 +1815,6 @@ export function simulateFullGame(
               twoBadgeNet += getBadgeBonus(shooter, 'shifty_shooter', 0.011, triggeredBadges);
               twoBadgeNet += getBadgeBonus(shooter, 'versatile_visionary', 0.008, triggeredBadges);
               twoBadgeNet += getBadgeBonus(shooter, 'post_fade_phenom', 0.01, triggeredBadges);
-              twoBadgeNet += getBadgeBonus(shooter, 'float_game', 0.009, triggeredBadges);
               twoBadgeNet += getBadgeBonus(shooter, 'ankle_assassin', 0.008, triggeredBadges);
               if (offTeam.tactics.offenseScheme === 'pick-and-roll') {
                 twoBadgeNet -= getBadgeBonus(defender, 'pick_dodger', 0.009, triggeredBadges);
@@ -1739,11 +1828,16 @@ export function simulateFullGame(
               const hasPoster = shooter.traits.some(
                 (t) => t.id === 'posterizer' || t.id === 'aerial_wizard' || t.id === 'rise_up'
               );
-              const isDunk = atRim && (hasPoster || shooter.ratings.athleticism >= 85) && rand() < (hasPoster ? 0.52 : 0.34);
+              const isDunk =
+                atRim &&
+                !preSelectedPaintStyle &&
+                (hasPoster || shooter.ratings.athleticism >= 85) &&
+                rand() < (hasPoster ? 0.52 : 0.34);
               pts = 2;
               box[shooter.id].fgm += 1;
               box[shooter.id].pts += 2;
-              if (rand() < 0.58 && passer.id !== shooter.id) {
+              const assistProb = activeAtoNow === 'iso-star' ? 0.05 : 0.58;
+              if (rand() < assistProb && passer.id !== shooter.id) {
                 box[passer.id].ast += 1;
                 assistName = passer.name;
                 assistPlayerId = passer.id;
@@ -1755,42 +1849,32 @@ export function simulateFullGame(
               if (isDunk) {
                 playType = 'dunk';
                 isRimAttempt = true;
-                shotStyle = prevTransition.type === 'after-oreb'
-                  ? 'putback'
-                  : assistName
-                    ? 'alley-oop'
+                // 严格统一 shotStyle 与解说：有助攻统一记 alley-oop 空接，仅无助攻前场板记 putback 补扣！
+                shotStyle = assistName
+                  ? 'alley-oop'
+                  : prevTransition.type === 'after-oreb'
+                    ? 'putback'
                     : 'poster-dunk';
                 commentary = assistName
                   ? `${passer.name} 手术刀高抛，${shooter.name} 腾空空接单臂炸筐！`
                   : prevTransition.type === 'after-oreb'
-                    ? `${shooter.name} 抢下前场板直接原地起飞补扣炸筐！`
+                    ? prevTransition.triggerPlayerId === shooter.id
+                      ? `${shooter.name} 抢下前场板直接原地起飞补扣炸筐！`
+                      : `${shooter.name} 接前场板二次进攻腾空补扣炸筐！`
                     : `${shooter.name} 隔着 ${rimProtector.name} 起飞完成隔人海报暴扣！`;
-              } else if (atRim) {
-                const isPostBig = shooter.position === 'C' || shooter.position === 'PF';
-                shotStyle = isPostBig && !assistName
-                  ? 'post-hook'
-                  : shooter.traits.some((t) => t.id === 'float_game')
-                    ? 'floater'
-                    : 'eurostep';
-                if (shotStyle === 'post-hook' || shotStyle === 'floater') {
-                  // 抛投 / 勾手严格落点于油漆区近框（1.95–3.80m），由 3D 渲染精准执行抛投/勾手而非冲框上篮！
-                  const paintPt = sampleShotPoint('paint-floater', attackRight, rand);
-                  courtX = paintPt.courtX;
-                  courtY = paintPt.courtY;
-                  shotZone14 = paintPt.zone14;
-                  shotDistMeters = paintPt.distMeters;
-                  playType = 'mid-make';
-                  isRimAttempt = false;
-                } else {
-                  playType = 'layup-make';
-                  isRimAttempt = true;
-                }
+              } else if (preSelectedPaintStyle) {
+                shotStyle = preSelectedPaintStyle;
+                playType = 'mid-make';
+                isRimAttempt = false;
                 commentary =
                   shotStyle === 'post-hook'
                     ? `${shooter.name} 低位背身晃肩小勾手稳稳打板命中！`
-                    : shotStyle === 'floater'
-                      ? `${shooter.name} 急停抛投越过 ${rimProtector.name} 指尖空心落网！`
-                      : `${shooter.name} 欧洲步晃开协防对抗拉杆上篮命中！`;
+                    : `${shooter.name} 急停抛投越过 ${rimProtector.name} 指尖空心落网！`;
+              } else if (atRim) {
+                shotStyle = 'eurostep';
+                playType = 'layup-make';
+                isRimAttempt = true;
+                commentary = `${shooter.name} 欧洲步晃开协防对抗拉杆上篮命中！`;
               } else {
                 playType = 'mid-make';
                 isRimAttempt = false;
@@ -1803,8 +1887,8 @@ export function simulateFullGame(
               }
             } else {
               playType = 'two-miss';
-              shotStyle = atRim ? 'eurostep' : 'pullup';
-              isRimAttempt = atRim;
+              shotStyle = preSelectedPaintStyle ?? (atRim ? 'eurostep' : 'pullup');
+              isRimAttempt = atRim && !preSelectedPaintStyle;
               const orbChance = 0.24 + counter.orbMod;
               const isOrb = rand() < orbChance;
               const rebTeam = isOrb ? activeOff : activeDef;
@@ -1823,9 +1907,17 @@ export function simulateFullGame(
               reboundType = isOrb ? 'offensive' : 'defensive';
               rebounderName = rebounder.name;
               if (isOrb) keepPossession = true;
+              const missLabel =
+                preSelectedPaintStyle === 'post-hook'
+                  ? '低位小勾手'
+                  : preSelectedPaintStyle === 'floater'
+                    ? '禁区抛投'
+                    : atRim
+                      ? '攻框'
+                      : '中投';
               commentary = isOrb
-                ? `${shooter.name} ${atRim ? '攻框' : '中投'}偏出，${rebounder.name} 拼下关键前场篮板，${offTeam.name} 获得二次进攻！`
-                : `${shooter.name} 面对严防${atRim ? '攻框' : '中投'}偏出，${rebounder.name} 牢牢保护后场篮板。`;
+                ? `${shooter.name} ${missLabel}偏出，${rebounder.name} 拼下关键前场篮板，${offTeam.name} 获得二次进攻！`
+                : `${shooter.name} 面对严防${missLabel}偏出，${rebounder.name} 牢牢保护后场篮板。`;
             }
           }
         }
@@ -2057,6 +2149,14 @@ export function simulateFullGame(
       let playCall: SimPlayCall;
       if (playType === 'free-throws') {
         playCall = 'free-throws';
+      } else if (activeAtoNow === 'iso-star') {
+        playCall = 'iso-drive';
+      } else if (activeAtoNow === 'pnr-mismatch') {
+        playCall = 'pick-and-roll';
+      } else if (activeAtoNow === 'post-seal') {
+        playCall = 'post-up';
+      } else if (activeAtoNow === 'elevator-three') {
+        playCall = 'five-out-motion';
       } else if (prevTransition.type === 'after-oreb') {
         playCall = 'second-chance';
       } else if (isTransitionFastBreak) {
@@ -2369,6 +2469,9 @@ export function simulateFullGame(
         };
       } else if (playType === 'turnover') {
         prevTransition = { type: 'after-tov', ballX: endCourtX, ballY: endCourtY };
+      } else if (fouledOutPlayerId) {
+        // NBA 规则：6 犯毕业必须立刻通过裁判死球执裁换人离场，严禁 6 犯球员因罚球篮板继续留场打球或领到第 7 犯！
+        prevTransition = { type: 'after-tov', ballX: endCourtX, ballY: endCourtY };
       } else if (reboundPlayerId) {
         prevTransition = {
           type: keepPossession ? 'after-oreb' : 'after-dreb',
@@ -2380,8 +2483,11 @@ export function simulateFullGame(
         prevTransition = { type: 'after-make', ballX: endCourtX, ballY: endCourtY };
       }
 
-      // 标记本回合是否产生死球（罚球末罚命中/界外失误；末罚偏出抢板为活球！），供下一回合开启合法 NBA 换人窗口
-      prevWasDeadBall = (playType === 'free-throws' && !reboundPlayerId) || playType === 'turnover';
+      // 标记本回合是否产生死球（6犯毕业强制死球换人 / 罚球末罚命中 / 界外失误），供下一回合开启合法 NBA 换人窗口
+      prevWasDeadBall =
+        Boolean(fouledOutPlayerId) ||
+        (playType === 'free-throws' && !reboundPlayerId) ||
+        playType === 'turnover';
 
       // 抢下进攻篮板保留球权继续二次进攻，否则交换球权！
       if (!keepPossession) {
@@ -2393,7 +2499,7 @@ export function simulateFullGame(
   const startQuarter = checkpoint?.quarter ?? 1;
   for (let q = startQuarter; q <= 4; q++) {
     const dur = q === startQuarter && checkpoint ? checkpoint.secondsRemaining : 720;
-    if (dur > 4) simulateQuarter(q, dur);
+    if (dur > 0) simulateQuarter(q, dur);
   }
   let ot = 5;
   if (checkpoint && startQuarter > 4) {
@@ -2426,9 +2532,36 @@ export function simulateFullGame(
       box[hero.id].pts += 2;
       box[hero.id].fgm += 1;
       box[hero.id].fga += 1;
-      minutesSecMap[hero.id] = (minutesSecMap[hero.id] ?? 0) + 4;
+      for (const pl of [...homeFiveFinal, ...awayFiveFinal]) {
+        ensureBoxEntry(pl);
+        minutesSecMap[pl.id] = (minutesSecMap[pl.id] ?? 0) + 4;
+      }
       const lastPrevEv = events[events.length - 1];
       const finalDef = awayFiveFinal[0] ?? awayRot.fullPool[0];
+      const buildOt3Subs = (teamId: string, prevFive: Player[], nextFive: Player[]): SimSubstitution[] => {
+        if (prevFive.length !== 5) return [];
+        const prevIds = new Set(prevFive.map((p) => p.id));
+        const nextIds = new Set(nextFive.map((p) => p.id));
+        const outgoing = prevFive.filter((p) => !nextIds.has(p.id));
+        const incoming = nextFive.filter((p) => !prevIds.has(p.id));
+        const pairs = Math.min(outgoing.length, incoming.length);
+        const list: SimSubstitution[] = [];
+        for (let k = 0; k < pairs; k++) {
+          const outP = outgoing[k];
+          const inP = incoming[k];
+          list.push({
+            teamId,
+            outPlayer: { id: outP.id, name: outP.name, englishName: outP.englishName, jersey: outP.jersey, pos: outP.position },
+            inPlayer: { id: inP.id, name: inP.name, englishName: inP.englishName, jersey: inP.jersey, pos: inP.position },
+            reason: 'clutch',
+          });
+        }
+        return list;
+      };
+      const ot3Subs: SimSubstitution[] = [
+        ...buildOt3Subs(homeTeam.id, curHomeFive, homeFiveFinal),
+        ...buildOt3Subs(awayTeam.id, curAwayFive, awayFiveFinal),
+      ];
       events.push({
         index: events.length,
         quarter: finalOtQ,
@@ -2443,12 +2576,19 @@ export function simulateFullGame(
         onCourtIds: [...homeFiveFinal.map((p) => p.id), ...awayFiveFinal.map((p) => p.id)],
         homeOnCourt: toOnCourtList(homeFiveFinal),
         awayOnCourt: toOnCourtList(awayFiveFinal),
+        substitutions: ot3Subs.length > 0 ? ot3Subs : undefined,
         staminaSnapshot: buildStaminaSnapshot(),
         defenderId: finalDef?.id,
         defenderName: finalDef?.name,
         ballHandlerId: hero.id,
-        transitionType: 'after-make',
+        transitionType: 'after-tov',
+        deadBallType: 'official-timeout',
+        defenseScheme: awayTeam.tactics.defenseScheme,
         playCall: 'iso-drive',
+        shotStyle: 'fadeaway',
+        shotZone14: 'mid_center',
+        shotDistMeters: 4.5,
+        isRimAttempt: false,
         preHomeScore: preHome3OT,
         preAwayScore: preAway3OT,
         liveSetupText: `三加时最后 4 秒！${hero.name} 接球单挑出手压哨绝杀...`,
@@ -2607,10 +2747,17 @@ export function simulateFastLeagueGame(
   seed: number,
   seasonYear = 2027
 ): { homeScore: number; awayScore: number; finalBoxScore: Record<string, PlayerBoxLine> } {
+  if (homeRoster.length === 0 || awayRoster.length === 0) {
+    return { homeScore: 0, awayScore: 0, finalBoxScore: {} };
+  }
   const rand = mulberry32(seed);
   const eraRules = getEraRulesProfile(seasonYear);
   const pickRotation = (team: Team, roster: Player[]) => {
-    const healthy = roster.filter((p) => !p.injury || p.injury.playable);
+    const activeHealthy = roster.filter((p) => !p.inGLeague && (!p.injury || p.injury.playable));
+    const healthy =
+      activeHealthy.length >= 5
+        ? activeHealthy
+        : roster.filter((p) => !p.injury || p.injury.playable);
     const ordered = (healthy.length >= 5 ? healthy : roster)
       .slice()
       .sort(

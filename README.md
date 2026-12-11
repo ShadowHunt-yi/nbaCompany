@@ -86,6 +86,7 @@ npm run build
 
 ## 📚 项目技术与调研文档
 
+- [docs/MOCAP_AND_MOTION_GRAMMAR_ARCHITECTURE.md](./docs/MOCAP_AND_MOTION_GRAMMAR_ARCHITECTURE.md) — 双源动捕（SkillMimic BallPlay-M + Rokoko FBX）、Motion Grammars (RSS'11) 运动文法与 Basketball Flow 战术流四层融合架构
 - [docs/engine-architecture.html](./docs/engine-architecture.html) — 游戏引擎、模拟引擎与 3D 动作引擎三层架构全景说明
 - [docs/trade-system-research.html](./docs/trade-system-research.html) — 篮球经理游戏交易系统深度调研与 Phase 1/2 落地清单
 - [docs/trade-sim-unified-research.html](./docs/trade-sim-unified-research.html) — 交易系统 × 比赛模拟引擎双向耦合架构调研与 `evaluateTeamPower` 统一内核落地清单
@@ -103,8 +104,8 @@ npm run build
    项目中引用的球队名称、城市简称、球衣配色、球员姓名、选秀年份及页面按需加载的第三方公开图片链接（如 NBA / ESPN 公开头像资源）之商标权、著作权、肖像权及其他合法权益均归原权利人所有。本项目不对任何第三方知识产权主张所有权；若相关权利人认为本仓库中的任何内容存在潜在侵权风险，请通过 GitHub Issue 联系维护者，我们将在核实后第一时间删除或替换为纯虚构内容。
 3. **虚构模拟数据与非专业建议声明**  
    游戏中展示的全部球员能力值（OVR / POT）、徽章配置、投篮热区、合同金额、薪资帽推演、伤病概率、球队战绩及比赛逐回合过程均为基于公开信息与伪随机算法生成的**虚构游戏娱乐数据**，不代表对真实运动员竞技水平、健康状况或商业价值的客观评价，亦不可用于任何体育预测、财务评估、博彩或其他商业决策。
-4. **3D 资产、PBR 贴图与动作数据说明**  
-   本项目全部 3D 模型均由仓库内原创 `.sculta` 参数化脚本分模块构建；`public/assets/textures/pbr/` 下的织物/针织/皮革法线与粗糙度 PBR 贴图均源自 [Poly Haven](https://polyhaven.com/) 开源资产（`cotton_jersey`、`bi_stretch`、`leather_white`），遵循 **CC0 1.0 Universal（公有领域）** 协议使用；动作系统基于 24Hz 空间引擎 + Rapier3D 72Hz WASM 物理与蒸馏生物力学曲线/解析式 IK 实现，**不包含、亦未二次分发任何商业游戏的模型、贴图或受商业限制的动捕（Mocap）数据**。
+4. **3D 资产、PBR 贴图与动捕/研究参考说明**  
+   本项目全部 3D 模型均由仓库内原创 `.sculta` 参数化脚本分模块构建；`public/assets/textures/pbr/` 下的织物/针织/皮革法线与粗糙度 PBR 贴图均源自 [Poly Haven](https://polyhaven.com/) 开源资产（`cotton_jersey`、`bi_stretch`、`leather_white`），遵循 **CC0 1.0 Universal（公有领域）** 协议使用；`public/assets/mocap/` 下为离线重定向提取的超轻量抽象 36 通道关节角度参数表（`< 80 KB` gzip），分别由学术开源项目 [wyhuai/SkillMimic](https://github.com/wyhuai/SkillMimic)（CVPR 2025 `BallPlay-M` 光学动捕子集）与 Rokoko 免费开源动作样本经本仓库脚本离线编译生成，**仓库中不包含、亦未二次分发任何原始 `.fbx` / `.pt` 二进制素材包或商业受限游戏动捕数据**；形式化运动文法与宏观战术流架构分别参考 **Neil Dantam & Mike Stilman (RSS 2011) *The Motion Grammar*** 与 [MingFengKuo/Basketball_Flow](https://github.com/MingFengKuo/Basketball_Flow)。
 5. **无担保与责任限制**  
    本软件按「现状（AS IS）」免费提供，不附带任何明示或默示的担保（包括但不限于适销性、特定用途适用性及不侵权担保）。在任何情况下，作者与贡献者均不对因使用、修改、托管或无法使用本软件所导致的任何直接、间接、附带或衍生损失承担法律责任。
 

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { Team } from '@/domain';
 import type { SimOnCourtPlayer } from '@/engine/simEngine';
 import { HOOP_X, HOOP_Y } from '@/engine/courtGeometry';
@@ -383,27 +384,33 @@ export interface StadiumAtmosphere {
 export function buildStadiumAtmosphere(homeTeam: Team, awayTeam: Team): StadiumAtmosphere {
   const group = new THREE.Group();
 
-  // 1. 阶梯式看台底座（远边线 + 左右底线，绝不遮挡前景机位！）
+  // 1. 阶梯式看台底座合批（16 个看台台阶合批为 1 次 Draw Call！）
   const tierMat = new THREE.MeshStandardMaterial({
     color: 0x0b0f19,
     roughness: 0.85,
     metalness: 0.1,
   });
+  const tierGeos: THREE.BufferGeometry[] = [];
   for (let row = 0; row < 6; row++) {
     const h = 0.52 + row * 0.56;
     const zPos = -9.55 - row * 1.05;
-    const farTier = new THREE.Mesh(new THREE.BoxGeometry(36, 0.55, 1.02), tierMat);
-    farTier.position.set(0, h - 0.32, zPos);
-    group.add(farTier);
+    const g = new THREE.BoxGeometry(36, 0.55, 1.02);
+    g.translate(0, h - 0.32, zPos);
+    tierGeos.push(g);
   }
   for (const side of [-1, 1] as const) {
     for (let row = 0; row < 5; row++) {
       const h = 0.52 + row * 0.56;
       const xPos = side * (16.4 + row * 1.02);
-      const endTier = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.55, 18.6), tierMat);
-      endTier.position.set(xPos, h - 0.32, -0.4);
-      group.add(endTier);
+      const g = new THREE.BoxGeometry(1.0, 0.55, 18.6);
+      g.translate(xPos, h - 0.32, -0.4);
+      tierGeos.push(g);
     }
+  }
+  const mergedTiers = mergeGeometries(tierGeos, false);
+  for (const g of tierGeos) g.dispose();
+  if (mergedTiers) {
+    group.add(new THREE.Mesh(mergedTiers, tierMat));
   }
 
   // 2. 564 名 InstancedMesh 球馆观众（随 Hawkes 势头与十佳球起伏人浪！）

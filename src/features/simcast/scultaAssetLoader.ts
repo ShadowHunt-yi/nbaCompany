@@ -1,22 +1,18 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { PbrTexturePack } from './pbrPlayerTextures';
 
 /**
- * Sculta 分模块高精度 CG 球员 & 场馆 3D 复用资产加载器
- * （单次加载、全局 BufferGeometry 零重复上传 GPU、全部位自由排列组合、离线安全降级）
+ * Sculta 分模块高精度 CG 球员 & 场馆 3D 复用资产加载器（性能优化版 v2）
  *
- * 高精度模块化球员组装矩阵（单名球员拼装 ~16,000+ 三角面细节，100% 共享 GPU 几何缓冲）：
- * 1. athlete-head.glb      -> 雕塑解剖头颅（五官/眉骨/眼窝+光泽3D眼球/鼻梁/双唇/双耳 + CG面部UV）
- * 2. athlete-torso.glb     -> V型肌肉球衣躯干（球衣主面+罗纹V领/袖口嵌条+裸露斜方肌颈托）
- * 3. athlete-shorts.glb    -> 专业篮球短裤骨盆腰带（松紧腰带+前幅队标+侧肋撞色嵌条）
- * 4. athlete-upper-arm.glb -> 雕塑三角肌+二头/三头肌上臂（左右镜像 20x 复用）
- * 5. athlete-forearm.glb   -> 雕塑肘部+肱桡肌前臂（支持动态切肤色/压缩护臂袖套，左右镜像 20x 复用）
- * 6. athlete-hand.glb      -> 5 指独立雕塑抓球手掌（大拇指+4根自然微曲手指，左右镜像 20x 复用！）
- * 7. athlete-thigh.glb     -> 双段联动短裤裤管+股四头肌/髌骨大腿（随奔跑下蹲自然摆动无穿模，20x 复用）
- * 8. athlete-calf.glb      -> 双头腓肠肌小腿+罗纹 NBA 球袜与队色袜条（20x 复用）
- * 9. sneaker.glb           -> 高精度多材质签名战靴（摇杆大底/针织鞋面/加厚踝领/鞋舌/4道鞋带/侧翼，20x 复用）
- * 10. hair-{fade,afro,dreads,long-flow}.glb -> 模块化 3D 雕塑发型包（按球员 DNA 实时组合替换）
+ * 核心优化：
+ * 1. 加载期按材质槽自动合并子网格（mergeGeometries）：
+ *    - `athlete-hand.glb`: 6→1 Draw Call，10名球员+裁判立减 110 Draw Calls！
+ *    - `hair-dreads.glb`: 8→1 Draw Call；`sneaker.glb`: 9→4；`athlete-head.glb`: 9→5；
+ *    - 篮架/摄像机/替补椅/大屏/技术台全部按材质槽合批，场馆道具 Draw Calls 直降 70%+！
+ * 2. 全局共享 PBR 材质池（`userData.scultaShared = true`）：消除跨 11 名球员与替补席重复创建 150+ Material 实例与着色器重编译！
+ * 3. 替补席 10 张皮椅 + 10 具雕塑躯干/头颅提供 InstancedMesh 批渲染接口（140+ Draw Calls → 5 Draw Calls）！
  */
 
 export type SculptedHairModuleKey = 'fade' | 'afro' | 'dreads' | 'long-flow';
@@ -25,6 +21,7 @@ export interface ScultaAssetPack {
   sneakerTemplate: THREE.Group;
   torsoTemplate: THREE.Group;
   torsoGeometry: THREE.BufferGeometry;
+  headShellGeometry: THREE.BufferGeometry;
   shortsTemplate: THREE.Group;
   headTemplate: THREE.Group;
   upperArmTemplate: THREE.Group;
@@ -65,11 +62,24 @@ const MODEL_PATHS = {
 
 let cachedPackPromise: Promise<ScultaAssetPack | null> | null = null;
 
+// 全局共享材质池（跨球员/跨场次复用，避免 150+ 重复 MeshStandardMaterial 分配与着色器重编译）
+const sharedMatPool = new Map<string, THREE.MeshStandardMaterial>();
+
+function getSharedMat(
+  key: string,
+  factory: () => THREE.MeshStandardMaterial
+): THREE.MeshStandardMaterial {
+  let mat = sharedMatPool.get(key);
+  if (!mat) {
+    mat = factory();
+    mat.userData.scultaShared = true;
+    sharedMatPool.set(key, mat);
+  }
+  return mat;
+}
+
 /**
- * 为 Sculta 雕琢出的 V 型倒三角躯干 / 雕塑头颅 / 肌肉肢体生成无缝柱面 UV：
- * - u = 0.25 严格对准正面（GLB 局部 -Z，挂载 rotation.y = Math.PI 后朝向球员正前方 +Z）
- * - u = 0.75 严格对准背面（GLB 局部 +Z）
- * - 自动展开三角面并修正跨 0/1 接缝的 U 跳变，杜绝任何纹理拉丝，并支持 PBR 法线贴图无缝平铺！
+ * 为 Sculta 雕琢出的 V 型倒三角躯干 / 雕塑头颅 / 肌肉肢体生成无缝柱面 UV
  */
 export function buildCylindricalJerseyUVs(srcGeo: THREE.BufferGeometry): THREE.BufferGeometry {
   const geo = srcGeo.index ? srcGeo.toNonIndexed() : srcGeo.clone();
@@ -89,7 +99,7 @@ export function buildCylindricalJerseyUVs(srcGeo: THREE.BufferGeometry): THREE.B
       const x = pos.getX(idx);
       const y = pos.getY(idx);
       const z = pos.getZ(idx);
-      const angle = Math.atan2(-z, x); // 正面(-Z) -> +PI/2 -> u=0.25，背面(+Z) -> -PI/2 -> u=0.75
+      const angle = Math.atan2(-z, x);
       let u = angle / (Math.PI * 2);
       if (u < 0) u += 1;
       triU[k] = u;
@@ -113,43 +123,92 @@ export function buildCylindricalJerseyUVs(srcGeo: THREE.BufferGeometry): THREE.B
   return geo;
 }
 
+/** 将几何体规范化为统一非索引 {position, normal, uv} 以便安全合批 */
+function normalizeGeoForMerge(
+  src: THREE.BufferGeometry,
+  worldMat: THREE.Matrix4,
+  withCylUV: boolean
+): THREE.BufferGeometry {
+  let g = src.index ? src.toNonIndexed() : src.clone();
+  g.applyMatrix4(worldMat);
+  if (withCylUV && !g.attributes.uv) {
+    const withUv = buildCylindricalJerseyUVs(g);
+    g.dispose();
+    g = withUv;
+  }
+  if (!g.attributes.normal) {
+    g.computeVertexNormals();
+  }
+  if (!g.attributes.uv) {
+    const count = g.attributes.position.count;
+    g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
+  }
+  // 删除颜色/切线等不一致附加属性，确保 mergeGeometries 100% 成功
+  for (const attrName of Object.keys(g.attributes)) {
+    if (attrName !== 'position' && attrName !== 'normal' && attrName !== 'uv') {
+      g.deleteAttribute(attrName);
+    }
+  }
+  return g;
+}
+
 /**
- * 为缺乏 UV 的 Sculta 子网格批量注入柱面 PBR UV，确保 CC0 法线/粗糙度贴图在任意肢体与装备上清晰生效
+ * 加载期按材质槽合并子网格（将 6-9 个零件合批为 1-5 个高密度共享 BufferGeometry，零视觉损失！）
  */
-function ensureGroupCylindricalUVs(root: THREE.Object3D): void {
+function mergeTemplateMeshesByRole(
+  root: THREE.Group,
+  withCylUV: boolean,
+  roleOf: (matName: string) => string
+): THREE.Group {
+  root.updateMatrixWorld(true);
+  const buckets = new Map<string, THREE.BufferGeometry[]>();
+
   root.traverse((obj) => {
-    const mesh = obj as THREE.Mesh;
-    if (!mesh.isMesh || !mesh.geometry) return;
-    if (!mesh.geometry.attributes.uv) {
-      const oldGeo = mesh.geometry;
-      mesh.geometry = buildCylindricalJerseyUVs(oldGeo);
-      oldGeo.dispose();
-    } else {
-      mesh.geometry.userData.scultaShared = true;
-    }
+    const m = obj as THREE.Mesh;
+    if (!m.isMesh || !m.geometry) return;
+    const matName = (m.material as THREE.Material | undefined)?.name ?? '';
+    const role = roleOf(matName);
+    const normGeo = normalizeGeoForMerge(m.geometry, m.matrixWorld, withCylUV);
+    const list = buckets.get(role);
+    if (list) list.push(normGeo);
+    else buckets.set(role, [normGeo]);
   });
+
+  // 释放原始分散几何体
+  root.traverse((obj) => {
+    const m = obj as THREE.Mesh;
+    if (m.isMesh && m.geometry) m.geometry.dispose();
+  });
+
+  const mergedGroup = new THREE.Group();
+  for (const [role, geos] of buckets.entries()) {
+    const merged = geos.length === 1 ? geos[0] : mergeGeometries(geos, false);
+    if (geos.length > 1) {
+      for (const g of geos) g.dispose();
+    }
+    if (!merged) continue;
+    merged.userData.scultaShared = true;
+    const placeholderMat = new THREE.MeshStandardMaterial();
+    placeholderMat.name = role;
+    placeholderMat.userData.scultaShared = true;
+    const mesh = new THREE.Mesh(merged, placeholderMat);
+    mesh.name = role;
+    mergedGroup.add(mesh);
+  }
+  return mergedGroup;
 }
 
-function markSharedGeometries(root: THREE.Object3D): void {
-  root.traverse((obj) => {
-    const mesh = obj as THREE.Mesh;
-    if (mesh.isMesh && mesh.geometry) {
-      mesh.geometry.userData.scultaShared = true;
-    }
-  });
-}
-
-function loadGlb(loader: GLTFLoader, url: string, withCylUV = false): Promise<THREE.Group> {
+function loadGlb(
+  loader: GLTFLoader,
+  url: string,
+  withCylUV: boolean,
+  roleOf: (matName: string) => string
+): Promise<THREE.Group> {
   return new Promise((resolve, reject) => {
     loader.load(
       url,
       (gltf) => {
-        if (withCylUV) {
-          ensureGroupCylindricalUVs(gltf.scene);
-        } else {
-          markSharedGeometries(gltf.scene);
-        }
-        resolve(gltf.scene);
+        resolve(mergeTemplateMeshesByRole(gltf.scene, withCylUV, roleOf));
       },
       undefined,
       (err) => reject(err)
@@ -157,8 +216,10 @@ function loadGlb(loader: GLTFLoader, url: string, withCylUV = false): Promise<TH
   });
 }
 
+const SINGLE_ROLE = () => 'all';
+
 /**
- * 异步加载并缓存全部模块化高精度 CG 球员与场馆 Sculta GLB 资产
+ * 异步加载并缓存全部模块化高精度 CG 球员与场馆 Sculta GLB 资产（加载期自动按材质槽合批）
  */
 export function loadScultaAssets(): Promise<ScultaAssetPack | null> {
   if (cachedPackPromise) return cachedPackPromise;
@@ -168,24 +229,54 @@ export function loadScultaAssets(): Promise<ScultaAssetPack | null> {
 
   const loader = new GLTFLoader();
   cachedPackPromise = Promise.all([
-    loadGlb(loader, MODEL_PATHS.sneaker, true),
-    loadGlb(loader, MODEL_PATHS.torso, true),
-    loadGlb(loader, MODEL_PATHS.shorts, true),
-    loadGlb(loader, MODEL_PATHS.head, true),
-    loadGlb(loader, MODEL_PATHS.upperArm, true),
-    loadGlb(loader, MODEL_PATHS.forearm, true),
-    loadGlb(loader, MODEL_PATHS.hand, true),
-    loadGlb(loader, MODEL_PATHS.thigh, true),
-    loadGlb(loader, MODEL_PATHS.calf, true),
-    loadGlb(loader, MODEL_PATHS.hairFade, true),
-    loadGlb(loader, MODEL_PATHS.hairAfro, true),
-    loadGlb(loader, MODEL_PATHS.hairDreads, true),
-    loadGlb(loader, MODEL_PATHS.hairLongFlow, true),
-    loadGlb(loader, MODEL_PATHS.hoop, false),
-    loadGlb(loader, MODEL_PATHS.chair, false),
-    loadGlb(loader, MODEL_PATHS.jumbotron, false),
-    loadGlb(loader, MODEL_PATHS.scorersTable, false),
-    loadGlb(loader, MODEL_PATHS.cameraRig, false),
+    loadGlb(loader, MODEL_PATHS.sneaker, true, (n) =>
+      n.includes('upper') ? 'upper' : n.includes('laces') ? 'laces' : n.includes('accent') ? 'accent' : 'sole'
+    ),
+    loadGlb(loader, MODEL_PATHS.torso, true, (n) =>
+      n.includes('torso_skin') ? 'torso_skin' : n.includes('jersey_trim') ? 'jersey_trim' : 'jersey_torso'
+    ),
+    loadGlb(loader, MODEL_PATHS.shorts, true, (n) => (n.includes('trim') ? 'trim' : 'main')),
+    loadGlb(loader, MODEL_PATHS.head, true, (n) =>
+      n.includes('eye_sclera')
+        ? 'eye_sclera'
+        : n.includes('eye_iris')
+          ? 'eye_iris'
+          : n.includes('athlete_brow')
+            ? 'athlete_brow'
+            : n.includes('athlete_lip')
+              ? 'athlete_lip'
+              : n === 'athlete_face'
+                ? 'athlete_face'
+                : 'skin'
+    ),
+    loadGlb(loader, MODEL_PATHS.upperArm, true, SINGLE_ROLE),
+    loadGlb(loader, MODEL_PATHS.forearm, true, SINGLE_ROLE),
+    loadGlb(loader, MODEL_PATHS.hand, true, SINGLE_ROLE),
+    loadGlb(loader, MODEL_PATHS.thigh, true, (n) =>
+      n.includes('thigh_shorts') ? 'thigh_shorts' : n.includes('thigh_trim') ? 'thigh_trim' : 'skin'
+    ),
+    loadGlb(loader, MODEL_PATHS.calf, true, (n) =>
+      n.includes('calf_sock_accent') ? 'calf_sock_accent' : n.includes('calf_sock') ? 'calf_sock' : 'skin'
+    ),
+    loadGlb(loader, MODEL_PATHS.hairFade, true, SINGLE_ROLE),
+    loadGlb(loader, MODEL_PATHS.hairAfro, true, SINGLE_ROLE),
+    loadGlb(loader, MODEL_PATHS.hairDreads, true, SINGLE_ROLE),
+    loadGlb(loader, MODEL_PATHS.hairLongFlow, true, SINGLE_ROLE),
+    loadGlb(loader, MODEL_PATHS.hoop, false, (n) =>
+      n.includes('chrome') ? 'chrome' : n.includes('pad') ? 'pad' : 'steel'
+    ),
+    loadGlb(loader, MODEL_PATHS.chair, false, (n) =>
+      n.includes('accent') ? 'accent' : n.includes('frame') ? 'frame' : 'seat'
+    ),
+    loadGlb(loader, MODEL_PATHS.jumbotron, false, (n) =>
+      n.includes('trim') ? 'trim' : n.includes('cable') ? 'cable' : 'body'
+    ),
+    loadGlb(loader, MODEL_PATHS.scorersTable, false, (n) =>
+      n.includes('accent') ? 'accent' : n.includes('monitor') ? 'monitor' : n.includes('top') ? 'top' : 'body'
+    ),
+    loadGlb(loader, MODEL_PATHS.cameraRig, false, (n) =>
+      n.includes('tally') ? 'tally' : n.includes('lens') ? 'lens' : n.includes('tripod') ? 'tripod' : 'body'
+    ),
   ])
     .then(
       ([
@@ -212,25 +303,36 @@ export function loadScultaAssets(): Promise<ScultaAssetPack | null> {
         torsoTemplate.traverse((obj) => {
           const m = obj as THREE.Mesh;
           if (!m.isMesh || !m.geometry) return;
-          const matName = (m.material as THREE.Material | undefined)?.name ?? '';
-          if (!torsoGeometry && (matName.includes('jersey_torso') || m.name.includes('torso'))) {
+          if (!torsoGeometry && (m.name === 'jersey_torso' || m.name.includes('torso'))) {
             torsoGeometry = m.geometry;
           }
         });
         if (!torsoGeometry) {
           torsoTemplate.traverse((obj) => {
             const m = obj as THREE.Mesh;
-            if (!torsoGeometry && m.isMesh && m.geometry) {
-              torsoGeometry = m.geometry;
-            }
+            if (!torsoGeometry && m.isMesh && m.geometry) torsoGeometry = m.geometry;
           });
         }
         if (!torsoGeometry) return null;
+
+        // 提取单壳体头颅几何（供背景替补席 InstancedMesh 单次 Draw Call 渲染 10 名替补头像！）
+        let headShellGeometry: THREE.BufferGeometry | null = null;
+        headTemplate.traverse((obj) => {
+          const m = obj as THREE.Mesh;
+          if (!headShellGeometry && m.isMesh && m.geometry && m.name === 'athlete_face') {
+            headShellGeometry = m.geometry;
+          }
+        });
+        if (!headShellGeometry) {
+          headShellGeometry = new THREE.SphereGeometry(0.13, 10, 10);
+          headShellGeometry.userData.scultaShared = true;
+        }
 
         return {
           sneakerTemplate,
           torsoTemplate,
           torsoGeometry,
+          headShellGeometry,
           shortsTemplate,
           headTemplate,
           upperArmTemplate,
@@ -273,21 +375,22 @@ export function instantiateModularTorso(
   const clone = pack.torsoTemplate.clone(true);
   clone.rotation.y = Math.PI;
   let jerseyMesh: THREE.Mesh | null = null;
-  const trimMat = new THREE.MeshStandardMaterial({
-    color: trimColor,
-    roughness: 0.48,
-    metalness: 0.12,
-    normalMap: pbr?.knitNormal ?? null,
-    normalScale: new THREE.Vector2(0.48, 0.48),
-    roughnessMap: pbr?.knitRoughness ?? null,
-  });
+  const trimMat = getSharedMat(`torso-trim-${trimColor.getHexString()}-${pbr ? 1 : 0}`, () =>
+    new THREE.MeshStandardMaterial({
+      color: trimColor.clone(),
+      roughness: 0.48,
+      metalness: 0.12,
+      normalMap: pbr?.knitNormal ?? null,
+      normalScale: new THREE.Vector2(0.48, 0.48),
+      roughnessMap: pbr?.knitRoughness ?? null,
+    })
+  );
   clone.traverse((obj) => {
     const m = obj as THREE.Mesh;
     if (!m.isMesh) return;
-    const matName = (m.material as THREE.Material | undefined)?.name ?? '';
-    if (matName.includes('torso_skin')) {
+    if (m.name === 'torso_skin') {
       m.material = skinMat;
-    } else if (matName.includes('jersey_trim')) {
+    } else if (m.name === 'jersey_trim') {
       m.material = trimMat;
     } else {
       m.material = torsoMat;
@@ -298,7 +401,7 @@ export function instantiateModularTorso(
 }
 
 /**
- * 克隆模块化高精度头雕（保留 3D 光泽眼球/深色虹膜/独立眉弓/雕塑双唇，主头颅绑定动态 CG 面部贴图！）
+ * 克隆模块化高精度头雕（共享眼球/虹膜/眉弓材质，主头颅绑定动态 CG 面部贴图！）
  */
 export function instantiateHead(
   pack: ScultaAssetPack,
@@ -314,16 +417,16 @@ export function instantiateHead(
   let faceSkullMesh: THREE.Mesh | null = null;
   const lipMeshes: THREE.Mesh[] = [];
 
-  const scleraMat = new THREE.MeshStandardMaterial({
-    color: 0xe6e4df,
-    roughness: 0.18,
-    metalness: 0.02,
-  });
-  const irisMat = new THREE.MeshStandardMaterial({
-    color: 0x18100a,
-    roughness: 0.08,
-    metalness: 0.14,
-  });
+  const scleraMat = getSharedMat('head-sclera', () =>
+    new THREE.MeshStandardMaterial({ color: 0xe6e4df, roughness: 0.18, metalness: 0.02 })
+  );
+  const irisMat = getSharedMat('head-iris', () =>
+    new THREE.MeshStandardMaterial({ color: 0x18100a, roughness: 0.08, metalness: 0.14 })
+  );
+  const fallbackBrowMat = getSharedMat('head-brow-default', () =>
+    new THREE.MeshStandardMaterial({ color: 0x181412, roughness: 0.72 })
+  );
+  // 唇色按球员各自肤色动态更新（applyPlayerAppearanceDNA 会修改 lipMesh.material.color），保留单人实例
   const defaultLipMat = new THREE.MeshStandardMaterial({
     color: skinMat.color.clone().multiplyScalar(0.76),
     roughness: 0.42,
@@ -333,17 +436,16 @@ export function instantiateHead(
   clone.traverse((obj) => {
     const m = obj as THREE.Mesh;
     if (!m.isMesh) return;
-    const matName = (m.material as THREE.Material | undefined)?.name ?? '';
-    if (matName.includes('eye_sclera')) {
+    if (m.name === 'eye_sclera') {
       m.material = scleraMat;
-    } else if (matName.includes('eye_iris')) {
+    } else if (m.name === 'eye_iris') {
       m.material = irisMat;
-    } else if (matName.includes('athlete_brow')) {
-      m.material = opts?.browMat ?? new THREE.MeshStandardMaterial({ color: 0x181412, roughness: 0.72 });
-    } else if (matName.includes('athlete_lip')) {
+    } else if (m.name === 'athlete_brow') {
+      m.material = opts?.browMat ?? fallbackBrowMat;
+    } else if (m.name === 'athlete_lip') {
       m.material = defaultLipMat;
       lipMeshes.push(m);
-    } else if (matName === 'athlete_face') {
+    } else if (m.name === 'athlete_face') {
       m.material = opts?.faceMat ?? skinMat;
       faceSkullMesh = m;
     } else {
@@ -353,9 +455,6 @@ export function instantiateHead(
   return { group: clone, faceSkullMesh, lipMeshes };
 }
 
-/**
- * 克隆模块化雕塑三角肌/二头肌上臂（左右自动镜像复用）
- */
 export function instantiateModularUpperArm(
   pack: ScultaAssetPack,
   side: 'left' | 'right',
@@ -374,9 +473,6 @@ export function instantiateModularUpperArm(
   return { group: clone, mesh };
 }
 
-/**
- * 克隆模块化雕塑前臂（支持实时切换肤色 / 压缩护臂袖套，左右自动镜像复用）
- */
 export function instantiateModularForearm(
   pack: ScultaAssetPack,
   side: 'left' | 'right',
@@ -395,9 +491,6 @@ export function instantiateModularForearm(
   return { group: clone, mesh };
 }
 
-/**
- * 克隆模块化 5 指独立雕塑篮球手掌（大拇指+4根自然微曲手指，左右自动镜像复用！）
- */
 export function instantiateModularHand(
   pack: ScultaAssetPack,
   side: 'left' | 'right',
@@ -414,9 +507,6 @@ export function instantiateModularHand(
   return clone;
 }
 
-/**
- * 克隆模块化双段联动短裤裤管 + 雕塑股四头肌大腿（支持时代版型缩放与压缩裤材质热切）
- */
 export function instantiateModularThigh(
   pack: ScultaAssetPack,
   shortsColor: THREE.Color,
@@ -429,30 +519,33 @@ export function instantiateModularThigh(
   let shortsMesh: THREE.Mesh | null = null;
   let quadMesh: THREE.Mesh | null = null;
 
-  const shortsMat = new THREE.MeshStandardMaterial({
-    color: shortsColor,
-    roughness: 0.52,
-    metalness: 0.06,
-    normalMap: pbr?.jerseyNormal ?? null,
-    normalScale: new THREE.Vector2(0.55, 0.55),
-    roughnessMap: pbr?.jerseyRoughness ?? null,
-  });
-  const trimMat = new THREE.MeshStandardMaterial({
-    color: trimColor,
-    roughness: 0.46,
-    metalness: 0.12,
-    normalMap: pbr?.knitNormal ?? null,
-    normalScale: new THREE.Vector2(0.45, 0.45),
-  });
+  const shortsMat = getSharedMat(`thigh-shorts-${shortsColor.getHexString()}-${pbr ? 1 : 0}`, () =>
+    new THREE.MeshStandardMaterial({
+      color: shortsColor.clone(),
+      roughness: 0.52,
+      metalness: 0.06,
+      normalMap: pbr?.jerseyNormal ?? null,
+      normalScale: new THREE.Vector2(0.55, 0.55),
+      roughnessMap: pbr?.jerseyRoughness ?? null,
+    })
+  );
+  const trimMat = getSharedMat(`thigh-trim-${trimColor.getHexString()}-${pbr ? 1 : 0}`, () =>
+    new THREE.MeshStandardMaterial({
+      color: trimColor.clone(),
+      roughness: 0.46,
+      metalness: 0.12,
+      normalMap: pbr?.knitNormal ?? null,
+      normalScale: new THREE.Vector2(0.45, 0.45),
+    })
+  );
 
   clone.traverse((obj) => {
     const m = obj as THREE.Mesh;
     if (!m.isMesh) return;
-    const matName = (m.material as THREE.Material | undefined)?.name ?? '';
-    if (matName.includes('thigh_shorts')) {
+    if (m.name === 'thigh_shorts') {
       m.material = shortsMat;
       shortsMesh = m;
-    } else if (matName.includes('thigh_trim')) {
+    } else if (m.name === 'thigh_trim') {
       m.material = trimMat;
     } else {
       m.material = skinMat;
@@ -462,9 +555,6 @@ export function instantiateModularThigh(
   return { group: clone, shortsMesh, quadMesh };
 }
 
-/**
- * 克隆模块化雕塑腓肠肌小腿 + NBA 罗纹高筒球袜（支持全长紧身裤材质实时热切换）
- */
 export function instantiateModularCalf(
   pack: ScultaAssetPack,
   skinMat: THREE.MeshStandardMaterial,
@@ -475,29 +565,32 @@ export function instantiateModularCalf(
   clone.rotation.y = Math.PI;
   let calfMesh: THREE.Mesh | null = null;
 
-  const sockMat = new THREE.MeshStandardMaterial({
-    color: 0xf4f6f9,
-    roughness: 0.68,
-    metalness: 0.02,
-    normalMap: pbr?.knitNormal ?? null,
-    normalScale: new THREE.Vector2(0.65, 0.65),
-    roughnessMap: pbr?.knitRoughness ?? null,
-  });
-  const sockAccentMat = new THREE.MeshStandardMaterial({
-    color: sockAccentColor,
-    roughness: 0.56,
-    metalness: 0.06,
-    normalMap: pbr?.knitNormal ?? null,
-    normalScale: new THREE.Vector2(0.55, 0.55),
-  });
+  const sockMat = getSharedMat(`calf-sock-${pbr ? 1 : 0}`, () =>
+    new THREE.MeshStandardMaterial({
+      color: 0xf4f6f9,
+      roughness: 0.68,
+      metalness: 0.02,
+      normalMap: pbr?.knitNormal ?? null,
+      normalScale: new THREE.Vector2(0.65, 0.65),
+      roughnessMap: pbr?.knitRoughness ?? null,
+    })
+  );
+  const sockAccentMat = getSharedMat(`calf-accent-${sockAccentColor.getHexString()}-${pbr ? 1 : 0}`, () =>
+    new THREE.MeshStandardMaterial({
+      color: sockAccentColor.clone(),
+      roughness: 0.56,
+      metalness: 0.06,
+      normalMap: pbr?.knitNormal ?? null,
+      normalScale: new THREE.Vector2(0.55, 0.55),
+    })
+  );
 
   clone.traverse((obj) => {
     const m = obj as THREE.Mesh;
     if (!m.isMesh) return;
-    const matName = (m.material as THREE.Material | undefined)?.name ?? '';
-    if (matName.includes('calf_sock_accent')) {
+    if (m.name === 'calf_sock_accent') {
       m.material = sockAccentMat;
-    } else if (matName.includes('calf_sock')) {
+    } else if (m.name === 'calf_sock') {
       m.material = sockMat;
     } else {
       m.material = skinMat;
@@ -507,9 +600,6 @@ export function instantiateModularCalf(
   return { group: clone, calfMesh };
 }
 
-/**
- * 克隆模块化 3D 雕塑发型（与球员 hairMat 联动，按 DNA 自由组合！）
- */
 export function instantiateModularHair(
   pack: ScultaAssetPack,
   key: SculptedHairModuleKey,
@@ -526,9 +616,11 @@ export function instantiateModularHair(
   return clone;
 }
 
-/**
- * 克隆可复用高精度高帮/低帮签名篮球鞋（融合 CC0 Poly Haven 皮革法线与粗糙度贴图！）
- */
+function meshRole(m: THREE.Mesh): string {
+  const matName = Array.isArray(m.material) ? (m.material[0]?.name ?? '') : (m.material?.name ?? '');
+  return (m.name || matName).toLowerCase();
+}
+
 export function instantiateSneaker(
   pack: ScultaAssetPack,
   upperColor: THREE.Color,
@@ -537,53 +629,49 @@ export function instantiateSneaker(
 ): THREE.Group {
   const clone = pack.sneakerTemplate.clone(true);
   clone.rotation.y = Math.PI;
-  const upperMat = new THREE.MeshStandardMaterial({
-    color: upperColor,
-    roughness: 0.38,
-    metalness: 0.14,
-    normalMap: pbr?.leatherNormal ?? null,
-    normalScale: new THREE.Vector2(0.62, 0.62),
-    roughnessMap: pbr?.leatherRoughness ?? null,
-  });
-  const accentMat = new THREE.MeshStandardMaterial({
-    color: accentColor,
-    roughness: 0.36,
-    metalness: 0.24,
-    normalMap: pbr?.knitNormal ?? null,
-    normalScale: new THREE.Vector2(0.48, 0.48),
-  });
-  const lacesMat = new THREE.MeshStandardMaterial({
-    color: 0xf8fafc,
-    roughness: 0.62,
-    metalness: 0.02,
-    normalMap: pbr?.knitNormal ?? null,
-    normalScale: new THREE.Vector2(0.55, 0.55),
-  });
-  const soleMat = new THREE.MeshStandardMaterial({
-    color: 0xf8fafc,
-    roughness: 0.42,
-    metalness: 0.06,
-  });
+  const upperMat = getSharedMat(`shoe-upper-${upperColor.getHexString()}-${pbr ? 1 : 0}`, () =>
+    new THREE.MeshStandardMaterial({
+      color: upperColor.clone(),
+      roughness: 0.38,
+      metalness: 0.14,
+      normalMap: pbr?.leatherNormal ?? null,
+      normalScale: new THREE.Vector2(0.62, 0.62),
+      roughnessMap: pbr?.leatherRoughness ?? null,
+    })
+  );
+  const accentMat = getSharedMat(`shoe-accent-${accentColor.getHexString()}-${pbr ? 1 : 0}`, () =>
+    new THREE.MeshStandardMaterial({
+      color: accentColor.clone(),
+      roughness: 0.36,
+      metalness: 0.24,
+      normalMap: pbr?.knitNormal ?? null,
+      normalScale: new THREE.Vector2(0.48, 0.48),
+    })
+  );
+  const lacesMat = getSharedMat(`shoe-laces-${pbr ? 1 : 0}`, () =>
+    new THREE.MeshStandardMaterial({
+      color: 0xf8fafc,
+      roughness: 0.62,
+      metalness: 0.02,
+      normalMap: pbr?.knitNormal ?? null,
+      normalScale: new THREE.Vector2(0.55, 0.55),
+    })
+  );
+  const soleMat = getSharedMat('shoe-sole', () =>
+    new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.42, metalness: 0.06 })
+  );
   clone.traverse((obj) => {
     const m = obj as THREE.Mesh;
     if (!m.isMesh) return;
-    const matName = (m.material as THREE.Material | undefined)?.name ?? '';
-    if (matName.includes('upper')) {
-      m.material = upperMat;
-    } else if (matName.includes('laces')) {
-      m.material = lacesMat;
-    } else if (matName.includes('accent')) {
-      m.material = accentMat;
-    } else {
-      m.material = soleMat;
-    }
+    const role = meshRole(m);
+    if (role.includes('upper')) m.material = upperMat;
+    else if (role.includes('laces')) m.material = lacesMat;
+    else if (role.includes('accent')) m.material = accentMat;
+    else m.material = soleMat;
   });
   return clone;
 }
 
-/**
- * 克隆可复用雕琢篮球短裤骨盆模块（融合 CC0 织物法线与粗糙度贴图！）
- */
 export function instantiateShorts(
   pack: ScultaAssetPack,
   shortsColor: THREE.Color,
@@ -593,26 +681,29 @@ export function instantiateShorts(
   if (!pack.shortsTemplate) return null;
   const clone = pack.shortsTemplate.clone(true);
   clone.rotation.y = Math.PI;
-  const trimMat = new THREE.MeshStandardMaterial({
-    color: trimColor,
-    roughness: 0.46,
-    metalness: 0.12,
-    normalMap: pbr?.knitNormal ?? null,
-    normalScale: new THREE.Vector2(0.5, 0.5),
-  });
-  const mainMat = new THREE.MeshStandardMaterial({
-    color: shortsColor,
-    roughness: 0.52,
-    metalness: 0.06,
-    normalMap: pbr?.jerseyNormal ?? null,
-    normalScale: new THREE.Vector2(0.58, 0.58),
-    roughnessMap: pbr?.jerseyRoughness ?? null,
-  });
+  const trimMat = getSharedMat(`shorts-trim-${trimColor.getHexString()}-${pbr ? 1 : 0}`, () =>
+    new THREE.MeshStandardMaterial({
+      color: trimColor.clone(),
+      roughness: 0.46,
+      metalness: 0.12,
+      normalMap: pbr?.knitNormal ?? null,
+      normalScale: new THREE.Vector2(0.5, 0.5),
+    })
+  );
+  const mainMat = getSharedMat(`shorts-main-${shortsColor.getHexString()}-${pbr ? 1 : 0}`, () =>
+    new THREE.MeshStandardMaterial({
+      color: shortsColor.clone(),
+      roughness: 0.52,
+      metalness: 0.06,
+      normalMap: pbr?.jerseyNormal ?? null,
+      normalScale: new THREE.Vector2(0.58, 0.58),
+      roughnessMap: pbr?.jerseyRoughness ?? null,
+    })
+  );
   clone.traverse((obj) => {
     const m = obj as THREE.Mesh;
     if (!m.isMesh) return;
-    const matName = (m.material as THREE.Material | undefined)?.name ?? '';
-    m.material = matName.includes('trim') ? trimMat : mainMat;
+    m.material = meshRole(m).includes('trim') ? trimMat : mainMat;
   });
   return clone;
 }
@@ -622,37 +713,109 @@ export function instantiateBenchChair(
   teamColorHex: string
 ): THREE.Group {
   const clone = pack.benchChairTemplate.clone(true);
-  const teamCol = new THREE.Color(teamColorHex);
+  const accentMat = getSharedMat(`chair-accent-${teamColorHex}`, () =>
+    new THREE.MeshStandardMaterial({
+      color: new THREE.Color(teamColorHex),
+      roughness: 0.48,
+      metalness: 0.14,
+    })
+  );
+  const frameMat = getSharedMat('chair-frame', () =>
+    new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.32, metalness: 0.82 })
+  );
+  const seatMat = getSharedMat('chair-seat', () =>
+    new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.56, metalness: 0.08 })
+  );
   clone.traverse((obj) => {
     const m = obj as THREE.Mesh;
     if (!m.isMesh) return;
-    const matName = (m.material as THREE.Material | undefined)?.name ?? '';
-    if (matName.includes('accent')) {
-      m.material = new THREE.MeshStandardMaterial({
-        color: teamCol,
-        roughness: 0.48,
-        metalness: 0.14,
-      });
-    } else if (matName.includes('frame')) {
-      m.material = new THREE.MeshStandardMaterial({
-        color: 0x1e293b,
-        roughness: 0.32,
-        metalness: 0.82,
-      });
-    } else {
-      m.material = new THREE.MeshStandardMaterial({
-        color: 0x0f172a,
-        roughness: 0.56,
-        metalness: 0.08,
-      });
-    }
+    const role = meshRole(m);
+    if (role.includes('accent')) m.material = accentMat;
+    else if (role.includes('frame')) m.material = frameMat;
+    else m.material = seatMat;
   });
   return clone;
 }
 
 /**
- * 克隆可复用液压防撞篮架（共享几何缓冲，左右半场各挂 1 套，自动镜像）
+ * InstancedMesh 批渲染全部替补席皮椅 + 替补球员躯干与头雕（140+ Draw Calls → 5 Draw Calls！）
  */
+export function instantiateInstancedBenchSet(
+  pack: ScultaAssetPack,
+  anchors: ReadonlyArray<{ x: number; z: number; teamHex: string }>,
+  benchHeadMat: THREE.MeshStandardMaterial
+): THREE.Group {
+  const group = new THREE.Group();
+  const count = anchors.length;
+  if (count === 0) return group;
+
+  const dummy = new THREE.Object3D();
+  const colorTmp = new THREE.Color();
+
+  // 1. 全部 10 张折叠皮椅（仅 3 次 Instanced Draw Calls）
+  const chairAccentMat = getSharedMat('chair-inst-accent', () =>
+    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.48, metalness: 0.14 })
+  );
+  const chairFrameMat = getSharedMat('chair-frame', () =>
+    new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.32, metalness: 0.82 })
+  );
+  const chairSeatMat = getSharedMat('chair-seat', () =>
+    new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.56, metalness: 0.08 })
+  );
+  pack.benchChairTemplate.traverse((obj) => {
+    const m = obj as THREE.Mesh;
+    if (!m.isMesh || !m.geometry) return;
+    const mat = m.name === 'accent' ? chairAccentMat : m.name === 'frame' ? chairFrameMat : chairSeatMat;
+    const inst = new THREE.InstancedMesh(m.geometry, mat, count);
+    for (let i = 0; i < count; i++) {
+      dummy.position.set(anchors[i].x, 0, anchors[i].z);
+      dummy.rotation.set(0, Math.PI, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      inst.setMatrixAt(i, dummy.matrix);
+      if (m.name === 'accent') {
+        colorTmp.set(anchors[i].teamHex);
+        inst.setColorAt(i, colorTmp);
+      }
+    }
+    inst.instanceMatrix.needsUpdate = true;
+    if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+    group.add(inst);
+  });
+
+  // 2. 全部 10 名替补躯干（1 次 Instanced Draw Call）
+  const benchTorsoInstMat = getSharedMat('bench-inst-torso', () =>
+    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55, metalness: 0.08 })
+  );
+  const torsoInst = new THREE.InstancedMesh(pack.torsoGeometry, benchTorsoInstMat, count);
+  for (let i = 0; i < count; i++) {
+    dummy.position.set(anchors[i].x, 0.7, anchors[i].z + 0.03);
+    dummy.rotation.set(0, Math.PI, 0);
+    dummy.scale.set(0.74, 0.84, 0.74);
+    dummy.updateMatrix();
+    torsoInst.setMatrixAt(i, dummy.matrix);
+    colorTmp.set(anchors[i].teamHex);
+    torsoInst.setColorAt(i, colorTmp);
+  }
+  torsoInst.instanceMatrix.needsUpdate = true;
+  if (torsoInst.instanceColor) torsoInst.instanceColor.needsUpdate = true;
+  group.add(torsoInst);
+
+  // 3. 全部 10 具替补头雕壳体（1 次 Instanced Draw Call）
+  const headInst = new THREE.InstancedMesh(pack.headShellGeometry, benchHeadMat, count);
+  for (let i = 0; i < count; i++) {
+    dummy.position.set(anchors[i].x, 0.99, anchors[i].z + 0.03);
+    dummy.rotation.set(0, Math.PI, 0);
+    dummy.scale.set(0.95, 0.82, 0.92);
+    dummy.updateMatrix();
+    headInst.setMatrixAt(i, dummy.matrix);
+  }
+  headInst.instanceMatrix.needsUpdate = true;
+  group.add(headInst);
+
+  return group;
+}
+
 export function instantiateHoopStanchion(
   pack: ScultaAssetPack,
   side: -1 | 1,
@@ -661,149 +824,124 @@ export function instantiateHoopStanchion(
   const clone = pack.hoopStanchionTemplate.clone(true);
   clone.position.set(side * hoopX, 0, 0);
   clone.rotation.y = side === 1 ? 0 : Math.PI;
+  const chromeMat = getSharedMat('hoop-chrome', () =>
+    new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.2, metalness: 0.92 })
+  );
+  const padMat = getSharedMat('hoop-pad', () =>
+    new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.74, metalness: 0.08 })
+  );
+  const steelMat = getSharedMat('hoop-steel', () =>
+    new THREE.MeshStandardMaterial({ color: 0x1a2232, roughness: 0.32, metalness: 0.8 })
+  );
   clone.traverse((obj) => {
     const m = obj as THREE.Mesh;
     if (!m.isMesh) return;
-    const matName = (m.material as THREE.Material | undefined)?.name ?? '';
-    if (matName.includes('chrome')) {
-      m.material = new THREE.MeshStandardMaterial({
-        color: 0xcbd5e1,
-        roughness: 0.2,
-        metalness: 0.92,
-      });
-    } else if (matName.includes('pad')) {
-      m.material = new THREE.MeshStandardMaterial({
-        color: 0x0f172a,
-        roughness: 0.74,
-        metalness: 0.08,
-      });
-    } else {
-      m.material = new THREE.MeshStandardMaterial({
-        color: 0x1a2232,
-        roughness: 0.32,
-        metalness: 0.8,
-      });
-    }
+    const role = meshRole(m);
+    if (role.includes('chrome')) m.material = chromeMat;
+    else if (role.includes('pad')) m.material = padMat;
+    else m.material = steelMat;
   });
   return clone;
 }
 
-/**
- * 克隆场边技术台（含 3 台实例化转播监视器，LED 面板可融入主队金色/品牌强调色）
- */
 export function instantiateScorersTable(
   pack: ScultaAssetPack,
   accentColorHex: string
 ): THREE.Group {
   const clone = pack.scorersTableTemplate.clone(true);
-  const accentCol = new THREE.Color(accentColorHex);
+  const accentMat = getSharedMat(`scorers-accent-${accentColorHex}`, () => {
+    const accentCol = new THREE.Color(accentColorHex);
+    return new THREE.MeshStandardMaterial({
+      color: accentCol,
+      emissive: accentCol,
+      emissiveIntensity: 0.34,
+      roughness: 0.24,
+      metalness: 0.62,
+    });
+  });
+  const monitorMat = getSharedMat('scorers-monitor', () =>
+    new THREE.MeshStandardMaterial({
+      color: 0x0f172a,
+      emissive: 0x1d4ed8,
+      emissiveIntensity: 0.25,
+      roughness: 0.22,
+      metalness: 0.45,
+    })
+  );
+  const topMat = getSharedMat('scorers-top', () =>
+    new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.34, metalness: 0.42 })
+  );
+  const bodyMat = getSharedMat('scorers-body', () =>
+    new THREE.MeshStandardMaterial({ color: 0x090d16, roughness: 0.48, metalness: 0.36 })
+  );
   clone.traverse((obj) => {
     const m = obj as THREE.Mesh;
     if (!m.isMesh) return;
-    const matName = (m.material as THREE.Material | undefined)?.name ?? '';
-    if (matName.includes('accent')) {
-      m.material = new THREE.MeshStandardMaterial({
-        color: accentCol,
-        emissive: accentCol,
-        emissiveIntensity: 0.34,
-        roughness: 0.24,
-        metalness: 0.62,
-      });
-    } else if (matName.includes('monitor')) {
-      m.material = new THREE.MeshStandardMaterial({
-        color: 0x0f172a,
-        emissive: 0x1d4ed8,
-        emissiveIntensity: 0.25,
-        roughness: 0.22,
-        metalness: 0.45,
-      });
-    } else if (matName.includes('top')) {
-      m.material = new THREE.MeshStandardMaterial({
-        color: 0x111827,
-        roughness: 0.34,
-        metalness: 0.42,
-      });
-    } else {
-      m.material = new THREE.MeshStandardMaterial({
-        color: 0x090d16,
-        roughness: 0.48,
-        metalness: 0.36,
-      });
-    }
+    const role = meshRole(m);
+    if (role.includes('accent')) m.material = accentMat;
+    else if (role.includes('monitor')) m.material = monitorMat;
+    else if (role.includes('top')) m.material = topMat;
+    else m.material = bodyMat;
   });
   return clone;
 }
 
-/**
- * 克隆场边转播电影摄像机位（四角底线 4x 复用，内置红色 ON-AIR Tally 指示灯）
- */
 export function instantiateCameraRig(pack: ScultaAssetPack): THREE.Group {
   const clone = pack.cameraRigTemplate.clone(true);
+  const tallyMat = getSharedMat('cam-tally', () =>
+    new THREE.MeshStandardMaterial({
+      color: 0xef4444,
+      emissive: 0xef4444,
+      emissiveIntensity: 0.92,
+      roughness: 0.2,
+      metalness: 0.1,
+    })
+  );
+  const lensMat = getSharedMat('cam-lens', () =>
+    new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.16, metalness: 0.92 })
+  );
+  const tripodMat = getSharedMat('cam-tripod', () =>
+    new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.32, metalness: 0.84 })
+  );
+  const bodyMat = getSharedMat('cam-body', () =>
+    new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.38, metalness: 0.62 })
+  );
   clone.traverse((obj) => {
     const m = obj as THREE.Mesh;
     if (!m.isMesh) return;
-    const matName = (m.material as THREE.Material | undefined)?.name ?? '';
-    if (matName.includes('tally')) {
-      m.material = new THREE.MeshStandardMaterial({
-        color: 0xef4444,
-        emissive: 0xef4444,
-        emissiveIntensity: 0.92,
-        roughness: 0.2,
-        metalness: 0.1,
-      });
-    } else if (matName.includes('lens')) {
-      m.material = new THREE.MeshStandardMaterial({
-        color: 0x0f172a,
-        roughness: 0.16,
-        metalness: 0.92,
-      });
-    } else if (matName.includes('tripod')) {
-      m.material = new THREE.MeshStandardMaterial({
-        color: 0x334155,
-        roughness: 0.32,
-        metalness: 0.84,
-      });
-    } else {
-      m.material = new THREE.MeshStandardMaterial({
-        color: 0x0f172a,
-        roughness: 0.38,
-        metalness: 0.62,
-      });
-    }
+    const role = meshRole(m);
+    if (role.includes('tally')) m.material = tallyMat;
+    else if (role.includes('lens')) m.material = lensMat;
+    else if (role.includes('tripod')) m.material = tripodMat;
+    else m.material = bodyMat;
   });
   return clone;
 }
 
-/**
- * 克隆悬吊八角大屏结构框架
- */
 export function instantiateJumbotronFrame(pack: ScultaAssetPack): THREE.Group {
   const clone = pack.jumbotronTemplate.clone(true);
+  const trimMat = getSharedMat('jumbo-trim', () =>
+    new THREE.MeshStandardMaterial({
+      color: 0xd4af37,
+      roughness: 0.28,
+      metalness: 0.78,
+      emissive: 0x422006,
+      emissiveIntensity: 0.22,
+    })
+  );
+  const cableMat = getSharedMat('jumbo-cable', () =>
+    new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.35, metalness: 0.88 })
+  );
+  const bodyMat = getSharedMat('jumbo-body', () =>
+    new THREE.MeshStandardMaterial({ color: 0x0b101d, roughness: 0.46, metalness: 0.45 })
+  );
   clone.traverse((obj) => {
     const m = obj as THREE.Mesh;
     if (!m.isMesh) return;
-    const matName = (m.material as THREE.Material | undefined)?.name ?? '';
-    if (matName.includes('trim')) {
-      m.material = new THREE.MeshStandardMaterial({
-        color: 0xd4af37,
-        roughness: 0.28,
-        metalness: 0.78,
-        emissive: 0x422006,
-        emissiveIntensity: 0.22,
-      });
-    } else if (matName.includes('cable')) {
-      m.material = new THREE.MeshStandardMaterial({
-        color: 0x475569,
-        roughness: 0.35,
-        metalness: 0.88,
-      });
-    } else {
-      m.material = new THREE.MeshStandardMaterial({
-        color: 0x0b101d,
-        roughness: 0.46,
-        metalness: 0.45,
-      });
-    }
+    const role = meshRole(m);
+    if (role.includes('trim')) m.material = trimMat;
+    else if (role.includes('cable')) m.material = cableMat;
+    else m.material = bodyMat;
   });
   return clone;
 }

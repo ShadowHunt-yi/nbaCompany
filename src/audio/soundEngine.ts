@@ -4,9 +4,10 @@
  */
 class SoundEngine {
   private ctx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
   private muted = false;
 
-  private ensureCtx(): AudioContext | null {
+  private ensureCtx(): { ctx: AudioContext; out: GainNode } | null {
     if (this.muted || typeof window === 'undefined') return null;
     const AudioCtx =
       window.AudioContext ||
@@ -16,10 +17,17 @@ class SoundEngine {
       if (!this.ctx) {
         this.ctx = new AudioCtx();
       }
-      if (this.ctx.state === 'suspended') {
-        void this.ctx.resume().catch(() => {});
+      if (!this.masterGain) {
+        this.masterGain = this.ctx.createGain();
+        this.masterGain.gain.setValueAtTime(this.muted ? 0 : 1, this.ctx.currentTime);
+        this.masterGain.connect(this.ctx.destination);
       }
-      return this.ctx;
+      if (this.ctx.state === 'suspended') {
+        // 自动播放策略挂起时仅异步唤醒，绝不向冻结的 t=0 队列堆叠音效防止首次点击爆音！
+        void this.ctx.resume().catch(() => {});
+        return null;
+      }
+      return { ctx: this.ctx, out: this.masterGain };
     } catch {
       return null;
     }
@@ -27,6 +35,11 @@ class SoundEngine {
 
   setMuted(muted: boolean) {
     this.muted = muted;
+    if (this.ctx && this.masterGain) {
+      const now = this.ctx.currentTime;
+      this.masterGain.gain.cancelScheduledValues(now);
+      this.masterGain.gain.setValueAtTime(muted ? 0 : 1, now);
+    }
   }
 
   isMuted(): boolean {
@@ -35,8 +48,9 @@ class SoundEngine {
 
   /** 三分/中投刷网声（带通滤波白噪音） */
   playSwish() {
-    const ctx = this.ensureCtx();
-    if (!ctx) return;
+    const audio = this.ensureCtx();
+    if (!audio) return;
+    const { ctx, out } = audio;
     const duration = 0.16;
     const bufferSize = Math.floor(ctx.sampleRate * duration);
     const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
@@ -52,14 +66,15 @@ class SoundEngine {
     filter.frequency.setValueAtTime(2800, ctx.currentTime);
     filter.Q.setValueAtTime(1.4, ctx.currentTime);
     src.connect(filter);
-    filter.connect(ctx.destination);
+    filter.connect(out);
     src.start();
   }
 
   /** 暴扣低频重击 + 金属篮筐回震声 */
   playRimDunk() {
-    const ctx = this.ensureCtx();
-    if (!ctx) return;
+    const audio = this.ensureCtx();
+    if (!audio) return;
+    const { ctx, out } = audio;
     const t = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -69,7 +84,7 @@ class SoundEngine {
     gain.gain.setValueAtTime(0.34, t);
     gain.gain.exponentialRampToValueAtTime(0.001, t + 0.26);
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(out);
     osc.start(t);
     osc.stop(t + 0.27);
 
@@ -82,15 +97,16 @@ class SoundEngine {
     rimGain.gain.setValueAtTime(0.08, t + 0.015);
     rimGain.gain.exponentialRampToValueAtTime(0.001, t + 0.21);
     rimOsc.connect(rimGain);
-    rimGain.connect(ctx.destination);
+    rimGain.connect(out);
     rimOsc.start(t + 0.015);
     rimOsc.stop(t + 0.22);
   }
 
   /** 打铁砸筐金属回弹声 */
   playRimClank() {
-    const ctx = this.ensureCtx();
-    if (!ctx) return;
+    const audio = this.ensureCtx();
+    if (!audio) return;
+    const { ctx, out } = audio;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'square';
@@ -99,15 +115,16 @@ class SoundEngine {
     gain.gain.setValueAtTime(0.09, ctx.currentTime);
     gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.13);
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(out);
     osc.start();
     osc.stop(ctx.currentTime + 0.14);
   }
 
   /** 排球大帽清脆拍球 + 低频冲击声 */
   playBlockSwat() {
-    const ctx = this.ensureCtx();
-    if (!ctx) return;
+    const audio = this.ensureCtx();
+    if (!audio) return;
+    const { ctx, out } = audio;
     const t = ctx.currentTime;
     const dur = 0.09;
     const bufferSize = Math.floor(ctx.sampleRate * dur);
@@ -124,7 +141,7 @@ class SoundEngine {
     hp.frequency.setValueAtTime(1450, t);
     hp.Q.setValueAtTime(0.9, t);
     noise.connect(hp);
-    hp.connect(ctx.destination);
+    hp.connect(out);
     noise.start(t);
 
     const thump = ctx.createOscillator();
@@ -135,15 +152,16 @@ class SoundEngine {
     thumpGain.gain.setValueAtTime(0.28, t);
     thumpGain.gain.exponentialRampToValueAtTime(0.001, t + 0.13);
     thump.connect(thumpGain);
-    thumpGain.connect(ctx.destination);
+    thumpGain.connect(out);
     thump.start(t);
     thump.stop(t + 0.14);
   }
 
   /** 生断切球短促剥球声 */
   playStealPoke() {
-    const ctx = this.ensureCtx();
-    if (!ctx) return;
+    const audio = this.ensureCtx();
+    if (!audio) return;
+    const { ctx, out } = audio;
     const t = ctx.currentTime;
     const dur = 0.06;
     const bufferSize = Math.floor(ctx.sampleRate * dur);
@@ -160,14 +178,15 @@ class SoundEngine {
     bp.frequency.setValueAtTime(2200, t);
     bp.Q.setValueAtTime(1.6, t);
     src.connect(bp);
-    bp.connect(ctx.destination);
+    bp.connect(out);
     src.start(t);
   }
 
   /** 脚踝终结/欧洲步球鞋地板高频摩擦声（Sneaker Squeak） */
   playSneakerSqueak() {
-    const ctx = this.ensureCtx();
-    if (!ctx) return;
+    const audio = this.ensureCtx();
+    if (!audio) return;
+    const { ctx, out } = audio;
     const t = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -179,15 +198,16 @@ class SoundEngine {
     gain.gain.linearRampToValueAtTime(0.065, t + 0.015);
     gain.gain.exponentialRampToValueAtTime(0.001, t + 0.072);
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(out);
     osc.start(t);
     osc.stop(t + 0.078);
   }
 
   /** 球馆观众欢呼声浪（用于隔扣、关键三分、血帽与攻击波爆发） */
   playCrowdRoar(intensity = 0.7) {
-    const ctx = this.ensureCtx();
-    if (!ctx) return;
+    const audio = this.ensureCtx();
+    if (!audio) return;
+    const { ctx, out } = audio;
     const t = ctx.currentTime;
     const clamped = Math.max(0.25, Math.min(1.0, intensity));
     const dur = 0.55 + clamped * 0.35;
@@ -209,14 +229,15 @@ class SoundEngine {
     bp.frequency.linearRampToValueAtTime(540, t + dur);
     bp.Q.setValueAtTime(0.85, t);
     src.connect(bp);
-    bp.connect(ctx.destination);
+    bp.connect(out);
     src.start(t);
   }
 
   /** 裁判 / 叫暂停哨声 */
   playWhistle() {
-    const ctx = this.ensureCtx();
-    if (!ctx) return;
+    const audio = this.ensureCtx();
+    if (!audio) return;
+    const { ctx, out } = audio;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'sine';
@@ -226,15 +247,16 @@ class SoundEngine {
     gain.gain.setValueAtTime(0.14, ctx.currentTime);
     gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.24);
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(out);
     osc.start();
     osc.stop(ctx.currentTime + 0.25);
   }
 
   /** 节末 / 终场蜂鸣器 */
   playBuzzer() {
-    const ctx = this.ensureCtx();
-    if (!ctx) return;
+    const audio = this.ensureCtx();
+    if (!audio) return;
+    const { ctx, out } = audio;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'sawtooth';
@@ -242,15 +264,16 @@ class SoundEngine {
     gain.gain.setValueAtTime(0.18, ctx.currentTime);
     gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.55);
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(out);
     osc.start();
     osc.stop(ctx.currentTime + 0.56);
   }
 
   /** NBA 选秀夜经典和弦钟声 */
   playDraftChime() {
-    const ctx = this.ensureCtx();
-    if (!ctx) return;
+    const audio = this.ensureCtx();
+    if (!audio) return;
+    const { ctx, out } = audio;
     const notes = [523.25, 659.25, 783.99, 1046.5];
     notes.forEach((freq, idx) => {
       const osc = ctx.createOscillator();
@@ -261,7 +284,7 @@ class SoundEngine {
       gain.gain.setValueAtTime(0.12, t);
       gain.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
       osc.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(out);
       osc.start(t);
       osc.stop(t + 0.36);
     });
@@ -269,8 +292,9 @@ class SoundEngine {
 
   /** 交易 / 签约达成提示音 */
   playDealSigned() {
-    const ctx = this.ensureCtx();
-    if (!ctx) return;
+    const audio = this.ensureCtx();
+    if (!audio) return;
+    const { ctx, out } = audio;
     [587.33, 880].forEach((freq, idx) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
@@ -280,7 +304,7 @@ class SoundEngine {
       gain.gain.setValueAtTime(0.14, t);
       gain.gain.exponentialRampToValueAtTime(0.001, t + 0.25);
       osc.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(out);
       osc.start(t);
       osc.stop(t + 0.26);
     });
@@ -288,8 +312,9 @@ class SoundEngine {
 
   /** 地板运球低频弹性拍击声（模拟实木球馆弹性回响） */
   playDribbleBounce(volume = 0.09) {
-    const ctx = this.ensureCtx();
-    if (!ctx) return;
+    const audio = this.ensureCtx();
+    if (!audio) return;
+    const { ctx, out } = audio;
     const t = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -299,15 +324,16 @@ class SoundEngine {
     gain.gain.setValueAtTime(Math.max(0.02, Math.min(0.18, volume)), t);
     gain.gain.exponentialRampToValueAtTime(0.001, t + 0.075);
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(out);
     osc.start(t);
     osc.stop(t + 0.08);
   }
 
   /** NBA 球馆经典风琴冲锋和弦（Hammond Organ Charge：攻击波高潮或 ATO 暂停重返球场时响起） */
   playMomentumOrgan() {
-    const ctx = this.ensureCtx();
-    if (!ctx) return;
+    const audio = this.ensureCtx();
+    if (!audio) return;
+    const { ctx, out } = audio;
     const notes = [261.63, 329.63, 392.0, 523.25]; // C4-E4-G4-C5
     notes.forEach((freq, idx) => {
       const osc = ctx.createOscillator();
@@ -324,7 +350,7 @@ class SoundEngine {
       gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
       osc.connect(filter);
       filter.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(out);
       osc.start(t);
       osc.stop(t + dur + 0.02);
     });

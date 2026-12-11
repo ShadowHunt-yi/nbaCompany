@@ -237,12 +237,21 @@ export const ArenaWebGPUBackdrop: React.FC<ArenaWebGPUBackdropProps> = ({
     };
     window.addEventListener('resize', handleResize);
 
-    // 6. 优先异步初始化 WebGPURenderer，无 WebGPU 时无缝回退 WebGL2
+    // 6. 优先探测真实 WebGPU 适配器后再异步加载 WebGPURenderer（避免无 GPU 适配器时下载 745kB 模块并产生降级告警）
     const initRenderer = async () => {
       let mode: 'WebGPU' | 'WebGL2' = 'WebGL2';
-      const hasWebGPU = typeof navigator !== 'undefined' && 'gpu' in navigator;
+      let hasGpuAdapter = false;
+      if (typeof navigator !== 'undefined' && 'gpu' in navigator) {
+        try {
+          const navGpu = (navigator as unknown as { gpu?: { requestAdapter?: () => Promise<unknown> } }).gpu;
+          const adapter = navGpu?.requestAdapter ? await navGpu.requestAdapter() : null;
+          hasGpuAdapter = Boolean(adapter);
+        } catch {
+          hasGpuAdapter = false;
+        }
+      }
 
-      if (hasWebGPU) {
+      if (hasGpuAdapter && !disposed) {
         type GpuRendererLike = {
           init: () => Promise<unknown>;
           dispose: () => void;

@@ -389,25 +389,29 @@ const reusableGaitSample: GaitCycleSample = {
 };
 
 /**
- * 采样双腿相位互补（左腿 u，右腿 (u + 0.5) % 1）的人类真实篮球跑动生物力学曲线
+ * 采样双腿相位互补（左腿 u，右腿 (u + 0.5) % 1）的人类真实篮球跑动生物力学曲线。
+ * 支持传入独立目标缓冲 `out`，避免同一帧连续采样前进/倒退步态时发生单例对象原地覆盖！
  */
-export function sampleGaitMocapCurve(stridePhase: number): Readonly<GaitCycleSample> {
+export function sampleGaitMocapCurve(
+  stridePhase: number,
+  out: GaitCycleSample = reusableGaitSample
+): Readonly<GaitCycleSample> {
   const twoPi = Math.PI * 2;
   const uL = (((stridePhase % twoPi) + twoPi) % twoPi) / twoPi;
   const uR = (uL + 0.5) % 1.0;
 
-  reusableGaitSample.lHipX = sampleCurveTrack(GAIT_HIP_X, uL);
-  reusableGaitSample.rHipX = sampleCurveTrack(GAIT_HIP_X, uR);
-  reusableGaitSample.lKneeX = sampleCurveTrack(GAIT_KNEE_X, uL);
-  reusableGaitSample.rKneeX = sampleCurveTrack(GAIT_KNEE_X, uR);
-  reusableGaitSample.lAnkleX = sampleCurveTrack(GAIT_ANKLE_X, uL);
-  reusableGaitSample.rAnkleX = sampleCurveTrack(GAIT_ANKLE_X, uR);
+  out.lHipX = sampleCurveTrack(GAIT_HIP_X, uL);
+  out.rHipX = sampleCurveTrack(GAIT_HIP_X, uR);
+  out.lKneeX = sampleCurveTrack(GAIT_KNEE_X, uL);
+  out.rKneeX = sampleCurveTrack(GAIT_KNEE_X, uR);
+  out.lAnkleX = sampleCurveTrack(GAIT_ANKLE_X, uL);
+  out.rAnkleX = sampleCurveTrack(GAIT_ANKLE_X, uR);
 
   // 每半个周期踩地承重下沉一次，腾空推进期抬升；重心侧向滑向支撑脚（uL≈0.18 压左脚 -> -X，uL≈0.68 压右脚 -> +X）
   const phaseRad = uL * twoPi;
-  reusableGaitSample.pelvisBobY = -Math.sin(phaseRad * 2) * 0.036;
-  reusableGaitSample.pelvisShiftX = -Math.sin(phaseRad + 0.35) * 0.044;
-  reusableGaitSample.pelvisRoll = Math.sin(phaseRad + 0.25) * 0.072;
-  reusableGaitSample.pelvisYaw = Math.cos(phaseRad) * 0.14;
-  return reusableGaitSample;
+  out.pelvisBobY = -Math.sin(phaseRad * 2) * 0.036;
+  out.pelvisShiftX = -Math.sin(phaseRad + 0.35) * 0.044;
+  out.pelvisRoll = Math.sin(phaseRad + 0.25) * 0.072;
+  out.pelvisYaw = Math.cos(phaseRad) * 0.14;
+  return out;
 }

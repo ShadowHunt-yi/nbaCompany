@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -10,6 +10,7 @@ import {
   FileJson,
   Layers,
   RotateCcw,
+  Search,
   ShieldCheck,
   X,
 } from 'lucide-react';
@@ -20,9 +21,66 @@ import {
   exportAuditReportJsonl,
   type AuditRuleId,
   type DualEngineAuditReport,
+  type GrammarTreeAuditRow,
   type Render3DFrameSample,
   type SimPossessionAuditRow,
 } from '@/engine/engineAuditLog';
+import type { PossessionParseNode } from '@/engine/basketballMotionGrammar';
+
+const formatQuarter = (quarter: number): string =>
+  quarter <= 4 ? `Q${quarter}` : `OT${quarter - 4}`;
+
+/** 提升至模块顶层的递归文法推导树节点组件（唯一 sibling/token key，完整展示产生式 ruleName） */
+const GrammarParseTreeNode: React.FC<{
+  node: PossessionParseNode;
+  depth: number;
+  pathKey: string;
+}> = ({ node, depth, pathKey }) => (
+  <div
+    style={{ marginLeft: depth * 14 }}
+    className="border-l border-white/15 pl-2.5 py-1 text-[11px]"
+  >
+    <div className="flex flex-wrap items-center gap-1.5">
+      <span className="font-mono-code font-bold text-[var(--accent-gold-hover)]">
+        {node.symbol}
+      </span>
+      <span className="font-mono-code text-[10px] text-[var(--text-muted)]">
+        [{node.startSec.toFixed(2)}s–{node.endSec.toFixed(2)}s]
+      </span>
+      {node.mocapClipId && (
+        <span className="px-1.5 py-0.5 rounded bg-[#4C1D95]/50 border border-[#C084FC]/40 font-mono-code text-[10px] text-[#E9D5FF]">
+          mocap:{node.mocapClipId}
+        </span>
+      )}
+      {node.detail && <span className="text-[10px] text-[#7DD3FC]">{node.detail}</span>}
+    </div>
+    {node.ruleName && (
+      <div className="font-mono-code text-[9.5px] text-[var(--text-muted)]/85 mt-0.5">
+        {node.ruleName}
+      </div>
+    )}
+    {node.tokens.length > 0 && (
+      <div className="flex flex-wrap gap-1 mt-0.5">
+        {node.tokens.map((tk, ti) => (
+          <span
+            key={`${pathKey}-tk-${ti}-${tk}`}
+            className="px-1 py-0.5 rounded bg-white/[0.06] font-mono-code text-[9px] text-[var(--text-secondary)]"
+          >
+            {tk}
+          </span>
+        ))}
+      </div>
+    )}
+    {node.children.map((child, ci) => (
+      <GrammarParseTreeNode
+        key={`${pathKey}-${ci}-${child.symbol}`}
+        node={child}
+        depth={depth + 1}
+        pathKey={`${pathKey}-${ci}`}
+      />
+    ))}
+  </div>
+);
 
 interface EngineAuditDrawerProps {
   open: boolean;
@@ -30,6 +88,8 @@ interface EngineAuditDrawerProps {
   report: DualEngineAuditReport | null;
   homeTeam: Team;
   awayTeam: Team;
+  isFinished?: boolean;
+  maxReplayableIdx?: number;
   onReplayEvent?: (eventIndex: number) => void;
 }
 
@@ -54,6 +114,10 @@ const RULE_DESCRIPTIONS: Record<AuditRuleId, string> = {
   NO_LIVE_BALL_SUBSTITUTION: '严格遵循 NBA Rule 3：严禁在活球转换（生断/抢板/盖帽）期间直接换人，换人必须依托合法死球停表',
   DEAD_BALL_REFEREE_OFFICIATING: '任何开节跳球、节间发球、暂停换人、失误与犯规罚球重置均由主裁判鸣哨并交球执裁，根除无哨静默瞬移',
   FASTBREAK_CONTINUOUS_PROGRESS: '生断/快攻持球人行进间保持连续前向推进（停等 ≤ 0.35s），杜绝快攻停步卡顿等队友',
+  GRAMMAR_LEGAL_TRANSITION: 'Motion Grammars (RSS\'11) 上下文无关文法门禁：禁止合球后二次运球、缺清线 Token 投三分与空位快攻回传',
+  CONTACT_GRAPH_HAND_BALL_LOCK: 'SkillMimic Contact Graph 手球接触门禁：触手帧持球人与球体 3D 保持物理可达（水平 ≤ 1.25m 且垂直合法），杜绝隔空拍球',
+  FOOT_LOCK_ZERO_SKATE: '足底锁地零滑步门禁：全员 10 人双脚触地静止站姿期间支撑脚水平漂移 ≤ 0.06m/帧',
+  MOCAP_POSE_ANATOMY_BOUNDS: '双源动捕与 36 通道解剖安全边界门禁：全量关节点与球员/球/裁判标量零 NaN/Infinity、膝屈 ≥ 0°、肘屈无反关节',
 };
 
 const PHASE_LABELS: Record<Render3DFrameSample['phase'], string> = {
@@ -90,12 +154,31 @@ export const EngineAuditDrawer: React.FC<EngineAuditDrawerProps> = ({
   report,
   homeTeam,
   awayTeam,
+  isFinished = true,
+  maxReplayableIdx,
   onReplayEvent,
 }) => {
-  const [tab, setTab] = useState<'sim' | 'render3d' | 'zones14' | 'anomalies'>('sim');
+  const [tab, setTab] = useState<'sim' | 'render3d' | 'zones14' | 'grammar' | 'anomalies'>('sim');
   const [simFilter, setSimFilter] = useState<'all' | 'shots' | 'rim' | 'anomalies'>('shots');
   const [frameFilter, setFrameFilter] = useState<'all' | 'release'>('all');
+  const [grammarFilter, setGrammarFilter] = useState<'all' | 'violations'>('all');
+  const [grammarQuarter, setGrammarQuarter] = useState<'all' | number>('all');
+  const [grammarSearch, setGrammarSearch] = useState('');
+  const [grammarVisibleCount, setGrammarVisibleCount] = useState(60);
   const [expandedSampleId, setExpandedSampleId] = useState<number | null>(null);
+  const [expandedGrammarEv, setExpandedGrammarEv] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
 
   const filteredSimRows = useMemo<SimPossessionAuditRow[]>(() => {
     if (!report) return [];
@@ -115,14 +198,37 @@ export const EngineAuditDrawer: React.FC<EngineAuditDrawerProps> = ({
     return [...list].reverse();
   }, [report, frameFilter]);
 
+  const grammarQuarters = useMemo<number[]>(() => {
+    const qs = new Set<number>();
+    for (const t of report?.grammarTrees ?? []) qs.add(t.quarter);
+    return Array.from(qs).sort((a, b) => a - b);
+  }, [report]);
+
+  const filteredGrammarTrees = useMemo<GrammarTreeAuditRow[]>(() => {
+    const trees = report?.grammarTrees ?? [];
+    const qNorm = grammarSearch.trim().toLowerCase();
+    return trees.filter((t) => {
+      if (grammarFilter === 'violations' && t.legal) return false;
+      if (grammarQuarter !== 'all' && t.quarter !== grammarQuarter) return false;
+      if (qNorm.length > 0) {
+        const hay =
+          `#${t.eventIndex} ${formatQuarter(t.quarter)} ${t.clockStr} ${t.playCall} ${t.summaryLine} ${t.activeMocapClips.join(' ')}`.toLowerCase();
+        if (!hay.includes(qNorm)) return false;
+      }
+      return true;
+    });
+  }, [report, grammarFilter, grammarQuarter, grammarSearch]);
+
   if (!open || !report) return null;
 
   const { summary } = report;
   const isPass = summary.verdict === 'PASS';
 
+  const canReplayIndex = (eventIndex: number): boolean =>
+    isFinished || maxReplayableIdx === undefined || eventIndex <= maxReplayableIdx;
+
   const handleReplay = (eventIndex: number) => {
-    if (!onReplayEvent) return;
-    onClose();
+    if (!onReplayEvent || !canReplayIndex(eventIndex)) return;
     onReplayEvent(eventIndex);
   };
 
@@ -181,7 +287,10 @@ export const EngineAuditDrawer: React.FC<EngineAuditDrawerProps> = ({
                 </span>
               </div>
               <p className="text-[11px] text-[var(--text-muted)] truncate mt-0.5">
-                {awayTeam.abbr} {report.finalScore.away} - {report.finalScore.home} {homeTeam.abbr} · 比赛 ID:{' '}
+                {isFinished
+                  ? `${awayTeam.abbr} ${report.finalScore.away} - ${report.finalScore.home} ${homeTeam.abbr}`
+                  : `${awayTeam.abbr} vs ${homeTeam.abbr}（比赛进行中 · 终场比分隐藏防剧透）`}{' '}
+                · 比赛 ID:{' '}
                 <span className="font-mono-code text-[var(--text-secondary)]">{report.gameId}</span> · 逐时刻记录全 10 人坐标、球路、14 分区与数据守恒
               </p>
             </div>
@@ -280,34 +389,47 @@ export const EngineAuditDrawer: React.FC<EngineAuditDrawerProps> = ({
 
         {/* 主页签导航 */}
         <div className="px-5 py-2.5 bg-[#0A0E19] border-b border-white/10 flex flex-wrap items-center justify-between gap-2 shrink-0">
-          <div className="inline-flex rounded-lg p-0.5 bg-black/50 border border-white/10 text-xs">
-            {[
-              { id: 'sim' as const, label: `模拟引擎逐回合 (${report.simAuditRows.length})`, icon: Activity },
-              { id: 'render3d' as const, label: `3D 逐时刻空间帧 (${report.render3DSamples.length})`, icon: Compass },
-              { id: 'zones14' as const, label: '14 分区空间校验', icon: Layers },
-              {
-                id: 'anomalies' as const,
-                label: `规则校验与异常 (${report.allAnomalies.length})`,
-                icon: ShieldCheck,
-              },
-            ].map((t) => {
-              const Icon = t.icon;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => setTab(t.id)}
-                  className={`px-3 py-1.5 rounded-md inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
-                    tab === t.id
-                      ? 'bg-[var(--accent-gold)] text-[#080B12] font-bold'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  {t.label}
-                </button>
-              );
-            })}
+          <div className="overflow-x-auto max-w-full">
+            <div
+              role="tablist"
+              aria-label="引擎审计视图"
+              className="inline-flex rounded-lg p-0.5 bg-black/50 border border-white/10 text-xs whitespace-nowrap"
+            >
+              {[
+                { id: 'sim' as const, label: `模拟引擎逐回合 (${report.simAuditRows.length})`, icon: Activity },
+                { id: 'render3d' as const, label: `3D 逐时刻空间帧 (${report.render3DSamples.length})`, icon: Compass },
+                { id: 'zones14' as const, label: '14 分区空间校验', icon: Layers },
+                {
+                  id: 'grammar' as const,
+                  label: `运动文法树 (${report.grammarTrees?.length ?? 0})`,
+                  icon: ChevronRight,
+                },
+                {
+                  id: 'anomalies' as const,
+                  label: `24 条规则与异常 (${report.allAnomalies.length})`,
+                  icon: ShieldCheck,
+                },
+              ].map((t) => {
+                const Icon = t.icon;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={tab === t.id}
+                    onClick={() => setTab(t.id)}
+                    className={`px-3 py-1.5 rounded-md inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                      tab === t.id
+                        ? 'bg-[var(--accent-gold)] text-[#080B12] font-bold'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    {t.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {tab === 'sim' && (
@@ -386,7 +508,7 @@ export const EngineAuditDrawer: React.FC<EngineAuditDrawerProps> = ({
                   ) : (
                     filteredSimRows.map((row) => {
                       const hasErr = row.anomalies.length > 0;
-                      const qStr = row.quarter <= 4 ? `Q${row.quarter}` : `OT${row.quarter - 4}`;
+                      const qStr = formatQuarter(row.quarter);
                       const snap = row.actorBoxSnapshot;
                       return (
                         <tr
@@ -400,7 +522,9 @@ export const EngineAuditDrawer: React.FC<EngineAuditDrawerProps> = ({
                           </td>
                           <td className="py-1.5 px-2 font-mono-code whitespace-nowrap">
                             <span className="text-[var(--accent-gold)]">{qStr}</span> {row.clockStr}{' '}
-                            <span className="text-[var(--text-muted)]">({row.score})</span>
+                            <span className="text-[var(--text-muted)]">
+                              ({canReplayIndex(row.eventIndex) ? row.score : '未播报'})
+                            </span>
                           </td>
                           <td className="py-1.5 px-2 font-medium text-[var(--text-primary)] whitespace-nowrap">
                             {row.actorName}
@@ -456,8 +580,18 @@ export const EngineAuditDrawer: React.FC<EngineAuditDrawerProps> = ({
                             <td className="py-1.5 px-2 text-right">
                               <button
                                 type="button"
+                                disabled={!canReplayIndex(row.eventIndex)}
+                                title={
+                                  canReplayIndex(row.eventIndex)
+                                    ? '在 3D 球场慢镜复现该回合'
+                                    : '该回合尚未播报，暂不可提前剧透回放'
+                                }
                                 onClick={() => handleReplay(row.eventIndex)}
-                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-white/15 text-[10px] text-[#38BDF8] hover:border-[#38BDF8] cursor-pointer"
+                                className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border text-[10px] ${
+                                  canReplayIndex(row.eventIndex)
+                                    ? 'border-white/15 text-[#38BDF8] hover:border-[#38BDF8] cursor-pointer'
+                                    : 'border-white/5 text-[var(--text-muted)]/40 cursor-not-allowed'
+                                }`}
                               >
                                 <RotateCcw className="w-2.5 h-2.5" /> 3D
                               </button>
@@ -486,7 +620,7 @@ export const EngineAuditDrawer: React.FC<EngineAuditDrawerProps> = ({
                     sample.boundsAnomalies.length > 0 ||
                     (sample.physicsAnomalies?.length ?? 0) > 0 ||
                     (rel ? rel.anomalies.length > 0 : false);
-                  const qStr = sample.quarter <= 4 ? `Q${sample.quarter}` : `OT${sample.quarter - 4}`;
+                  const qStr = formatQuarter(sample.quarter);
 
                   return (
                     <div
@@ -501,6 +635,7 @@ export const EngineAuditDrawer: React.FC<EngineAuditDrawerProps> = ({
                     >
                       <button
                         type="button"
+                        aria-expanded={isOpen}
                         onClick={() => setExpandedSampleId(isOpen ? null : sample.sampleId)}
                         className="w-full px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-left text-xs cursor-pointer hover:bg-white/[0.03]"
                       >
@@ -730,7 +865,7 @@ export const EngineAuditDrawer: React.FC<EngineAuditDrawerProps> = ({
                 <div className="rounded-xl border border-[#34D399]/40 bg-[#064E3B]/20 p-5 space-y-3">
                   <div className="flex items-center gap-2 text-[#6EE7A8] font-bold text-sm">
                     <CheckCircle2 className="w-5 h-5" />
-                    统一引擎 20 项核心规则（含 NBA 规则执裁、快攻球商、回场防线、鞋尖清线、全量出手覆盖、零瞬移与数据守恒）全部通过（0 异常）
+                    统一引擎 24 项核心规则（含 NBA 规则执裁、Motion Grammars、Contact Graph、解剖边界、快攻球商、回场防线、鞋尖清线与零瞬移）全部通过（0 异常）
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px]">
                     {(Object.entries(RULE_DESCRIPTIONS) as Array<[AuditRuleId, string]>).map(
@@ -764,14 +899,24 @@ export const EngineAuditDrawer: React.FC<EngineAuditDrawerProps> = ({
                             {an.rule}
                           </span>
                           <span className="font-mono-code text-[10px] text-[var(--text-muted)]">
-                            [{an.engine}] EV#{an.eventIndex} · Q{an.quarter} {an.clockStr}
+                            [{an.engine}] EV#{an.eventIndex} · {formatQuarter(an.quarter)} {an.clockStr}
                           </span>
                         </div>
                         {onReplayEvent && an.eventIndex >= 0 && (
                           <button
                             type="button"
+                            disabled={!canReplayIndex(an.eventIndex)}
+                            title={
+                              canReplayIndex(an.eventIndex)
+                                ? '跳转 3D 复现该回合'
+                                : '该回合尚未播报，暂不可提前剧透回放'
+                            }
                             onClick={() => handleReplay(an.eventIndex)}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-[#38BDF8]/60 text-[#38BDF8] text-[10px] cursor-pointer hover:bg-[#0C4A6E]/50"
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] ${
+                              canReplayIndex(an.eventIndex)
+                                ? 'border-[#38BDF8]/60 text-[#38BDF8] cursor-pointer hover:bg-[#0C4A6E]/50'
+                                : 'border-white/10 text-[var(--text-muted)]/40 cursor-not-allowed'
+                            }`}
                           >
                             <RotateCcw className="w-3 h-3" /> 跳转 3D 复现
                           </button>
@@ -785,6 +930,237 @@ export const EngineAuditDrawer: React.FC<EngineAuditDrawerProps> = ({
                   ))}
                 </div>
               )}
+            </div>
+          )}
+
+          {tab === 'grammar' && (
+            <div className="space-y-3">
+              <div className="rounded-xl border border-[#38BDF8]/30 bg-[#0C4A6E]/15 p-4 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="text-xs font-bold text-[#BAE6FD]">
+                    Motion Grammars (RSS&apos;11) × SkillMimic Contact Graph 回合推导树
+                  </div>
+                  <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
+                    已审回合 {summary.grammarAuditedPossessions ?? 0} · 文法合法率{' '}
+                    {(() => {
+                      const audited = summary.grammarAuditedPossessions ?? 0;
+                      const pct = summary.grammarLegalPct ?? 0;
+                      const colorCls =
+                        audited === 0
+                          ? 'text-[var(--text-muted)]'
+                          : pct >= 100
+                            ? 'text-[#3FD085]'
+                            : pct >= 95
+                              ? 'text-[#FACC15]'
+                              : 'text-[#F87171]';
+                      return (
+                        <span className={`font-mono-code font-bold ${colorCls}`}>
+                          {audited === 0 ? '—' : `${pct.toFixed(1)}%`}
+                        </span>
+                      );
+                    })()}{' '}
+                    · 动作合法切换 {summary.grammarTransitionsTotal ?? 0} 次 · 激活双源动捕原语{' '}
+                    <span className="font-mono-code text-[var(--accent-gold-hover)]">
+                      {summary.activeMocapClipsCount ?? 0}
+                    </span>{' '}
+                    条
+                  </div>
+                </div>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono-code bg-[#064E3B]/55 border border-[#34D399]/50 text-[#6EE7A8]">
+                  CFG + 6-Edge Contact Graph
+                </span>
+              </div>
+
+              {/* 筛选与搜索栏 */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex rounded-md p-0.5 bg-black/45 border border-white/10 text-[11px]">
+                    {[
+                      { id: 'all' as const, label: `全部 (${report.grammarTrees?.length ?? 0})` },
+                      {
+                        id: 'violations' as const,
+                        label: `仅违规 (${(report.grammarTrees ?? []).filter((t) => !t.legal).length})`,
+                      },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setGrammarFilter(opt.id);
+                          setGrammarVisibleCount(60);
+                        }}
+                        className={`px-2 py-0.5 rounded cursor-pointer transition-colors ${
+                          grammarFilter === opt.id
+                            ? 'bg-white/15 text-[#38BDF8] font-semibold'
+                            : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {grammarQuarters.length > 0 && (
+                    <div className="inline-flex rounded-md p-0.5 bg-black/45 border border-white/10 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setGrammarQuarter('all');
+                          setGrammarVisibleCount(60);
+                        }}
+                        className={`px-2 py-0.5 rounded cursor-pointer ${
+                          grammarQuarter === 'all'
+                            ? 'bg-white/15 text-[var(--accent-gold-hover)] font-semibold'
+                            : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        全节
+                      </button>
+                      {grammarQuarters.map((q) => (
+                        <button
+                          key={q}
+                          type="button"
+                          onClick={() => {
+                            setGrammarQuarter(q);
+                            setGrammarVisibleCount(60);
+                          }}
+                          className={`px-2 py-0.5 rounded cursor-pointer font-mono-code ${
+                            grammarQuarter === q
+                              ? 'bg-white/15 text-[var(--accent-gold-hover)] font-semibold'
+                              : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          {formatQuarter(q)}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={grammarSearch}
+                    onChange={(e) => {
+                      setGrammarSearch(e.target.value);
+                      setGrammarVisibleCount(60);
+                    }}
+                    placeholder="搜索 #回合 / 战术 / 动捕切片..."
+                    className="pl-7 pr-2.5 py-1 rounded-md bg-black/50 border border-white/15 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[#38BDF8]/70 w-56"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                {filteredGrammarTrees.length === 0 ? (
+                  <div className="rounded-xl border border-white/10 bg-[#0A0E18] p-10 text-center text-xs text-[var(--text-muted)]">
+                    {(report.grammarTrees?.length ?? 0) === 0
+                      ? '暂无运动文法推导树（请先完成 24Hz 统一空间引擎编译）'
+                      : '当前筛选或搜索条件下无匹配回合'}
+                  </div>
+                ) : (
+                  filteredGrammarTrees.slice(0, grammarVisibleCount).map((tree) => {
+                    const isOpen = expandedGrammarEv === tree.eventIndex;
+                    return (
+                      <div
+                        key={tree.eventIndex}
+                        className={`rounded-xl border overflow-hidden ${
+                          tree.legal
+                            ? 'border-white/10 bg-white/[0.02]'
+                            : 'border-[#F87171]/55 bg-[#7F1D1D]/20'
+                        }`}
+                      >
+                        <div className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 hover:bg-white/[0.03]">
+                          <button
+                            type="button"
+                            aria-expanded={isOpen}
+                            onClick={() => setExpandedGrammarEv(isOpen ? null : tree.eventIndex)}
+                            className="flex-1 flex items-center gap-2 min-w-0 text-left cursor-pointer"
+                          >
+                            {isOpen ? (
+                              <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                            ) : (
+                              <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                            )}
+                            <span className="font-mono-code text-[11px] text-[var(--text-muted)] shrink-0">
+                              EV#{tree.eventIndex} {formatQuarter(tree.quarter)} {tree.clockStr}
+                            </span>
+                            <span className="font-mono-code text-xs text-[var(--text-primary)] truncate">
+                              {tree.summaryLine}
+                            </span>
+                          </button>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="font-mono-code text-[10px] text-[var(--text-muted)]">
+                              {tree.activeMocapClips.length} 动捕原语
+                            </span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-mono-code font-bold ${
+                                tree.legal
+                                  ? 'bg-[#064E3B]/60 text-[#6EE7A8]'
+                                  : 'bg-[#7F1D1D]/70 text-[#FECACA]'
+                              }`}
+                            >
+                              {tree.legal ? 'CFG LEGAL' : 'VIOLATION'}
+                            </span>
+                            {onReplayEvent && (
+                              <button
+                                type="button"
+                                disabled={!canReplayIndex(tree.eventIndex)}
+                                title={
+                                  canReplayIndex(tree.eventIndex)
+                                    ? '在 3D 球场复现该回合'
+                                    : '该回合尚未播报，暂不可提前剧透回放'
+                                }
+                                onClick={() => handleReplay(tree.eventIndex)}
+                                className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border text-[10px] ${
+                                  canReplayIndex(tree.eventIndex)
+                                    ? 'border-white/15 text-[#38BDF8] hover:border-[#38BDF8] cursor-pointer'
+                                    : 'border-white/5 text-[var(--text-muted)]/40 cursor-not-allowed'
+                                }`}
+                              >
+                                <RotateCcw className="w-2.5 h-2.5" /> 3D 复现
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        {isOpen && (
+                          <div className="px-4 pb-3 pt-1 border-t border-white/10 bg-black/30">
+                            <GrammarParseTreeNode
+                              node={tree.root}
+                              depth={0}
+                              pathKey={`ev${tree.eventIndex}-root`}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+
+                {filteredGrammarTrees.length > grammarVisibleCount && (
+                  <div className="flex flex-wrap items-center justify-center gap-2 py-2 text-[11px] text-[var(--text-muted)]">
+                    <span>
+                      显示 {Math.min(grammarVisibleCount, filteredGrammarTrees.length)} /{' '}
+                      {filteredGrammarTrees.length} 回合
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setGrammarVisibleCount((c) => c + 60)}
+                      className="px-2.5 py-1 rounded-md bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-[var(--text-primary)] cursor-pointer"
+                    >
+                      加载更多 60 条
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setGrammarVisibleCount(filteredGrammarTrees.length)}
+                      className="px-2.5 py-1 rounded-md bg-white/[0.04] hover:bg-white/[0.1] border border-white/10 text-[#38BDF8] cursor-pointer"
+                    >
+                      显示全部 ({filteredGrammarTrees.length})
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           )}
         </div>

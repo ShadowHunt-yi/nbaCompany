@@ -98,6 +98,7 @@ export interface RigAppearanceHandles {
   sculptedRightThighGroup?: THREE.Group | null;
   sculptedLeftCalfGroup?: THREE.Group | null;
   sculptedRightCalfGroup?: THREE.Group | null;
+  hasSculptedShoes?: boolean;
   lipMeshes?: THREE.Mesh[];
 }
 
@@ -358,10 +359,10 @@ export function applyAppearanceToHandles(
       dna.legTights === 'full' ? handles.tightsMat : skinMat;
   }
 
-  // 球鞋高低帮
+  // 球鞋高低帮（高精度 Sculta 战靴就绪后屏蔽降级圆柱鞋帮，彻底杜绝穿模！）
   const isHigh = dna.shoeStyle === 'high-top' || dna.shoeStyle === 'retro';
-  handles.leftHighCollar.visible = isHigh;
-  handles.rightHighCollar.visible = isHigh;
+  handles.leftHighCollar.visible = isHigh && !handles.hasSculptedShoes;
+  handles.rightHighCollar.visible = isHigh && !handles.hasSculptedShoes;
 
   // 时代球裤版型（1980s 超短裤 / 2000s 宽大长球裤 / 现代修身短裤）
   const shortsYScale =

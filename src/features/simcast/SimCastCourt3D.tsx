@@ -39,13 +39,14 @@ import {
   evaluateBasketballPose,
   snapRigSpringState,
   stepRigSprings,
+  type ActionEvalInput,
   type BasketballAction,
 } from './proceduralAnimEngine';
 import {
-  instantiateBenchChair,
   instantiateCameraRig,
   instantiateHead,
   instantiateHoopStanchion,
+  instantiateInstancedBenchSet,
   instantiateJumbotronFrame,
   instantiateModularCalf,
   instantiateModularForearm,
@@ -63,6 +64,14 @@ import {
   createCgFaceTexture,
   loadPbrTexturePack,
 } from './pbrPlayerTextures';
+import {
+  CONTACT_BIT,
+  computeStgBestEntryPhase,
+  createMocapSampleMeta,
+  loadMocapLibraries,
+  resolveMocapClipForAction,
+  type MocapSampleMeta,
+} from './mocapClipRuntime';
 import {
   resolvePlayerMotionPackage,
   resolveSignatureProfile,
@@ -154,7 +163,7 @@ function wrapDeltaAngle(target: number, current: number): number {
  * - 彻底移除重复 Steering AI 与路线猜演逻辑：所有 10 名球员与篮球坐标 100% 忠实插值自 20Hz 权威 SpatialPossessionTimeline
  * - 完整保留 24 关节组合式建模、35 通道临界阻尼弹簧、2-Bone Arm IK、接地脚锁、NBA 2K 10 运球风格/8 运球包/36 投篮包、Sculta 资产、5 机位与广播 VFX
  */
-export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
+export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
   event,
   spatialPossession,
   homeTeam,
@@ -202,6 +211,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
   const camModeRef = useRef<SimCameraMode>(cameraMode);
   const replayModeRef = useRef(replayMode);
   const replayNonceRef = useRef(replayNonce);
+  const isRevealedRef = useRef(isRevealed);
   const onImpactRef = useRef(onPlayImpact);
   const onFoulWhistleRef = useRef(onFoulWhistle);
   const onFreeThrowShotRef = useRef(onFreeThrowShot);
@@ -218,6 +228,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
   camModeRef.current = cameraMode;
   replayModeRef.current = replayMode;
   replayNonceRef.current = replayNonce;
+  isRevealedRef.current = isRevealed;
   onImpactRef.current = onPlayImpact;
   onFoulWhistleRef.current = onFoulWhistle;
   onFreeThrowShotRef.current = onFreeThrowShot;
@@ -226,14 +237,14 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
   onShotClockRef.current = onShotClockTick;
   onAuditSampleRef.current = onAuditSample;
 
-  const fallbackImpactEventRef = useRef<SimPossessionEvent | null>(null);
+  const fallbackImpactDoneRef = useRef(false);
   const fallbackProgressRef = useRef<{ ev: SimPossessionEvent | null; nonce: number; ratio: number }>({
     ev: null,
     nonce: -1,
     ratio: 0,
   });
 
-  // WebGL 降级模式：严格按权威时间轴节拍推进
+  // WebGL 降级模式：严格按权威时间轴节拍推进（每个回合/每次回放仅触发 1 次 onPlayImpact，杜绝双触发！）
   useEffect(() => {
     if (!webglFailed) return;
     setSlowMoBadge(false);
@@ -241,7 +252,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
       fallbackProgressRef.current.ev !== event || fallbackProgressRef.current.nonce !== replayNonce;
     if (isFreshTrigger) {
       fallbackProgressRef.current = { ev: event, nonce: replayNonce, ratio: 0 };
-      if (replayMode) fallbackImpactEventRef.current = null;
+      fallbackImpactDoneRef.current = false;
       onShotClockRef.current?.(event.shotClockStart ?? 24);
     }
     if (!playing) return;
@@ -255,17 +266,19 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
     const startedAt = performance.now();
 
     let impactTimer: number | null = null;
-    if ((replayMode || fallbackImpactEventRef.current !== event) && startRatio < impactRatio) {
+    if (!fallbackImpactDoneRef.current && startRatio < impactRatio) {
       impactTimer = window.setTimeout(() => {
-        fallbackImpactEventRef.current = event;
-        onShotClockRef.current?.(event.shotClockRemaining ?? 6);
-        onImpactRef.current?.(event.index);
+        if (!fallbackImpactDoneRef.current) {
+          fallbackImpactDoneRef.current = true;
+          onShotClockRef.current?.(event.shotClockRemaining ?? 6);
+          onImpactRef.current?.(event.index);
+        }
       }, Math.max(10, Math.round(scaledMs * (impactRatio - startRatio))));
     }
 
     const completeTimer = window.setTimeout(() => {
-      if (replayMode || fallbackImpactEventRef.current !== event) {
-        fallbackImpactEventRef.current = event;
+      if (!fallbackImpactDoneRef.current) {
+        fallbackImpactDoneRef.current = true;
         onShotClockRef.current?.(event.shotClockRemaining ?? 6);
         onImpactRef.current?.(event.index);
       }
@@ -303,7 +316,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
 
     const w = container.clientWidth || 640;
     const h = container.clientHeight || 360;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     renderer.setSize(w, h, false);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.15;
@@ -389,7 +402,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
     const stadium = buildStadiumAtmosphere(homeTeam, awayTeam);
     scene.add(stadium.group);
 
-    // 10 名持久化 24 关节球队实体（[0..4] 主队，[5..9] 客队，1:1 映射 20Hz 权威帧 players[0..9]！）
+    // 10 名持久化 24 关节球队实体（[0..4] 主队，[5..9] 客队，1:1 映射 24Hz 权威帧 players[0..9]！）
     const sharedRigGeos = createSharedRigGeometries();
     const homeEntities = Array.from({ length: 5 }, (_, idx) =>
       createPersistentPlayer(sharedRigGeos, 'home', idx, homeTeam.colors.primary, homeTeam.colors.secondary)
@@ -399,6 +412,33 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
     );
     const allEntities: PersistentPlayer3D[] = [...homeEntities, ...awayEntities];
     allEntities.forEach((ent) => scene.add(ent.root));
+    const entityLabelSprites: Array<THREE.Sprite | undefined> = allEntities.map(
+      (ent) => ent.root.children.find((c) => c instanceof THREE.Sprite) as THREE.Sprite | undefined
+    );
+    const entityPrevActions: BasketballAction[] = allEntities.map(() => 'idle');
+    const entityStgPhaseOffsets: number[] = allEntities.map(() => 0);
+    const entityMocapMetas: MocapSampleMeta[] = allEntities.map(() => createMocapSampleMeta());
+    const scratchEvalInput: ActionEvalInput = {
+      action: 'idle',
+      phase: 0,
+      speed: 0,
+      stridePhase: 0,
+      nowSec: 0,
+      dribblePhase: 0,
+      jumpY: 0,
+      slotIndex: 0,
+      velLocalFwd: 0,
+      velLocalLat: 0,
+      accelLocalFwd: 0,
+      accelLocalLat: 0,
+      lookYawToBall: 0,
+      lookPitchToBall: 0,
+      isOffense: true,
+      isBallInFlight: false,
+      mocapClipId: undefined,
+      mocapPhaseOffset: 0,
+      mocapMetaOut: undefined,
+    };
 
     // 场边 3D 主裁判
     const refShirtTex = createRefereeShirtTexture();
@@ -439,6 +479,9 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
     spotlightPool.rotation.x = -Math.PI / 2;
     spotlightPool.position.set(0, 0.025, 0);
     scene.add(spotlightPool);
+
+    // 异步懒加载双源离线编译动捕库（Rokoko FBX 精选 + SkillMimic BallPlay-M，首屏零预载，缺失优雅降级）
+    void loadMocapLibraries();
 
     // 异步热替换全套模块化高精度 CG Sculta 球员部位 GLB + 真实 CC0 Poly Haven PBR 法线/粗糙度贴图！
     void Promise.all([loadScultaAssets(), loadPbrTexturePack()]).then(([pack, pbr]) => {
@@ -628,6 +671,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
         });
         ent.rig.leftShoeSlot.add(instantiateSneaker(pack, upperCol, accentCol, pbr));
         ent.rig.rightShoeSlot.add(instantiateSneaker(pack, upperCol, accentCol, pbr));
+        ent.rig.appearance.hasSculptedShoes = true;
 
         // 立即重新刷一遍外观 DNA，让新挂载的雕塑肢体/发型/袖套/压缩裤瞬间就位！
         applyPlayerAppearanceDNA(ent.rig, ent.bodyGroup, ent.appearanceDNA, ent.teamSide, ent.teamHex);
@@ -687,26 +731,13 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
       refRig.leftShoeSlot.add(instantiateSneaker(pack, refPantsCol, refTrimCol, pbr));
       refRig.rightShoeSlot.add(instantiateSneaker(pack, refPantsCol, refTrimCol, pbr));
 
+      // InstancedMesh 批渲染替补席 10 张折叠皮椅 + 10 名替补躯干/头雕（140+ Draw Calls → 5 Draw Calls！）
       stadium.benchSeatsFallback.visible = false;
-      for (const anchor of stadium.benchChairAnchors) {
-        const chair = instantiateBenchChair(pack, anchor.teamHex);
-        chair.position.set(anchor.x, 0, anchor.z);
-        chair.rotation.y = Math.PI;
-        stadium.group.add(chair);
-      }
-      for (const bTorso of stadium.benchTorsoMeshes) {
-        bTorso.geometry = pack.torsoGeometry;
-        bTorso.position.y = 0.70;
-        bTorso.rotation.y = Math.PI;
-        bTorso.scale.set(0.74, 0.84, 0.74);
-      }
-      for (const bHead of stadium.benchHeadMeshes) {
-        bHead.visible = false;
-        const sculptedHead = instantiateHead(pack, stadium.benchHeadMat).group;
-        sculptedHead.position.set(bHead.position.x, 0.99, bHead.position.z);
-        sculptedHead.scale.set(0.84, 0.78, 0.82);
-        stadium.group.add(sculptedHead);
-      }
+      for (const bTorso of stadium.benchTorsoMeshes) bTorso.visible = false;
+      for (const bHead of stadium.benchHeadMeshes) bHead.visible = false;
+      stadium.group.add(
+        instantiateInstancedBenchSet(pack, stadium.benchChairAnchors, stadium.benchHeadMat)
+      );
 
       stadium.scorersTableFallback.visible = false;
       const scorersDesk = instantiateScorersTable(pack, homeTeam.colors.secondary);
@@ -1016,10 +1047,20 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
         const ent = allEntities[i];
         const snap = f0.players[i];
         if (!snap) continue;
+        const playerSwapped = ent.playerId !== snap.playerId;
         ent.playerId = snap.playerId;
         ent.englishName = snap.englishName;
         ent.jersey = snap.jersey;
         ent.posLabel = snap.pos;
+
+        if (snapSprings || playerSwapped) {
+          entityPrevActions[i] = 'idle';
+          entityStgPhaseOffsets[i] = 0;
+          entityMocapMetas[i].matched = false;
+          entityMocapMetas[i].clipId = '';
+          entityMocapMetas[i].source = null;
+          entityMocapMetas[i].contactMask = 0;
+        }
 
         const isFeatured = i === actorEntIdx;
         const lbl = `#${ent.jersey}`;
@@ -1138,9 +1179,11 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
       });
 
       const boundsAnomalies = auditPlayersBounds(evCur.index, evCur.quarter, evCur.clockStr, players);
-      // 真实检验 Three.js 渲染网格坐标（非抄写权威值！仅当 12x 极端单帧跨过撞筐时刻才回退至该帧权威坐标）
+      // 真实检验 Three.js 渲染网格坐标（仅在当前渲染帧落于出手释放帧 ±1.5 个 24Hz 物理帧窗口内时采样实时网格，
+      // 防止低帧率/高倍速单帧跨过释放时刻 0.2s+ 后误将“落地/回防位置”当作出手点！）
       const useLiveRenderedPos =
-        pos.releaseRecord !== null && playbackSec <= pos.tImpactSec + 0.05;
+        pos.releaseRecord !== null &&
+        Math.abs(playbackSec - pos.releaseRecord.timeSec) <= SPATIAL_DT * 1.5;
       const releaseAudit = withReleaseAudit
         ? audit3DReleaseEvent(
             evCur,
@@ -1198,6 +1241,8 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
 
     let lastTs = performance.now();
     let frameParity = 0;
+    let lastReplayMode = replayModeRef.current;
+    let lastIsRevealed = isRevealedRef.current;
 
     const animate = (now: number) => {
       if (disposed || !renderer) return;
@@ -1278,7 +1323,12 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
         rightHoop.updateShotClock(initClock);
 
         const qLbl = ev.quarter <= 4 ? `Q${ev.quarter}` : `OT${ev.quarter - 4}`;
-        const showFinalJumbotron = !playingRef.current && !replayModeRef.current;
+        const showFinalJumbotron = isRevealedRef.current && !replayModeRef.current;
+        if (!playingRef.current && showFinalJumbotron) {
+          // 跳至终场或已揭晓暂停态：直接定格在回合落幕帧，不从 0 预览重演也不触发预演音效！
+          playbackSec = pos.durationSec;
+          impactFired = true;
+        }
         stadium.updateJumbotron(
           showFinalJumbotron ? ev.awayScore : (ev.preAwayScore ?? ev.awayScore),
           showFinalJumbotron ? ev.homeScore : (ev.preHomeScore ?? ev.homeScore),
@@ -1289,9 +1339,10 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
         const runPts = ev.runPoints ?? 0;
         const runTm = ev.runTeamId === homeTeam.id ? homeTeam : awayTeam;
         const hasTakeover = (ev.activeTakeovers?.length ?? 0) > 0;
-        if (runPts >= 7 && ev.runTeamId) {
+        // 严禁在球未落地前用本回合结果剧透 RUN / TAKEOVER LED 灯带！
+        if (showFinalJumbotron && runPts >= 7 && ev.runTeamId) {
           stadium.updateLedText(`🔥 ${runTm.abbr} ${runPts}-0 RUN · MAKE SOME NOISE!`, runTm.colors.primary);
-        } else if (hasTakeover && ev.activeTakeovers?.[0]) {
+        } else if (showFinalJumbotron && hasTakeover && ev.activeTakeovers?.[0]) {
           const tk = ev.activeTakeovers[0];
           const tkTm = tk.teamId === homeTeam.id ? homeTeam : awayTeam;
           stadium.updateLedText(`🔥 TAKEOVER · ${tk.label} ACTIVE!`, tkTm.colors.primary);
@@ -1300,7 +1351,25 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
         } else {
           stadium.updateLedText(`${homeTeam.abbr} vs ${awayTeam.abbr}  ·  NBA 2K27 SIMCAST LIVE`, homeTeam.colors.primary);
         }
+      } else if (
+        !replayModeRef.current &&
+        (lastReplayMode || (!lastIsRevealed && isRevealedRef.current))
+      ) {
+        // 终场后退出回放或点击跳至终场：立即恢复 3D 悬吊大屏为最新真实比分（绝不残留在 preScore）
+        const qLbl = ev.quarter <= 4 ? `Q${ev.quarter}` : `OT${ev.quarter - 4}`;
+        stadium.updateJumbotron(
+          isRevealedRef.current ? ev.awayScore : (ev.preAwayScore ?? ev.awayScore),
+          isRevealedRef.current ? ev.homeScore : (ev.preHomeScore ?? ev.homeScore),
+          qLbl,
+          ev.clockStr
+        );
+        if (!playingRef.current && isRevealedRef.current) {
+          playbackSec = pos.durationSec;
+          impactFired = true;
+        }
       }
+      lastReplayMode = replayModeRef.current;
+      lastIsRevealed = isRevealedRef.current;
 
       // 1. 影院级十佳球子弹慢镜 + 跳投4拍可读性缓拍（1x/2x 自动清晰呈现屈膝→举球→压腕，4x/12x 零干扰！）
       const baseScale = Math.max(0.5, timeScaleRef.current);
@@ -1333,8 +1402,14 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
           ? baseScale * 0.72
           : baseScale;
       const dtSim = playingRef.current ? dtSec * effScale : 0;
+      const isFinalSettledPause =
+        !playingRef.current && isRevealedRef.current && !replayModeRef.current;
       const previewStopSec = Math.min(pos.tBringUpEndSec + 0.2, pos.durationSec * 0.35);
-      const isPausedFrozen = !playingRef.current && playbackSec >= previewStopSec;
+      const isPausedFrozen =
+        !playingRef.current && (isFinalSettledPause || playbackSec >= previewStopSec);
+      const fxDt = isPausedFrozen ? 0 : dtSec;
+      const canRevealOutcomeFx =
+        impactFired || (isRevealedRef.current && !replayModeRef.current);
       if (playingRef.current) {
         playbackSec = Math.min(pos.durationSec, playbackSec + dtSim);
         simSecSinceLastAudit += dtSim;
@@ -1385,7 +1460,11 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
         const ent = allEntities[i];
         const pA = frameA.players[i];
         const pB = frameB.players[i];
-        if (!pA || !pB) continue;
+        if (!pA || !pB) {
+          entityMocapMetas[i].matched = false;
+          entityMocapMetas[i].contactMask = 0;
+          continue;
+        }
 
         ent.pos.set(
           THREE.MathUtils.lerp(pA.x, pB.x, alpha),
@@ -1450,28 +1529,42 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
           horizBallDist > 0.35 ? -Math.atan2(interpBallY - eyeY, horizBallDist) : 0;
         const entIsOffense = ent.teamSide === (pos.offenseIsHome ? 'home' : 'away');
 
-        evaluateBasketballPose(
-          {
-            action: ent.action,
-            phase: ent.actionPhase,
-            speed: curSpd,
-            stridePhase: ent.stridePhase,
-            nowSec,
-            dribblePhase: ent.dribblePhase,
-            jumpY: ent.jumpY,
-            slotIndex: ent.slotIndex,
-            motionPkg: ent.motionPkg,
-            velLocalFwd,
-            velLocalLat,
-            accelLocalFwd,
-            accelLocalLat,
-            lookYawToBall,
-            lookPitchToBall,
-            isOffense: entIsOffense,
-            isBallInFlight: isBallInFlightNow,
-          },
-          ent.targetPose
-        );
+        // 左手运球自动路由至左手镜像动捕切片（其余动作走默认路由）
+        const preferredClipId =
+          ent.action === 'dribble-run' && ent.ikMode === 'left-ball'
+            ? 'sm_dribble_left_hand'
+            : undefined;
+
+        // SkillMimic-V2 STG 切招选帧：动作切换瞬间检索目标动捕切片的最优切入相位，减少角速度突跳！
+        if (ent.action !== entityPrevActions[i]) {
+          entityPrevActions[i] = ent.action;
+          const nextBinding = resolveMocapClipForAction(ent.action, preferredClipId, ent.slotIndex);
+          entityStgPhaseOffsets[i] = nextBinding
+            ? computeStgBestEntryPhase(ent.curPose, nextBinding.clip)
+            : 0;
+        }
+
+        scratchEvalInput.action = ent.action;
+        scratchEvalInput.phase = ent.actionPhase;
+        scratchEvalInput.speed = curSpd;
+        scratchEvalInput.stridePhase = ent.stridePhase;
+        scratchEvalInput.nowSec = nowSec;
+        scratchEvalInput.dribblePhase = ent.dribblePhase;
+        scratchEvalInput.jumpY = ent.jumpY;
+        scratchEvalInput.slotIndex = ent.slotIndex;
+        scratchEvalInput.motionPkg = ent.motionPkg;
+        scratchEvalInput.velLocalFwd = velLocalFwd;
+        scratchEvalInput.velLocalLat = velLocalLat;
+        scratchEvalInput.accelLocalFwd = accelLocalFwd;
+        scratchEvalInput.accelLocalLat = accelLocalLat;
+        scratchEvalInput.lookYawToBall = lookYawToBall;
+        scratchEvalInput.lookPitchToBall = lookPitchToBall;
+        scratchEvalInput.isOffense = entIsOffense;
+        scratchEvalInput.isBallInFlight = isBallInFlightNow;
+        scratchEvalInput.mocapClipId = preferredClipId;
+        scratchEvalInput.mocapPhaseOffset = entityStgPhaseOffsets[i];
+        scratchEvalInput.mocapMetaOut = entityMocapMetas[i];
+        evaluateBasketballPose(scratchEvalInput, ent.targetPose);
         stepRigSprings(ent.springState, ent.targetPose, ent.curPose, springHL, dtSec);
         applyPoseToRig(ent.rig, ent.curPose);
 
@@ -1481,7 +1574,8 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
         enforceGroundedFootContact(ent.rig, ent.bodyGroup, ent.jumpY);
         ent.root.updateMatrixWorld(true);
 
-        const inTakeover = ev.activeTakeovers?.some((tk) => tk.playerId === ent.playerId);
+        const inTakeover =
+          canRevealOutcomeFx && ev.activeTakeovers?.some((tk) => tk.playerId === ent.playerId);
         if (inTakeover) {
           const pulse = 1.06 + Math.sin(nowSec * 13) * 0.14;
           ent.haloMesh.scale.set(pulse, pulse, 1);
@@ -1492,11 +1586,13 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
           ent.haloMesh.scale.set(pulse, pulse, 1);
           ent.haloMat.opacity = 0.78;
           ent.haloMat.color.setHex(
-            ev.triggeredBadges.some((b) => b.tier === 'legend')
-              ? 0xf43f5e
-              : ev.triggeredBadges.some((b) => b.tier === 'hof')
-                ? 0xc084fc
-                : 0xf5c842
+            !canRevealOutcomeFx
+              ? 0xf5c842
+              : ev.triggeredBadges.some((b) => b.tier === 'legend')
+                ? 0xf43f5e
+                : ev.triggeredBadges.some((b) => b.tier === 'hof')
+                  ? 0xc084fc
+                  : 0xf5c842
           );
         } else {
           ent.haloMat.opacity = 0;
@@ -1507,7 +1603,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
       let showArc = false;
       let floorImpactPulseLive = 0;
 
-      dribbleRippleCooldown = Math.max(0, dribbleRippleCooldown - dtSec);
+      dribbleRippleCooldown = Math.max(0, dribbleRippleCooldown - fxDt);
 
       if (
         bA.mode === 'dribble' &&
@@ -1538,15 +1634,15 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
           ballMesh.position.copy(scratchDribbleOut);
           ballMesh.scale.set(dribRes.scaleXZ, dribRes.scaleY, dribRes.scaleXZ);
           floorImpactPulseLive = dribRes.floorImpactPulse;
-          if (dribRes.floorImpactPulse > 0.85 && dribbleRippleCooldown <= 0) {
+          if (!isPausedFrozen && dribRes.floorImpactPulse > 0.85 && dribbleRippleCooldown <= 0) {
             dribbleRippleMesh.position.set(ballMesh.position.x, 0.036, ballMesh.position.z);
             dribbleRippleMesh.scale.set(1, 1, 1);
             dribbleRippleLife = 1.0;
             dribbleRippleCooldown = 0.16;
           }
         }
-        // 运球滚动自旋，让高对比度 8 瓣黑缝在弹跳中清晰可辨
-        ballMesh.rotation.x += (carrier.vel.length() * 2.1 + 3.4) * dtSec;
+        // 运球滚动自旋，让高对比度 8 瓣黑缝在弹跳中清晰可辨（暂停定格时静止）
+        ballMesh.rotation.x += (carrier.vel.length() * 2.1 + 3.4) * fxDt;
       } else if (bA.showArc) {
         showArc = true;
         const arcProg = bB.showArc
@@ -1576,12 +1672,12 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
         ballMesh.scale.set(sXZ, sY, sXZ);
       }
 
-      if (bA.spinSpeedZ !== 0) ballMesh.rotation.z += bA.spinSpeedZ * dtSec;
-      if (bA.spinSpeedX !== 0) ballMesh.rotation.x += bA.spinSpeedX * dtSec;
+      if (bA.spinSpeedZ !== 0) ballMesh.rotation.z += bA.spinSpeedZ * fxDt;
+      if (bA.spinSpeedX !== 0) ballMesh.rotation.x += bA.spinSpeedX * fxDt;
 
       // 触地涟漪扩散与淡出
       if (dribbleRippleLife > 0) {
-        dribbleRippleLife = Math.max(0, dribbleRippleLife - dtSec * 4.4);
+        dribbleRippleLife = Math.max(0, dribbleRippleLife - fxDt * 4.4);
         const expand = 1.0 + (1.0 - dribbleRippleLife) * 1.45;
         dribbleRippleMesh.scale.set(expand, expand, 1);
         dribbleRippleMat.opacity = dribbleRippleLife * 0.62;
@@ -1589,7 +1685,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
         dribbleRippleMat.opacity = 0;
       }
 
-      // 短距篮球速度轨迹光带更新（防瞬切拉丝：位移 > 3.5m 立即重置）
+      // 短距篮球速度轨迹光带更新（防瞬切拉丝：位移 > 3.5m 立即重置；暂停冻结时保持画面定格）
       const ballStepDist = ballTrailSeeded ? ballMesh.position.distanceTo(prevBallWorldPos) : 0;
       if (!ballTrailSeeded || ballStepDist > 3.5) {
         for (let t = 0; t < TRAIL_POINTS; t++) {
@@ -1600,7 +1696,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
         }
         ballTrailSeeded = true;
         trailMat.opacity = 0;
-      } else {
+      } else if (!isPausedFrozen) {
         for (let t = TRAIL_POINTS - 1; t >= 1; t--) {
           trailBuf[t].copy(trailBuf[t - 1]);
         }
@@ -1628,7 +1724,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
       ballShadowMat.opacity = 0.44 + floorImpactPulseLive * 0.26;
 
       if (!showArc) {
-        arcMat.opacity = Math.max(0, arcMat.opacity - dtSec * 3.8);
+        arcMat.opacity = Math.max(0, arcMat.opacity - fxDt * 3.8);
       }
 
       // PlayVision 地板虚线与掩护环
@@ -1647,122 +1743,192 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
         playLineMat.color.setHex(pl.colorHex);
         playLineMat.opacity = 0.74;
       } else {
-        playLineMat.opacity = Math.max(0, playLineMat.opacity - dtSec * 4.2);
+        playLineMat.opacity = Math.max(0, playLineMat.opacity - fxDt * 4.2);
       }
 
       if (frameA.screenRing) {
         screenRing.position.set(frameA.screenRing.x, 0.055, frameA.screenRing.z);
         screenRingMat.opacity = frameA.screenRing.opacity;
       } else if (screenRingMat.opacity > 0.01) {
-        screenRingMat.opacity = Math.max(0, screenRingMat.opacity - dtSec * 2.2);
+        screenRingMat.opacity = Math.max(0, screenRingMat.opacity - fxDt * 2.2);
       }
 
-      // 5. 解析式二骨手臂 IK（手掌精确贴合 3D 篮球 / 篮筐）
+      // 5. 解析式二骨手臂 IK（手掌精确贴合 3D 篮球 / 篮筐，融合 SkillMimic Contact Graph 手球接触锁！）
       scratchHoopVec.set(pos.offSign * HOOP_X, HOOP_Y, 0);
-      for (const ent of allEntities) {
-        if (ent.ikMode === 'none' || ent.ikBlend <= 0.01) continue;
-        if (ent.ikMode === 'right-ball') {
-          applyTwoBoneArmIK(ent.rig, 'right', ballMesh.position, ent.ikBlend);
-        } else if (ent.ikMode === 'left-ball') {
-          applyTwoBoneArmIK(ent.rig, 'left', ballMesh.position, ent.ikBlend);
-        } else if (ent.ikMode === 'both-ball') {
-          applyTwoBoneArmIK(ent.rig, 'left', ballMesh.position, ent.ikBlend);
-          applyTwoBoneArmIK(ent.rig, 'right', ballMesh.position, ent.ikBlend);
-        } else if (ent.ikMode === 'right-rim') {
-          applyTwoBoneArmIK(ent.rig, 'right', scratchHoopVec, ent.ikBlend);
+      const bCur = alpha < 0.5 ? bA : bB;
+      const isBallFlightLocked =
+        bA.showArc ||
+        bCur.showArc ||
+        bCur.mode === 'shot' ||
+        bCur.mode === 'pass' ||
+        bCur.mode === 'loose';
+      const activeCarrierIdx =
+        !isBallFlightLocked &&
+        bCur.carrierTeam !== undefined &&
+        bCur.carrierSlot !== undefined
+          ? (bCur.carrierTeam === 'home' ? 0 : 5) + bCur.carrierSlot
+          : -1;
+      for (let ei = 0; ei < allEntities.length; ei++) {
+        const ent = allEntities[ei];
+        const cgMask = entityMocapMetas[ei]?.contactMask ?? 0;
+        let mode = ent.ikMode;
+        let blend = ent.ikBlend;
+        // 严格防误吸附：仅在非投篮/上篮/扣篮/飞行弧线状态，且运球处于手腕高位（y >= 0.55m 避免猛拽手臂砸地板）时，
+        // 才按 Contact Graph 温和补强，绝不覆盖既定单手运球模式为双手捧球！
+        const isShotFinishAct =
+          ent.action.startsWith('shoot-') ||
+          ent.action.startsWith('layup-') ||
+          ent.action.startsWith('dunk-');
+        const allowContactBoost =
+          ei === activeCarrierIdx &&
+          !isShotFinishAct &&
+          (bCur.mode === 'hold' || (bCur.mode === 'dribble' && ballMesh.position.y >= 0.55));
+        if (allowContactBoost) {
+          const lHit = (cgMask & CONTACT_BIT.L_HAND_BALL) !== 0;
+          const rHit = (cgMask & CONTACT_BIT.R_HAND_BALL) !== 0;
+          if (mode === 'none') {
+            if (lHit && rHit && bCur.mode === 'hold') {
+              mode = 'both-ball';
+              blend = Math.max(blend, 0.72);
+            } else if (rHit) {
+              mode = 'right-ball';
+              blend = Math.max(blend, 0.68);
+            } else if (lHit) {
+              mode = 'left-ball';
+              blend = Math.max(blend, 0.68);
+            }
+          } else if (mode === 'right-ball' && rHit) {
+            blend = Math.max(blend, 0.74);
+          } else if (mode === 'left-ball' && lHit) {
+            blend = Math.max(blend, 0.74);
+          } else if (mode === 'both-ball' && (lHit || rHit)) {
+            blend = Math.max(blend, 0.78);
+          }
+        }
+        if (mode === 'none' || blend <= 0.01) continue;
+        if (mode === 'right-ball') {
+          applyTwoBoneArmIK(ent.rig, 'right', ballMesh.position, blend);
+        } else if (mode === 'left-ball') {
+          applyTwoBoneArmIK(ent.rig, 'left', ballMesh.position, blend);
+        } else if (mode === 'both-ball') {
+          applyTwoBoneArmIK(ent.rig, 'left', ballMesh.position, blend);
+          applyTwoBoneArmIK(ent.rig, 'right', ballMesh.position, blend);
+        } else if (mode === 'right-rim') {
+          applyTwoBoneArmIK(ent.rig, 'right', scratchHoopVec, blend);
         }
       }
 
-      // 6. 精确触发 20Hz 权威离散事件（吹哨/一罚/晃倒/命中/字幕/特效 —— 1x/4x/12x 零漏触发！）
-      while (firedCueIdx < pos.cues.length && playbackSec >= pos.cues[firedCueIdx].timeSec) {
-        const cue = pos.cues[firedCueIdx++];
-        setCallout({ text: cue.text, tone: cue.tone });
-        if (cue.shockRing) {
-          shockRing.position.set(cue.shockRing.x, 0.06, cue.shockRing.z);
-          shockMat.color.setHex(cue.shockRing.colorHex);
-          shockMat.opacity = 0.82;
-          shockRing.scale.set(cue.shockRing.scale, cue.shockRing.scale, 1);
+      // 6. 精确触发 24Hz 权威离散事件（吹哨/一罚/晃倒/命中/字幕/特效 —— 仅播放态触发，暂停预览严禁提前吹哨或剧透！）
+      if (playingRef.current) {
+        while (firedCueIdx < pos.cues.length && playbackSec >= pos.cues[firedCueIdx].timeSec) {
+          const cue = pos.cues[firedCueIdx++];
+          setCallout({ text: cue.text, tone: cue.tone });
+          if (cue.shockRing) {
+            shockRing.position.set(cue.shockRing.x, 0.06, cue.shockRing.z);
+            shockMat.color.setHex(cue.shockRing.colorHex);
+            shockMat.opacity = 0.82;
+            shockRing.scale.set(cue.shockRing.scale, cue.shockRing.scale, 1);
+          }
+          if (cue.sparkBurst) {
+            triggerSparkBurst(
+              cue.sparkBurst.x,
+              cue.sparkBurst.y,
+              cue.sparkBurst.z,
+              cue.sparkBurst.colorHex,
+              cue.sparkBurst.power
+            );
+          }
+          if (cue.foulRing) {
+            foulRing.position.set(cue.foulRing.x, 0.065, cue.foulRing.z);
+            foulRing.scale.set(0.65, 0.65, 1);
+            foulRingMat.opacity = 0.95;
+          }
+          if (cue.reboundRing) {
+            reboundRing.position.set(cue.reboundRing.x, 0.062, cue.reboundRing.z);
+            reboundRing.scale.set(0.55, 0.55, 1);
+            reboundRingMat.color.setHex(cue.reboundRing.colorHex);
+            reboundRingMat.opacity = 0.92;
+          }
+          if (cue.blockSlash) {
+            blockSlashMesh.position.set(cue.blockSlash.x, cue.blockSlash.y, cue.blockSlash.z);
+            blockSlashMesh.rotation.set(0.35, cue.blockSlash.yaw, -0.6);
+            blockSlashMesh.scale.set(0.65, 0.65, 0.65);
+            blockSlashLife = 1.0;
+          }
         }
-        if (cue.sparkBurst) {
-          triggerSparkBurst(
-            cue.sparkBurst.x,
-            cue.sparkBurst.y,
-            cue.sparkBurst.z,
-            cue.sparkBurst.colorHex,
-            cue.sparkBurst.power
-          );
-        }
-        if (cue.foulRing) {
-          foulRing.position.set(cue.foulRing.x, 0.065, cue.foulRing.z);
-          foulRing.scale.set(0.65, 0.65, 1);
-          foulRingMat.opacity = 0.95;
-        }
-        if (cue.reboundRing) {
-          reboundRing.position.set(cue.reboundRing.x, 0.062, cue.reboundRing.z);
-          reboundRing.scale.set(0.55, 0.55, 1);
-          reboundRingMat.color.setHex(cue.reboundRing.colorHex);
-          reboundRingMat.opacity = 0.92;
-        }
-        if (cue.blockSlash) {
-          blockSlashMesh.position.set(cue.blockSlash.x, cue.blockSlash.y, cue.blockSlash.z);
-          blockSlashMesh.rotation.set(0.35, cue.blockSlash.yaw, -0.6);
-          blockSlashMesh.scale.set(0.65, 0.65, 0.65);
-          blockSlashLife = 1.0;
-        }
-      }
 
-      if (!refWhistleFired && pos.tWhistleSec !== null && playbackSec >= pos.tWhistleSec) {
-        refWhistleFired = true;
-        onFoulWhistleRef.current?.(ev.index);
-      }
-      if (!foulWhistleFired && pos.tFoulSec !== null && playbackSec >= pos.tFoulSec) {
-        foulWhistleFired = true;
-        if (!refWhistleFired || pos.tWhistleSec === null || Math.abs(pos.tFoulSec - pos.tWhistleSec) > 0.15) {
+        if (!refWhistleFired && pos.tWhistleSec !== null && playbackSec >= pos.tWhistleSec) {
+          refWhistleFired = true;
           onFoulWhistleRef.current?.(ev.index);
         }
-      }
-      if (!ft1Fired && pos.tFt1Sec !== null && playbackSec >= pos.tFt1Sec) {
-        ft1Fired = true;
-        onFreeThrowShotRef.current?.(ev.index, pos.ft1Result === 1);
-        if (pos.ft1Result === 1) {
-          if (pos.offenseIsHome) rightNetSwish = 1.0;
-          else leftNetSwish = 1.0;
-        } else {
-          if (pos.offenseIsHome) rightRimFlex = 0.7;
-          else leftRimFlex = 0.7;
+        if (!foulWhistleFired && pos.tFoulSec !== null && playbackSec >= pos.tFoulSec) {
+          foulWhistleFired = true;
+          if (!refWhistleFired || pos.tWhistleSec === null || Math.abs(pos.tFoulSec - pos.tWhistleSec) > 0.15) {
+            onFoulWhistleRef.current?.(ev.index);
+          }
         }
-      }
-      if (!ankleBreakFired && pos.tAnkleBreakSec !== null && playbackSec >= pos.tAnkleBreakSec) {
-        ankleBreakFired = true;
-        onAnkleBreakRef.current?.(ev.index);
-      }
-      if (!impactFired && playbackSec >= pos.tImpactSec) {
-        impactFired = true;
-        onImpactRef.current?.(ev.index);
-        const qLbl = ev.quarter <= 4 ? `Q${ev.quarter}` : `OT${ev.quarter - 4}`;
-        stadium.updateJumbotron(ev.awayScore, ev.homeScore, qLbl, ev.clockStr);
-        if (pos.isFreeThrow) {
-          if (pos.ft2Result === 1) {
+        if (!ft1Fired && pos.tFt1Sec !== null && playbackSec >= pos.tFt1Sec) {
+          ft1Fired = true;
+          onFreeThrowShotRef.current?.(ev.index, pos.ft1Result === 1);
+          if (pos.ft1Result === 1) {
             if (pos.offenseIsHome) rightNetSwish = 1.0;
             else leftNetSwish = 1.0;
           } else {
+            if (pos.offenseIsHome) rightRimFlex = 0.7;
+            else leftRimFlex = 0.7;
+          }
+        }
+        if (!ankleBreakFired && pos.tAnkleBreakSec !== null && playbackSec >= pos.tAnkleBreakSec) {
+          ankleBreakFired = true;
+          onAnkleBreakRef.current?.(ev.index);
+        }
+        if (!impactFired && playbackSec >= pos.tImpactSec) {
+          impactFired = true;
+          onImpactRef.current?.(ev.index);
+          const qLbl = ev.quarter <= 4 ? `Q${ev.quarter}` : `OT${ev.quarter - 4}`;
+          stadium.updateJumbotron(ev.awayScore, ev.homeScore, qLbl, ev.clockStr);
+          // 仅在物理命中这一帧触发一次人浪脉冲与 LED 庆典灯带，避免逐帧重绘 CanvasTexture！
+          const offPrimary = pos.offenseIsHome ? homeTeam.colors.primary : awayTeam.colors.primary;
+          const runPts = ev.runPoints ?? 0;
+          const runTm = ev.runTeamId === homeTeam.id ? homeTeam : awayTeam;
+          if (pos.isDunk || (pos.isMake && (ev.points === 3 || ev.isHighlight))) {
+            crowdBurstEnergy = Math.max(crowdBurstEnergy, pos.isDunk ? 1.0 : 0.72);
+            if (pos.isDunk) {
+              stadium.updateLedText(`💥 POSTER DUNK · ${ev.actorName}!`, offPrimary);
+            } else if (ev.points === 3) {
+              stadium.updateLedText(`🎯 THREE POINTER · ${ev.actorName}!`, offPrimary);
+            }
+          } else if (runPts >= 7 && ev.runTeamId) {
+            stadium.updateLedText(`🔥 ${runTm.abbr} ${runPts}-0 RUN · MAKE SOME NOISE!`, runTm.colors.primary);
+          } else if (ev.activeTakeovers?.[0]) {
+            const tk = ev.activeTakeovers[0];
+            const tkTm = tk.teamId === homeTeam.id ? homeTeam : awayTeam;
+            stadium.updateLedText(`🔥 TAKEOVER · ${tk.label} ACTIVE!`, tkTm.colors.primary);
+          }
+
+          if (pos.isFreeThrow) {
+            if (pos.ft2Result === 1) {
+              if (pos.offenseIsHome) rightNetSwish = 1.0;
+              else leftNetSwish = 1.0;
+            } else {
+              if (pos.offenseIsHome) rightRimFlex = 0.85;
+              else leftRimFlex = 0.85;
+            }
+          } else if (pos.isMake) {
+            if (pos.offenseIsHome) {
+              rightNetSwish = 1.0;
+              if (pos.isDunk) rightRimFlex = 1.0;
+            } else {
+              leftNetSwish = 1.0;
+              if (pos.isDunk) leftRimFlex = 1.0;
+            }
+            if (pos.isDunk) shakePower = 0.48;
+          } else if (pos.isBlock) {
+            shakePower = 0.36;
+          } else if (pos.isShotPlay || pos.isRimMiss) {
             if (pos.offenseIsHome) rightRimFlex = 0.85;
             else leftRimFlex = 0.85;
           }
-        } else if (pos.isMake) {
-          if (pos.offenseIsHome) {
-            rightNetSwish = 1.0;
-            if (pos.isDunk) rightRimFlex = 1.0;
-          } else {
-            leftNetSwish = 1.0;
-            if (pos.isDunk) leftRimFlex = 1.0;
-          }
-          if (pos.isDunk) shakePower = 0.48;
-        } else if (pos.isBlock) {
-          shakePower = 0.36;
-        } else if (pos.isShotPlay || pos.isRimMiss) {
-          if (pos.offenseIsHome) rightRimFlex = 0.85;
-          else leftRimFlex = 0.85;
         }
       }
 
@@ -1771,24 +1937,12 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
       leftHoop.ledStripMat.opacity = !pos.offenseIsHome && ledUrgent ? 0.92 : 0.16;
       rightHoop.ledStripMat.opacity = pos.offenseIsHome && ledUrgent ? 0.92 : 0.16;
 
-      stadium.ledTex.offset.x += dtSec * (crowdBurstEnergy > 0.2 ? 0.24 : 0.11);
-      crowdBurstEnergy = Math.max(0, crowdBurstEnergy - dtSec * 0.42);
-      const momEnergy = Math.max(0, (Math.abs(ev.momentum ?? 0) - 24) / 76);
-      if (impactFired && (pos.isDunk || (pos.isMake && (ev.points === 3 || ev.isHighlight)))) {
-        crowdBurstEnergy = Math.max(crowdBurstEnergy, pos.isDunk ? 1.0 : 0.72);
-        if (pos.isDunk) {
-          stadium.updateLedText(
-            `💥 POSTER DUNK · ${ev.actorName}!`,
-            pos.offenseIsHome ? homeTeam.colors.primary : awayTeam.colors.primary
-          );
-        } else if (ev.points === 3) {
-          stadium.updateLedText(
-            `🎯 THREE POINTER · ${ev.actorName}!`,
-            pos.offenseIsHome ? homeTeam.colors.primary : awayTeam.colors.primary
-          );
-        }
+      stadium.ledTex.offset.x += fxDt * (crowdBurstEnergy > 0.2 ? 0.24 : 0.11);
+      crowdBurstEnergy = Math.max(0, crowdBurstEnergy - fxDt * 0.42);
+      const momEnergy = canRevealOutcomeFx ? Math.max(0, (Math.abs(ev.momentum ?? 0) - 24) / 76) : 0;
+      if (!isPausedFrozen) {
+        stadium.updateCrowd(nowSec, Math.max(momEnergy, crowdBurstEnergy), frameParity);
       }
-      stadium.updateCrowd(nowSec, Math.max(momEnergy, crowdBurstEnergy), frameParity);
 
       // 权威 20Hz 裁判位置与执裁动作插值驱动（中圈跳球 / 边线交球 / 换人示意 / 禁区吹哨发罚球 / 活球跟跑！）
       const rA = frameA.referee;
@@ -1828,66 +1982,67 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
       const focusEnt = playbackSec < pos.tBringUpEndSec ? handlerEnt : actorEnt;
       spotlightPool.position.x = THREE.MathUtils.lerp(spotlightPool.position.x, focusEnt.pos.x, spotLerp);
       spotlightPool.position.z = THREE.MathUtils.lerp(spotlightPool.position.z, focusEnt.pos.z, spotLerp);
-      const focusInTakeover = ev.activeTakeovers?.some((tk) => tk.playerId === focusEnt.playerId);
+      const focusInTakeover =
+        canRevealOutcomeFx && ev.activeTakeovers?.some((tk) => tk.playerId === focusEnt.playerId);
       spotlightMat.color.setHex(
         replayModeRef.current ? 0x38bdf8 : focusInTakeover ? 0xfb7185 : 0xd4af37
       );
       spotlightMat.opacity = replayModeRef.current ? 0.28 : focusInTakeover ? 0.34 : 0.16;
 
       if (blockSlashLife > 0) {
-        blockSlashLife = Math.max(0, blockSlashLife - dtSec * 3.2);
+        blockSlashLife = Math.max(0, blockSlashLife - fxDt * 3.2);
         blockSlashMat.opacity = blockSlashLife * 0.92;
-        blockSlashMesh.scale.addScalar(dtSec * 2.8);
-        blockSlashMesh.rotation.z += dtSec * 12;
+        blockSlashMesh.scale.addScalar(fxDt * 2.8);
+        blockSlashMesh.rotation.z += fxDt * 12;
       } else {
         blockSlashMat.opacity = 0;
       }
       if (leftRimFlex > 0) {
-        leftRimFlex = Math.max(0, leftRimFlex - dtSec * 2.4);
+        leftRimFlex = Math.max(0, leftRimFlex - fxDt * 2.4);
         leftHoop.rimPivot.rotation.z = -Math.sin(leftRimFlex * Math.PI * 3.5) * leftRimFlex * 0.24;
       } else {
         leftHoop.rimPivot.rotation.z = 0;
       }
       if (rightRimFlex > 0) {
-        rightRimFlex = Math.max(0, rightRimFlex - dtSec * 2.4);
+        rightRimFlex = Math.max(0, rightRimFlex - fxDt * 2.4);
         rightHoop.rimPivot.rotation.z = Math.sin(rightRimFlex * Math.PI * 3.5) * rightRimFlex * 0.24;
       } else {
         rightHoop.rimPivot.rotation.z = 0;
       }
       if (leftNetSwish > 0) {
-        leftNetSwish = Math.max(0, leftNetSwish - dtSec * 2.2);
+        leftNetSwish = Math.max(0, leftNetSwish - fxDt * 2.2);
         const wave = Math.sin(leftNetSwish * Math.PI * 3) * leftNetSwish * 0.28;
         leftHoop.netMesh.scale.set(1 + Math.abs(wave), 1 - wave * 0.35, 1 + Math.abs(wave));
       } else {
         leftHoop.netMesh.scale.set(1, 1, 1);
       }
       if (rightNetSwish > 0) {
-        rightNetSwish = Math.max(0, rightNetSwish - dtSec * 2.2);
+        rightNetSwish = Math.max(0, rightNetSwish - fxDt * 2.2);
         const wave = Math.sin(rightNetSwish * Math.PI * 3) * rightNetSwish * 0.28;
         rightHoop.netMesh.scale.set(1 + Math.abs(wave), 1 - wave * 0.35, 1 + Math.abs(wave));
       } else {
         rightHoop.netMesh.scale.set(1, 1, 1);
       }
       if (foulRingMat.opacity > 0.01) {
-        foulRing.scale.addScalar(dtSec * 2.6);
-        foulRingMat.opacity = Math.max(0, foulRingMat.opacity - dtSec * 1.15);
+        foulRing.scale.addScalar(fxDt * 2.6);
+        foulRingMat.opacity = Math.max(0, foulRingMat.opacity - fxDt * 1.15);
       }
       if (reboundRingMat.opacity > 0.01) {
-        reboundRing.scale.addScalar(dtSec * 1.9);
-        reboundRingMat.opacity = Math.max(0, reboundRingMat.opacity - dtSec * 1.25);
+        reboundRing.scale.addScalar(fxDt * 1.9);
+        reboundRingMat.opacity = Math.max(0, reboundRingMat.opacity - fxDt * 1.25);
       }
       if (shockMat.opacity > 0.01) {
-        shockRing.scale.addScalar(dtSec * 6.5);
-        shockMat.opacity = Math.max(0, shockMat.opacity - dtSec * 1.9);
+        shockRing.scale.addScalar(fxDt * 6.5);
+        shockMat.opacity = Math.max(0, shockMat.opacity - fxDt * 1.9);
       }
       if (sparkLife > 0) {
-        sparkLife = Math.max(0, sparkLife - dtSec * 1.75);
+        sparkLife = Math.max(0, sparkLife - fxDt * 1.75);
         sparkMat.opacity = sparkLife;
         for (let i = 0; i < SPARK_COUNT; i++) {
-          sparkVel[i].y -= 8.8 * dtSec;
-          sparkPos[i * 3] += sparkVel[i].x * dtSec;
-          sparkPos[i * 3 + 1] = Math.max(0.08, sparkPos[i * 3 + 1] + sparkVel[i].y * dtSec);
-          sparkPos[i * 3 + 2] += sparkVel[i].z * dtSec;
+          sparkVel[i].y -= 8.8 * fxDt;
+          sparkPos[i * 3] += sparkVel[i].x * fxDt;
+          sparkPos[i * 3 + 1] = Math.max(0.08, sparkPos[i * 3 + 1] + sparkVel[i].y * fxDt);
+          sparkPos[i * 3 + 2] += sparkVel[i].z * fxDt;
         }
         sparkGeo.attributes.position.needsUpdate = true;
       }
@@ -1961,12 +2116,11 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
       camera.position.lerp(camDesiredPos, camSmooth);
       camLookTarget.lerp(camDesiredLook, 1 - Math.exp(-dtSec * 4.8));
 
-      for (const ent of allEntities) {
+      for (let ei = 0; ei < allEntities.length; ei++) {
+        const ent = allEntities[ei];
         const camDist = camera.position.distanceTo(ent.pos);
-        // 特写机位下自动缩小/淡化头顶号码牌，确保雕塑 CG 面部与发型 100% 无遮挡！
-        const spriteObj = ent.root.children.find((c) => c instanceof THREE.Sprite) as
-          | THREE.Sprite
-          | undefined;
+        // 特写机位下自动缩小/淡化头顶号码牌，确保雕塑 CG 面部与发型 100% 无遮挡！（缓存引用零每帧遍历）
+        const spriteObj = entityLabelSprites[ei];
         if (effectiveCamMode === 'closeup') {
           if (spriteObj) spriteObj.scale.set(0.62, 0.31, 1);
           ent.spriteMat.opacity =
@@ -1977,8 +2131,8 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
         }
       }
 
-      if (shakePower > 0.005) {
-        shakePower = Math.max(0, shakePower - dtSec * 1.4);
+      if (shakePower > 0.005 && !isPausedFrozen) {
+        shakePower = Math.max(0, shakePower - fxDt * 1.4);
         camera.position.x += (Math.random() - 0.5) * shakePower;
         camera.position.y += (Math.random() - 0.5) * shakePower;
       }
@@ -1986,27 +2140,29 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
       camera.lookAt(camLookTarget);
       renderer.render(scene, camera);
 
-      // 9. 实时渲染核验采样（确保 3D 渲染帧与 20Hz 权威帧 100% 同步，且出手帧永不漏发！）
-      let shouldEmitRelease = false;
-      if (
-        !releaseAuditEmitted &&
-        pos.releaseRecord !== null &&
-        playbackSec >= pos.releaseRecord.timeSec
-      ) {
-        releaseAuditEmitted = true;
-        shouldEmitRelease = true;
-      }
-      const needPeriodicAudit =
-        playingRef.current && (lastAuditSimSec < 0 || playbackSec - lastAuditSimSec >= 0.45);
-      if (onAuditSampleRef.current && (shouldEmitRelease || needPeriodicAudit)) {
-        lastAuditSimSec = playbackSec;
-        emitRenderVerificationSample(
-          pos,
-          ev,
-          shouldEmitRelease ? 'release' : frameA.phase,
-          tNorm,
-          shouldEmitRelease
-        );
+      // 9. 实时渲染核验采样（仅直播态采样，即时慢镜回放绝不重复写入审计日志或制造虚假瞬移！）
+      if (!replayModeRef.current && onAuditSampleRef.current) {
+        let shouldEmitRelease = false;
+        if (
+          !releaseAuditEmitted &&
+          pos.releaseRecord !== null &&
+          playbackSec >= pos.releaseRecord.timeSec
+        ) {
+          releaseAuditEmitted = true;
+          shouldEmitRelease = true;
+        }
+        const needPeriodicAudit =
+          playingRef.current && (lastAuditSimSec < 0 || playbackSec - lastAuditSimSec >= 0.45);
+        if (shouldEmitRelease || needPeriodicAudit) {
+          lastAuditSimSec = playbackSec;
+          emitRenderVerificationSample(
+            pos,
+            ev,
+            shouldEmitRelease ? 'release' : frameA.phase,
+            tNorm,
+            shouldEmitRelease
+          );
+        }
       }
 
       // 10. 回合自然完成：零停顿无缝推进下一回合！
@@ -2075,7 +2231,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
         if (m.material) {
           const mats = Array.isArray(m.material) ? m.material : [m.material];
           for (const mat of mats) {
-            if (!disposedMats.has(mat)) {
+            if (!mat.userData?.scultaShared && !disposedMats.has(mat)) {
               disposedMats.add(mat);
               mat.dispose();
             }
@@ -2111,7 +2267,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
   const activePlayLabel = event.playCall ? PLAY_CALL_LABELS[event.playCall] : null;
 
   return (
-    <div className="relative w-full aspect-[16/9] bg-[#070A12] overflow-hidden">
+    <div className="relative w-full aspect-[16/9] max-h-[42vh] xl:max-h-[46vh] bg-[#070A12] overflow-hidden">
       {!webglFailed ? (
         <div ref={mountRef} className="w-full h-full" />
       ) : (
@@ -2155,8 +2311,8 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
         )}
       </div>
 
-      {/* 顶部第二行中央：2K27 影院高光慢镜标识 + 动作播报横幅 */}
-      <div className="absolute top-9 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1 pointer-events-none max-w-[74%]">
+      {/* 顶部中央（避让左上两行战术标识）：2K27 影院高光慢镜标识 + 动作播报横幅 */}
+      <div className="absolute top-[58px] left-1/2 -translate-x-1/2 flex flex-col items-center gap-1 pointer-events-none max-w-[74%]">
         {slowMoBadge && (
           <div className="px-2.5 py-0.5 rounded-full bg-[#991B1B]/90 border border-[#F43F5E] text-[10px] font-mono-code font-bold tracking-wider text-[#FECACA] shadow-[0_0_16px_rgba(244,63,94,0.45)] animate-pulse">
             ⚡ 2K27 HIGHLIGHT SLOW-MO
@@ -2249,4 +2405,4 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = ({
       )}
     </div>
   );
-};
+});

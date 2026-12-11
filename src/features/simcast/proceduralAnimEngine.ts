@@ -4,7 +4,34 @@ import {
   sampleGaitMocapCurve,
   sampleHesiDribbleCurve,
   sampleJumpShotMocapCurve,
+  type GaitCycleSample,
 } from './basketballMocapCurves';
+
+const scratchFwdGait: GaitCycleSample = {
+  lHipX: 0,
+  rHipX: 0,
+  lKneeX: 0.1,
+  rKneeX: 0.1,
+  lAnkleX: 0,
+  rAnkleX: 0,
+  pelvisBobY: 0,
+  pelvisShiftX: 0,
+  pelvisRoll: 0,
+  pelvisYaw: 0,
+};
+
+const scratchBackGait: GaitCycleSample = {
+  lHipX: 0,
+  rHipX: 0,
+  lKneeX: 0.1,
+  rKneeX: 0.1,
+  lAnkleX: 0,
+  rAnkleX: 0,
+  pelvisBobY: 0,
+  pelvisShiftX: 0,
+  pelvisRoll: 0,
+  pelvisYaw: 0,
+};
 import type { PlayerMotionPackage } from './motionPackages';
 import type { PlayerAppearanceDNA } from './playerAppearanceDNA';
 import {
@@ -15,6 +42,23 @@ import {
   type CombinatorialAppearanceGeometries,
   type RigAppearanceHandles,
 } from './rigAppearanceBuilder';
+import {
+  POSE_KEYS,
+  createZeroPose,
+  resetPose,
+  type BasketballAction,
+  type RigPose,
+} from './rigPoseTypes';
+import {
+  SHARED_MOCAP_META_BUF,
+  SHARED_MOCAP_POSE_BUF,
+  blendMocapOntoRigPose,
+  resolveMocapClipForAction,
+  sampleCompiledMocapClip,
+  type MocapSampleMeta,
+} from './mocapClipRuntime';
+
+export { POSE_KEYS, createZeroPose, resetPose, type BasketballAction, type RigPose };
 
 export const RIG_JOINT_COUNT = 24;
 
@@ -26,221 +70,9 @@ export const RIG_JOINT_COUNT = 24;
  *    让任意动作切换（运球 -> 欧洲步 -> 上篮 -> 落地缓冲）保留角速度惯性与自然弹性，彻底告别机械直线插值。
  * 2. 解析式二骨手臂逆向运动学（Analytic 2-Bone Arm IK — 余弦定理闭合解，10x 快于迭代 FABRIK 且零抖动）
  *    让封盖手掌精准追击 3D 篮球拦截点、抢板双手在空中精准抓实弹筐球、运球手掌实时贴合弹跳球体。
- * 3. 多拍关键帧程序化姿态合成（Multi-Beat Procedural Keyframing — 参考 David Rosen Overgrowth GDC）
- *    将暴扣/上篮/变向过人/盖帽/抢板拆分为「蓄力下蹲 -> 爆发升空 -> 空中舒展/对抗 -> 击球/抓板 -> 落地屈膝缓冲」完整运动学曲线。
+ * 3. 多拍关键帧程序化姿态合成 + 双源实测动捕分层融合（SkillMimic BallPlay-M + Rokoko FBX）
+ *    将暴扣/上篮/变向过人/盖帽/抢板拆分为完整运动学曲线，并在动捕库就绪时按上下肢遮罩无损叠加真实人类姿态。
  */
-
-export type BasketballAction =
-  | 'idle'
-  | 'run'
-  | 'defense-slide'
-  | 'screen-set'
-  | 'foul-call'
-  | 'celebrate'
-  | 'stumble'
-  | 'pass-chest'
-  | 'pass-lob'
-  | 'dribble-run'
-  | 'dribble-sizeup'
-  | 'dribble-crossover'
-  | 'dribble-between-legs'
-  | 'dribble-behind-back'
-  | 'dribble-hesi'
-  | 'dribble-spin'
-  | 'dribble-stepback-escape'
-  | 'dribble-in-and-out'
-  | 'contact-bump-off'
-  | 'contact-bump-def'
-  | 'contact-screen-hit'
-  | 'post-backdown'
-  | 'post-defend'
-  | 'rim-contact-finish'
-  | 'shoot-jumper'
-  | 'shoot-stepback'
-  | 'shoot-fadeaway'
-  | 'shoot-floater'
-  | 'shoot-hook'
-  | 'shoot-ft'
-  | 'layup-scoop'
-  | 'layup-eurostep'
-  | 'layup-reverse'
-  | 'dunk-tomahawk'
-  | 'dunk-twohand'
-  | 'dunk-windmill'
-  | 'block-load'
-  | 'block-swat'
-  | 'block-land'
-  | 'rebound-boxout'
-  | 'rebound-snatch'
-  | 'rebound-chin';
-
-export interface RigPose {
-  // 骨盆垂直位移（下蹲/落地缓冲/步态起伏）与偏转
-  // 骨盆侧向重心转移（Trendelenburg / 变向沉胯移重心）+ 垂直起伏与三轴旋转
-  pelvisX: number;
-  pelvisY: number;
-  pelvisPitch: number;
-  pelvisRoll: number;
-  pelvisYaw: number;
-  // 下腰椎（Lumbar）独立前倾/后仰、转体、侧倾
-  spinePitch: number;
-  spineYaw: number;
-  spineRoll: number;
-  // 上胸椎（Thoracic Chest）独立肩转/护球侧身/后仰分层
-  chestPitch: number;
-  chestYaw: number;
-  chestRoll: number;
-  // 颈部与头部独立注视仰角与转向
-  neckYaw: number;
-  headPitch: number;
-  headYaw: number;
-  // 左右锁骨耸肩延展（提升投篮/盖帽/摘板摸高与对抗沉肩！）
-  lClavicleZ: number;
-  rClavicleZ: number;
-  // 左臂（肩 3 轴 + 肘屈曲 + 手腕压腕/偏转）
-  lShoulderX: number;
-  lShoulderY: number;
-  lShoulderZ: number;
-  lElbowX: number;
-  lWristX: number;
-  lWristZ: number;
-  // 右臂（肩 3 轴 + 肘屈曲 + 鹅颈压腕/运球拍球手腕）
-  rShoulderX: number;
-  rShoulderY: number;
-  rShoulderZ: number;
-  rElbowX: number;
-  rWristX: number;
-  rWristZ: number;
-  // 左腿（髋俯仰/外展 + 膝屈曲 + 脚踝跖屈/背屈）
-  lHipX: number;
-  lHipZ: number;
-  lKneeX: number;
-  lAnkleX: number;
-  // 右腿（髋俯仰/外展 + 膝屈曲 + 脚踝跖屈/背屈）
-  rHipX: number;
-  rHipZ: number;
-  rKneeX: number;
-  rAnkleX: number;
-}
-
-export const POSE_KEYS: ReadonlyArray<keyof RigPose> = [
-  'pelvisX',
-  'pelvisY',
-  'pelvisPitch',
-  'pelvisRoll',
-  'pelvisYaw',
-  'spinePitch',
-  'spineYaw',
-  'spineRoll',
-  'chestPitch',
-  'chestYaw',
-  'chestRoll',
-  'neckYaw',
-  'headPitch',
-  'headYaw',
-  'lClavicleZ',
-  'rClavicleZ',
-  'lShoulderX',
-  'lShoulderY',
-  'lShoulderZ',
-  'lElbowX',
-  'lWristX',
-  'lWristZ',
-  'rShoulderX',
-  'rShoulderY',
-  'rShoulderZ',
-  'rElbowX',
-  'rWristX',
-  'rWristZ',
-  'lHipX',
-  'lHipZ',
-  'lKneeX',
-  'lAnkleX',
-  'rHipX',
-  'rHipZ',
-  'rKneeX',
-  'rAnkleX',
-] as const;
-
-export function createZeroPose(): RigPose {
-  return {
-    pelvisX: 0,
-    pelvisY: 0,
-    pelvisPitch: 0,
-    pelvisRoll: 0,
-    pelvisYaw: 0,
-    spinePitch: 0,
-    spineYaw: 0,
-    spineRoll: 0,
-    chestPitch: 0,
-    chestYaw: 0,
-    chestRoll: 0,
-    neckYaw: 0,
-    headPitch: 0,
-    headYaw: 0,
-    lClavicleZ: 0,
-    rClavicleZ: 0,
-    lShoulderX: 0,
-    lShoulderY: 0,
-    lShoulderZ: -0.08,
-    lElbowX: -0.22,
-    lWristX: 0,
-    lWristZ: 0,
-    rShoulderX: 0,
-    rShoulderY: 0,
-    rShoulderZ: 0.08,
-    rElbowX: -0.22,
-    rWristX: 0,
-    rWristZ: 0,
-    lHipX: 0,
-    lHipZ: 0,
-    lKneeX: 0.06,
-    lAnkleX: 0,
-    rHipX: 0,
-    rHipZ: 0,
-    rKneeX: 0.06,
-    rAnkleX: 0,
-  };
-}
-
-export function resetPose(p: RigPose): void {
-  p.pelvisX = 0;
-  p.pelvisY = 0;
-  p.pelvisPitch = 0;
-  p.pelvisRoll = 0;
-  p.pelvisYaw = 0;
-  p.spinePitch = 0;
-  p.spineYaw = 0;
-  p.spineRoll = 0;
-  p.chestPitch = 0;
-  p.chestYaw = 0;
-  p.chestRoll = 0;
-  p.neckYaw = 0;
-  p.headPitch = 0;
-  p.headYaw = 0;
-  p.lClavicleZ = 0;
-  p.rClavicleZ = 0;
-  p.lShoulderX = 0;
-  p.lShoulderY = 0;
-  p.lShoulderZ = -0.08;
-  p.lElbowX = -0.22;
-  p.lWristX = 0;
-  p.lWristZ = 0;
-  p.rShoulderX = 0;
-  p.rShoulderY = 0;
-  p.rShoulderZ = 0.08;
-  p.rElbowX = -0.22;
-  p.rWristX = 0;
-  p.rWristZ = 0;
-  p.lHipX = 0;
-  p.lHipZ = 0;
-  p.lKneeX = 0.06;
-  p.lAnkleX = 0;
-  p.rHipX = 0;
-  p.rHipZ = 0;
-  p.rKneeX = 0.06;
-  p.rAnkleX = 0;
-}
 
 /**
  * 临界阻尼弹簧步进器（精确闭式解 — Daniel Holden / Simon Clavet Inertialization 核心公式）
@@ -310,6 +142,18 @@ export function stepRigSprings(
           : k === 'pelvisY' || k === 'pelvisX'
             ? halflife * 0.72
             : halflife;
+    if (k === 'pelvisYaw') {
+      // 360° 转身（2π -> 0）结束后按最短弧角平滑收敛，彻底杜绝倒转一圈抽搐！
+      let diff = state[k].x - target[k];
+      while (diff > Math.PI) {
+        state[k].x -= Math.PI * 2;
+        diff -= Math.PI * 2;
+      }
+      while (diff < -Math.PI) {
+        state[k].x += Math.PI * 2;
+        diff += Math.PI * 2;
+      }
+    }
     outPose[k] = stepCriticalSpring(state[k], target[k], hl, dt);
   }
 }
@@ -656,7 +500,8 @@ export function buildArticulatedRig(
   });
   const torso = new THREE.Mesh(geos.torso, torsoMat);
   torso.position.y = 0.08;
-  torso.rotation.y = Math.PI / 2;
+  // CylinderGeometry U=0.25 位于 +X，绕 Y 轴旋转 -π/2 使其精准朝向正面 +Z（胸前队标/号码朝前、背号朝后）
+  torso.rotation.y = -Math.PI / 2;
   torsoSlot.add(torso);
   chestPivot.add(torsoSlot);
 
@@ -1050,6 +895,8 @@ export function applyTwoBoneArmIK(
 
   const w = THREE.MathUtils.clamp(blend, 0, 1);
   shoulderPivot.rotation.x = THREE.MathUtils.lerp(shoulderPivot.rotation.x, targetShoulderX, w);
+  // 2-Bone IK 在肩部 (X, Z) 平面求解，必须同步将动捕残留的 shoulderY 归零，彻底消除 22-36cm 手掌错位！
+  shoulderPivot.rotation.y = THREE.MathUtils.lerp(shoulderPivot.rotation.y, 0, w);
   shoulderPivot.rotation.z = THREE.MathUtils.lerp(shoulderPivot.rotation.z, targetShoulderZ, w);
   elbowPivot.rotation.x = THREE.MathUtils.lerp(elbowPivot.rotation.x, elbowBend, w);
 }
@@ -1187,6 +1034,12 @@ export interface ActionEvalInput {
   isOffense?: boolean;
   /** 篮球是否正在空中飞行（传球/投篮弧线 -> 激发无球射手张手接球预备！） */
   isBallInFlight?: boolean;
+  /** 可选指定动捕切片 ID（由运动文法或 STG 显式路由） */
+  mocapClipId?: string;
+  /** 可选 STG 最优切入相位偏置 0..0.25 */
+  mocapPhaseOffset?: number;
+  /** 可选复用遥测输出（接收当帧命中的动捕切片与 6 边接触图位掩码，零 GC） */
+  mocapMetaOut?: MocapSampleMeta;
 }
 
 function smoothstep01(edge0: number, edge1: number, x: number): number {
@@ -1245,9 +1098,9 @@ export function evaluateBasketballPose(inp: ActionEvalInput, out: RigPose): void
     const forwardWeight = Math.max(0, 1 - Math.max(backpedalWeight, strafeWeight));
 
     // 1) 前进跑动：真实双峰膝屈曲 + 脚踝跖屈蹬地 + Trendelenburg 骨盆重心转移 + 腰胸反向拧转！
-    const gait = sampleGaitMocapCurve(stridePhase);
-    // 2) 倒退步（Backpedal）：反转步态相位 + 步幅紧凑 + 上身前压保持重心在脚掌前方
-    const backGait = sampleGaitMocapCurve(-stridePhase * 1.15);
+    const gait = sampleGaitMocapCurve(stridePhase, scratchFwdGait);
+    // 2) 倒退步（Backpedal）：独立目标缓冲防止覆盖前进步态！
+    const backGait = sampleGaitMocapCurve(-stridePhase * 1.15, scratchBackGait);
     // 3) 侧向滑步/碎步（Shuffle / Closeout Chop）：宽站距开合 + 低重心左右重心滑移
     const latSign = velLocalLat >= 0 ? 1 : -1;
     const shuffleWave = Math.sin(stridePhase * 1.3);
@@ -1405,8 +1258,9 @@ export function evaluateBasketballPose(inp: ActionEvalInput, out: RigPose): void
         out.rShoulderX += (fwdRSh + backRSh + shufSh + preCatchRaise) * runArmW;
         out.lShoulderZ += (-0.12 - loc.strafeWeight * 0.48 - (isOffense && isBallInFlight ? 0.16 : 0)) * runArmW;
         out.rShoulderZ += (0.12 + loc.strafeWeight * 0.48 + (isOffense && isBallInFlight ? 0.16 : 0)) * runArmW;
+        // 左锁骨 x<0（+Z 下沉/-Z 耸肩），右锁骨 x>0（+Z 耸肩/-Z 下沉）→ 同号即左右反向自然摆肩！
         out.lClavicleZ += c * 0.06 * sp * loc.forwardWeight * runArmW;
-        out.rClavicleZ += -c * 0.06 * sp * loc.forwardWeight * runArmW;
+        out.rClavicleZ += c * 0.06 * sp * loc.forwardWeight * runArmW;
 
         const fwdLElb = -0.82 - Math.max(0, s) * 0.56 * sp;
         const fwdRElb = -0.82 - Math.max(0, -s) * 0.56 * sp;
@@ -1449,13 +1303,14 @@ export function evaluateBasketballPose(inp: ActionEvalInput, out: RigPose): void
       out.lAnkleX = slide * 0.22;
       out.rAnkleX = -slide * 0.22;
       // 非对称活性防手：一只手高举封投篮视线，另一只手下探防突破切球！
-      const contestHigh = isBallInFlight ? -0.55 : -0.22;
-      out.lShoulderX = -0.84 + (ballSideSign < 0 ? contestHigh : 0.12) + handWave;
-      out.rShoulderX = -0.84 + (ballSideSign >= 0 ? contestHigh : 0.12) - handWave;
-      out.lShoulderZ = -0.72;
-      out.rShoulderZ = 0.72;
-      out.lElbowX = ballSideSign < 0 ? -0.46 : -0.78;
-      out.rElbowX = ballSideSign >= 0 ? -0.46 : -0.78;
+      const contestHigh = isBallInFlight ? -0.42 : -0.18;
+      // 紧凑曲肘 NBA 实战防守架势（双臂张开角度收敛防 T-Pose 僵直感）
+      out.lShoulderX = -0.78 + (ballSideSign < 0 ? contestHigh : 0.14) + handWave;
+      out.rShoulderX = -0.78 + (ballSideSign >= 0 ? contestHigh : 0.14) - handWave;
+      out.lShoulderZ = -0.44;
+      out.rShoulderZ = 0.44;
+      out.lElbowX = ballSideSign < 0 ? -0.76 : -0.98;
+      out.rElbowX = ballSideSign >= 0 ? -0.76 : -0.98;
       break;
     }
 
@@ -1595,9 +1450,9 @@ export function evaluateBasketballPose(inp: ActionEvalInput, out: RigPose): void
       out.rElbowX = -0.96 + dCurve.armDrive * 0.64; // -1.60 屈肘迎球 <-> -0.32 伸肘砸地！
       out.rWristX = dCurve.wristSnap; // -0.52 背屈迎球 <-> +0.76 掌屈发力拍球！
 
-      // 活性护球副手（Off-Hand Guard）：反相位律动护球/探防，绝不僵直钉死！
+      // 活性护球副手（Off-Hand Guard）：反相位律动护球/探防（右拍下沉时左肩微耸对抗护球）
       const offGuard = dStyle?.offArmGuard ?? 0.56;
-      out.lClavicleZ = dCurve.armDrive * 0.09;
+      out.lClavicleZ = -dCurve.armDrive * 0.09;
       out.lShoulderX = -0.74 - dCurve.armDrive * 0.22 + strideS * 0.24;
       out.lShoulderZ = -(offGuard + 0.08 * poundLoad);
       out.lElbowX = -1.22 + dCurve.armDrive * 0.22;
@@ -1627,8 +1482,9 @@ export function evaluateBasketballPose(inp: ActionEvalInput, out: RigPose): void
       out.rKneeX = 0.96 + sway * 0.22 + poundLoad * 0.1;
       out.lAnkleX = -sway * 0.18;
       out.rAnkleX = sway * 0.18;
+      // 同号实现向球侧真实沉肩、非球侧微耸平衡
       out.lClavicleZ = -sway * 0.14;
-      out.rClavicleZ = sway * 0.14;
+      out.rClavicleZ = -sway * 0.14;
       out.lShoulderX = -0.88 + sway * 0.36 + (sway < 0 ? dCurve.shoulderPump : 0);
       out.rShoulderX = -0.88 - sway * 0.36 + (sway >= 0 ? dCurve.shoulderPump : 0);
       out.lShoulderZ = -0.36 - (sway >= 0 ? 0.22 : 0);
@@ -1655,7 +1511,7 @@ export function evaluateBasketballPose(inp: ActionEvalInput, out: RigPose): void
       out.headYaw = -side * 0.34; // 眼神反方向假看欺骗防守人！
       out.headPitch = -0.2;
       out.rClavicleZ = side >= 0 ? -0.15 * dCurve.armDrive : 0.12;
-      out.lClavicleZ = side < 0 ? -0.15 * dCurve.armDrive : 0.12;
+      out.lClavicleZ = side < 0 ? 0.15 * dCurve.armDrive : -0.12;
       out.rShoulderX = side >= 0 ? 0.42 + dCurve.armDrive * 0.26 : -0.92 - dCurve.armDrive * 0.16;
       out.rShoulderZ = side >= 0 ? 0.34 : 0.26;
       out.rElbowX = side >= 0 ? -1.04 + dCurve.armDrive * 0.45 : -1.24;
@@ -1871,7 +1727,7 @@ export function evaluateBasketballPose(inp: ActionEvalInput, out: RigPose): void
       out.neckYaw = cross * 0.28; // 反向视线欺骗防守重心！
       out.headPitch = -0.22;
       out.lClavicleZ = -cross * 0.18;
-      out.rClavicleZ = cross * 0.18;
+      out.rClavicleZ = -cross * 0.18;
       out.lHipZ = -0.34;
       out.rHipZ = 0.34;
       out.lKneeX = 1.04 - cross * 0.26 + poundLoad * 0.1;
@@ -2216,7 +2072,7 @@ export function evaluateBasketballPose(inp: ActionEvalInput, out: RigPose): void
         } else {
           // 乔丹/詹姆斯式单手战斧劈扣：右臂狠狠拉到脑后，左手前指保持平衡，空中大幅分腿！
           out.spineYaw = -0.38 * arc;
-          out.rShoulderX = THREE.MathUtils.lerp(-1.6, -3.42, arc);
+          out.rShoulderX = THREE.MathUtils.lerp(-1.6, -3.32, arc);
           out.rShoulderZ = 0.24;
           out.rElbowX = THREE.MathUtils.lerp(-1.3, -0.68, arc);
           out.lShoulderX = -1.32;
@@ -2246,7 +2102,7 @@ export function evaluateBasketballPose(inp: ActionEvalInput, out: RigPose): void
           out.lKneeX = 1.25;
           out.rKneeX = 1.25;
         } else {
-          out.rShoulderX = THREE.MathUtils.lerp(-3.4, -1.92, slam);
+          out.rShoulderX = THREE.MathUtils.lerp(-3.32, -1.92, slam);
           out.rShoulderZ = 0.1;
           out.rElbowX = -0.12;
           out.lShoulderX = -0.85;
@@ -2394,6 +2250,51 @@ export function evaluateBasketballPose(inp: ActionEvalInput, out: RigPose): void
       out.rElbowX = -1.85;
       break;
     }
+  }
+
+  // 双源真实动捕分层混合（SkillMimic BallPlay-M 人球同步动捕 + Rokoko FBX 精选切片）：
+  // 按上下肢遮罩与权重叠加真实人类微运动学链，同时保留方向步态、球星风格包与视线追踪！
+  const metaOut = inp.mocapMetaOut ?? SHARED_MOCAP_META_BUF;
+  metaOut.matched = false;
+  metaOut.clipId = '';
+  metaOut.source = null;
+  metaOut.contactMask = 0;
+  metaOut.hasBallLocal = false;
+  const resolvedMocap = resolveMocapClipForAction(action, inp.mocapClipId, slotIndex);
+  if (resolvedMocap) {
+    const { clip, blendWeight, mask } = resolvedMocap;
+    const phaseOff = THREE.MathUtils.clamp(inp.mocapPhaseOffset ?? 0, 0, 0.25);
+    const clipDurSec = Math.max(0.35, clip.frameCount / clip.fps);
+    let mocapT: number;
+    if (action.startsWith('dribble-')) {
+      // 运球动作与 24Hz 物理弹球相位严格锁相：
+      // - 单拍运球切片已在编译期归一化 ballBounceT = [0.5]，严禁叠加 STG phaseOff 破坏触地对齐！
+      // - 多拍花式运球（胯下/背后/变向/转身）按真实拍数同步推进并无缝循环，永不冻结在末帧！
+      const bounceCount = clip.events.ballBounceT?.length ?? 1;
+      mocapT =
+        bounceCount > 1
+          ? dribblePhase / (Math.PI * 2 * bounceCount)
+          : dribblePhase / (Math.PI * 2);
+    } else if (clip.loop) {
+      mocapT = nowSec / clipDurSec + slotIndex * 0.17 + phaseOff;
+    } else {
+      mocapT = phaseOff + (1 - phaseOff) * THREE.MathUtils.clamp(phase, 0, 1);
+    }
+    sampleCompiledMocapClip(clip, mocapT, SHARED_MOCAP_POSE_BUF, metaOut);
+    metaOut.mask = mask;
+    // 球星投篮速度与起身高度保持风格辨识度：微调动捕混合权重
+    const effectiveWeight =
+      motionPkg && (action === 'shoot-jumper' || action === 'shoot-stepback' || action === 'shoot-fadeaway')
+        ? blendWeight * 0.88
+        : blendWeight;
+    blendMocapOntoRigPose(
+      out,
+      SHARED_MOCAP_POSE_BUF,
+      effectiveWeight,
+      mask,
+      metaOut,
+      action === 'dribble-spin'
+    );
   }
 
   // 程序化追球视线系统（Procedural Ball-Tracking Gaze & Horizon Stabilization）：

@@ -52,6 +52,10 @@ export const SchedulePage: React.FC = () => {
   const simProgress = useGameStore((s) => s.simProgress);
   const isBusy = Boolean(simProgress);
   const hasUpcomingRegular = league.schedule.some((g) => g.status === 'upcoming');
+  const nextUpcomingGameId = useMemo(
+    () => league.schedule.find((g) => g.status === 'upcoming')?.id ?? null,
+    [league.schedule]
+  );
 
   const [viewTab, setViewTab] = useState<ScheduleViewTab>('schedule');
   const [leaderMetric, setLeaderMetric] = useState<LeaderMetric>('ppg');
@@ -939,24 +943,35 @@ export const SchedulePage: React.FC = () => {
                         </span>
                       ) : (
                         <div className="flex items-center gap-1.5">
-                          <Button
-                            variant="gold"
-                            size="sm"
-                            disabled={isBusy || league.phase !== 'REGULAR_SEASON'}
-                            onClick={() => launchSimCast(g.id)}
-                          >
-                            <Radio className="w-3 h-3" />
-                            <span>播报</span>
-                          </Button>
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            disabled={isBusy || league.phase !== 'REGULAR_SEASON'}
-                            onClick={() => runQuickSim(g.id)}
-                          >
-                            <Zap className="w-3 h-3 text-[var(--accent-gold)]" />
-                            <span>直模</span>
-                          </Button>
+                          {(() => {
+                            const isNextChrono = g.id === nextUpcomingGameId;
+                            const blocked = isBusy || league.phase !== 'REGULAR_SEASON' || !isNextChrono;
+                            const tip = !isNextChrono ? '请按时间顺序先完成前序赛程（禁止跳日跳场）' : undefined;
+                            return (
+                              <>
+                                <Button
+                                  variant={isNextChrono ? 'gold' : 'secondary'}
+                                  size="sm"
+                                  disabled={blocked}
+                                  title={tip}
+                                  onClick={() => launchSimCast(g.id)}
+                                >
+                                  <Radio className="w-3 h-3" />
+                                  <span>播报</span>
+                                </Button>
+                                <Button
+                                  variant="secondary"
+                                  size="sm"
+                                  disabled={blocked}
+                                  title={tip}
+                                  onClick={() => runQuickSim(g.id)}
+                                >
+                                  <Zap className="w-3 h-3 text-[var(--accent-gold)]" />
+                                  <span>直模</span>
+                                </Button>
+                              </>
+                            );
+                          })()}
                         </div>
                       )}
                     </div>

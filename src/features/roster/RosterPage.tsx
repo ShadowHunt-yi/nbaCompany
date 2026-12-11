@@ -349,7 +349,7 @@ export const RosterPage: React.FC = () => {
 
           {/* 青年才俊定向养成 & G-League 发展联盟实验室（Phase 2） */}
           {(() => {
-            const youngCore = roster.filter((p) => p.age <= 28);
+            const youngCore = roster.filter((p) => p.age <= 28 || p.inGLeague);
             if (youngCore.length === 0) return null;
             return (
               <section className="gm-panel p-3.5 space-y-2.5">
@@ -378,7 +378,7 @@ export const RosterPage: React.FC = () => {
                   <div className="grid grid-cols-1 xl:grid-cols-2 gap-2.5 pt-1">
                     {youngCore.map((p) => {
                       const focus = p.trainingFocus ?? 'balanced';
-                      const canGLeague = p.age <= 24;
+                      const canGLeague = p.age <= 24 || Boolean(p.inGLeague);
                       return (
                         <div
                           key={`dev-${p.id}`}
@@ -401,7 +401,11 @@ export const RosterPage: React.FC = () => {
                               <button
                                 type="button"
                                 onClick={() => togglePlayerGLeague(p.id)}
-                                title="下放发展联盟保底 28+ 分钟出场经验，加速休赛期成长"
+                                title={
+                                  p.inGLeague
+                                    ? '点击立即从 G-League 召回 NBA 一线队'
+                                    : '下放发展联盟保底 28+ 分钟出场经验，加速休赛期成长'
+                                }
                                 className={`px-2 py-0.5 rounded-md text-[10px] font-medium border cursor-pointer shrink-0 transition-colors ${
                                   p.inGLeague
                                     ? 'bg-[#3FD085]/20 border-[#3FD085]/55 text-[#6EE7A8] font-semibold'
@@ -622,36 +626,39 @@ export const RosterPage: React.FC = () => {
                         onClick={(e) => e.stopPropagation()}
                       >
                         <div className="inline-flex items-center gap-1">
-                          {p.contract.yearsRemaining <= 3 && (
-                            <button
-                              type="button"
-                              disabled={
-                                Boolean(p.contract.signedRecently) ||
-                                league.phase === 'PLAY_IN' ||
-                                league.phase === 'PLAYOFFS' ||
-                                league.phase === 'MORATORIUM' ||
-                                league.phase === 'SEASON_REVIEW'
-                              }
-                              title={
-                                p.contract.signedRecently
-                                  ? '该球员正处于新签约/续约冷冻期内，暂不可重复续约'
-                                  : `按年代市场公允价提前续约 3 年（${formatMoney(
-                                      getSuggestedExtensionSalary(p, league.capRules)
-                                    )}/年）`
-                              }
-                              onClick={() =>
-                                extendPlayer(
-                                  p.id,
-                                  3,
-                                  getSuggestedExtensionSalary(p, league.capRules)
-                                )
-                              }
-                              className="px-1.5 py-0.5 rounded bg-[var(--accent-gold-soft)] border border-[var(--border-gold)]/60 text-[10px] text-[var(--accent-gold-hover)] hover:bg-[var(--accent-gold)]/25 disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-0.5 cursor-pointer"
-                            >
-                              <FileSignature className="w-2.5 h-2.5" />{' '}
-                              {p.contract.signedRecently ? '冷冻期' : '续约'}
-                            </button>
-                          )}
+                          {p.contract.yearsRemaining <= 3 && (() => {
+                            const addYears = Math.min(3, Math.max(1, 5 - p.contract.yearsRemaining));
+                            return (
+                              <button
+                                type="button"
+                                disabled={
+                                  Boolean(p.contract.signedRecently) ||
+                                  league.phase === 'PLAY_IN' ||
+                                  league.phase === 'PLAYOFFS' ||
+                                  league.phase === 'MORATORIUM' ||
+                                  league.phase === 'SEASON_REVIEW'
+                                }
+                                title={
+                                  p.contract.signedRecently
+                                    ? '该球员正处于新签约/续约冷冻期内，暂不可重复续约'
+                                    : `按年代市场公允价提前续约 ${addYears} 年（${formatMoney(
+                                        getSuggestedExtensionSalary(p, league.capRules)
+                                      )}/年）`
+                                }
+                                onClick={() =>
+                                  extendPlayer(
+                                    p.id,
+                                    addYears,
+                                    getSuggestedExtensionSalary(p, league.capRules)
+                                  )
+                                }
+                                className="px-1.5 py-0.5 rounded bg-[var(--accent-gold-soft)] border border-[var(--border-gold)]/60 text-[10px] text-[var(--accent-gold-hover)] hover:bg-[var(--accent-gold)]/25 disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-0.5 cursor-pointer"
+                              >
+                                <FileSignature className="w-2.5 h-2.5" />{' '}
+                                {p.contract.signedRecently ? '冷冻期' : `续约+${addYears}年`}
+                              </button>
+                            );
+                          })()}
                           <button
                             type="button"
                             disabled={

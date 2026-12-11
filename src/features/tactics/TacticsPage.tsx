@@ -165,10 +165,20 @@ export const TacticsPage: React.FC = () => {
     [roster, team.tactics.rotationMinutes]
   );
 
-  // 一键将所有健康球员出场分钟精确配平至 240 分钟（上限 42 分钟/人）
+  // 一键将所有健康且在一队名单内的球员出场分钟精确配平至 240 分钟（同时清零伤停/G-League 球员隐藏分钟）
   const handleAutoBalanceMinutes = () => {
-    const healthy = roster.filter((p) => !(p.injury && !p.injury.playable));
+    const activeHealthy = roster.filter((p) => !p.inGLeague && !(p.injury && !p.injury.playable));
+    const healthy =
+      activeHealthy.length >= 5
+        ? activeHealthy
+        : roster.filter((p) => !(p.injury && !p.injury.playable));
     if (healthy.length === 0) return;
+    const healthySet = new Set(healthy.map((p) => p.id));
+    for (const p of roster) {
+      if (!healthySet.has(p.id) && (team.tactics.rotationMinutes[p.id] ?? 0) > 0) {
+        updateRotationMinute(p.id, 0);
+      }
+    }
     const starterIds = new Set(Object.values(team.tactics.startingLineup ?? {}));
     const ordered = [...healthy].sort((a, b) => {
       const sa = starterIds.has(a.id) ? 0 : 1;

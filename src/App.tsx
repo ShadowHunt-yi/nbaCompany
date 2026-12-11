@@ -93,6 +93,15 @@ export const App: React.FC = () => {
     if (teamColor) setPreviewAccentHex(teamColor);
   }, [hasCompletedOnboarding, league.userTeamId, league.teams]);
 
+  // 进入主控台后空闲预热 Rapier3D WASM（绝不阻塞冷启动开场 TTI，点开 2K 虚拟播报即刻零等待！）
+  useEffect(() => {
+    if (!hasCompletedOnboarding) return;
+    const timer = window.setTimeout(() => {
+      void import('@/engine/rapierPhysicsWorld').then((m) => m.ensureRapierReady());
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [hasCompletedOnboarding]);
+
   // 全局 Cmd/Ctrl + K 呼出全库速查面板（冷启动未建档前或全屏球员卡赏析模态开启时拦截）
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {

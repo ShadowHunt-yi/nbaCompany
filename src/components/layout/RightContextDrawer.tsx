@@ -176,7 +176,9 @@ export const RightContextDrawer: React.FC = () => {
           />
         )}
 
-        {current.type === 'legend' && <LegendPanelContent legendId={current.legendId} />}
+        {current.type === 'legend' && (
+          <LegendPanelContent key={current.legendId} legendId={current.legendId} />
+        )}
 
         {current.type === 'team' && (
           <TeamPanelContent teamId={current.teamId} league={league} onSelectPlayer={openPlayer} />

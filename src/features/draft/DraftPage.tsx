@@ -28,6 +28,7 @@ import {
   type SigningMethod,
 } from '@/engine/freeAgency';
 import { getSuggestedExtensionSalary } from '@/engine/livingLeague';
+import { getEraRulesProfile } from '@/engine/eraRules';
 import { TeamLogo } from '@/components/visuals/TeamLogo';
 import { PlayerAvatar } from '@/components/visuals/PlayerAvatar';
 import { PlayerCard2K, PlayerCardInspectorModal } from '@/components/visuals/PlayerCard2K';
@@ -111,22 +112,38 @@ export const DraftPage: React.FC = () => {
     candidate: (typeof league.freeAgents)[number]
   ): SigningMethod => {
     if (selectedMethodByFa[candidate.id]) return selectedMethodByFa[candidate.id];
+    const isResigningOwn = Boolean(
+      candidate.sourcePlayerId && league.players[candidate.sourcePlayerId]?.teamId === team.id
+    );
+    const existingOldSalary =
+      isResigningOwn && candidate.sourcePlayerId
+        ? league.players[candidate.sourcePlayerId].contract.currentSalary
+        : 0;
+    const effPayroll = Math.max(0, payroll - existingOldSalary);
+    const effCapSpace = Math.max(0, league.capRules.salaryCap - effPayroll);
+    const hasDoubleApron = getEraRulesProfile(league.seasonYear).doubleApronCba;
+
     if (candidate.isRFA && candidate.formerTeamId === team.id) return 'bird-rights';
-    if (capSpace >= candidate.askingSalary) return 'cap-space';
+    if (effCapSpace >= candidate.askingSalary) return 'cap-space';
+    if (candidate.formerTeamId === team.id) return 'bird-rights';
     if (candidate.askingSalary <= Math.round(league.capRules.salaryCap * 0.042)) return 'vet-min';
     if (
       candidate.askingSalary <= team.exceptions.fullMleRemaining &&
-      payroll + candidate.askingSalary <= league.capRules.firstApron
+      (!hasDoubleApron || effPayroll + candidate.askingSalary <= league.capRules.firstApron)
     ) {
       return 'full-mle';
     }
     if (
       candidate.askingSalary <= team.exceptions.taxpayerMleRemaining &&
-      capTier !== 'second-apron'
+      (!hasDoubleApron || capTier !== 'second-apron')
     ) {
       return 'taxpayer-mle';
     }
-    if (candidate.askingSalary <= league.capRules.bae && team.exceptions.baeAvailable) {
+    if (
+      candidate.askingSalary <= league.capRules.bae &&
+      team.exceptions.baeAvailable &&
+      (!hasDoubleApron || effPayroll + candidate.askingSalary <= league.capRules.firstApron)
+    ) {
       return 'bae';
     }
     return 'vet-min';
@@ -776,16 +793,36 @@ export const DraftPage: React.FC = () => {
                       : '休赛期开放 AI 竞价'}
                   </span>
                 </Button>
-                {team.capHoldsTotal > 0 && (
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={renounceTeamCapHolds}
-                    title="放弃全部待签球员占帽额以释放裸薪资空间（将同步失去对应球员鸟权）"
-                  >
-                    <span>放弃 {formatMoney(team.capHoldsTotal)} Cap Hold</span>
-                  </Button>
-                )}
+                {(() => {
+                  const isOffseasonNow =
+                    league.phase === 'NBA_DRAFT' ||
+                    league.phase === 'OPTIONS_AND_QO' ||
+                    league.phase === 'FREE_AGENCY' ||
+                    league.phase === 'DRAFT_LOTTERY';
+                  const expiringSalary = isOffseasonNow
+                    ? Object.values(league.players)
+                        .filter(
+                          (pl) =>
+                            pl.teamId === team.id &&
+                            pl.contract.yearsRemaining <= 1 &&
+                            !pl.contract.isRFA &&
+                            !pl.contract.signedRecently
+                        )
+                        .reduce((s, pl) => s + pl.contract.currentSalary, 0)
+                    : 0;
+                  const releasableTotal = team.capHoldsTotal + expiringSalary;
+                  if (releasableTotal <= 0) return null;
+                  return (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={renounceTeamCapHolds}
+                      title="放弃全部待签球员占帽额与到期鸟权以释放裸薪资空间（将同步失去对应球员鸟权）"
+                    >
+                      <span>放弃 {formatMoney(releasableTotal)} 占帽/到期空间</span>
+                    </Button>
+                  );
+                })()}
               </div>
             </div>
 
@@ -1129,7 +1166,7 @@ export const DraftPage: React.FC = () => {
                 赛季中提前续约谈判（Contract Extensions · 剩余 ≤ 3 年合同球员）
               </h2>
               <p className="text-xs text-[var(--text-secondary)] m-0">
-                提前锁定核心长约可防止其成为自由球员流失，并立即提升球员士气 +10 与获取全鸟权。
+                提前锁定核心长约可防止其成为自由球员流失，并立即提升球员士气 +10（合同留队满 3 年晋升完整鸟权）。
               </p>
             </div>
 
@@ -1141,6 +1178,7 @@ export const DraftPage: React.FC = () => {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
               {eligibleForExtension.map((p) => {
                 const suggestedSal = getSuggestedExtensionSalary(p, league.capRules);
+                const actualAdded = Math.min(3, Math.max(1, 5 - p.contract.yearsRemaining));
                 return (
                   <div
                     key={p.id}
@@ -1184,7 +1222,7 @@ export const DraftPage: React.FC = () => {
                       <span>
                         {p.contract.signedRecently
                           ? '已签冷冻期'
-                          : `+3年 ${formatMoney(suggestedSal)}/年`}
+                          : `+${actualAdded}年 ${formatMoney(suggestedSal)}/年`}
                       </span>
                     </Button>
                   </div>

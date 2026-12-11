@@ -32,6 +32,7 @@ import {
   createEraLeagueState,
   createRandomNbaUniverse,
   ERA_PRESETS,
+  resolveRandomEraStartYear,
 } from '@/engine/eraGenerator';
 import { getEraRulesProfile } from '@/engine/eraRules';
 import { ensureStarEraTimelineLoaded } from '@/data/eraComparison';
@@ -106,12 +107,14 @@ export const CinematicOnboarding: React.FC<CinematicOnboardingProps> = ({
   const [loadSaveError, setLoadSaveError] = useState<string | null>(null);
   const [timelineReadyTick, setTimelineReadyTick] = useState(0);
 
-  // 当用户浏览历史时代模式时，按需懒加载当前所选单个年代数据包 + 172 球星时间轴 + 45 届历史选秀池（首屏 0 字节预载！）
+  // 当用户浏览历史时代或随机年份盲盒模式时，按需精准预加载目标单年数据包 + 172 球星时间轴 + 45 届历史选秀池！
   useEffect(() => {
     if (universe !== 'era' && universe !== 'random-year') return;
     let active = true;
+    const targetYear =
+      universe === 'random-year' ? resolveRandomEraStartYear(randomSeed) : eraYear;
     void Promise.all([
-      ensureEraSnapshotLoaded(eraYear),
+      ensureEraSnapshotLoaded(targetYear),
       ensureStarEraTimelineLoaded(),
       ensureHistoricalDraftClassesLoaded(),
     ]).then(() => {
@@ -120,7 +123,7 @@ export const CinematicOnboarding: React.FC<CinematicOnboardingProps> = ({
     return () => {
       active = false;
     };
-  }, [universe, eraYear]);
+  }, [universe, eraYear, randomSeed]);
 
   // 冷启动及每次关闭存档管理弹窗时，实时同步 IndexedDB 本地存档列表（删除存档后不再显示失效的「继续上次王朝」）
   useEffect(() => {

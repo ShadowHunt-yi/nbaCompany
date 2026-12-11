@@ -45,7 +45,8 @@ export const SalaryCapBar: React.FC<SalaryCapBarProps> = ({
     { id: 'second-apron', label: '第二土豪线', value: capRules.secondApron, color: '#EB5E5E' },
   ];
 
-  const capSpace = Math.max(0, capRules.salaryCap - payroll);
+  const effectivePayroll = projectedPayroll ?? payroll;
+  const capSpace = Math.max(0, capRules.salaryCap - effectivePayroll);
 
   return (
     <div className="w-full">

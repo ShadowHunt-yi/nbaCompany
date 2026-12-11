@@ -33,7 +33,11 @@ import { createDraftRoomWithPicks, executeDraftRoomPick, generateModernProspectC
 import { buildHistoricalDraftClass } from './eraGenerator';
 import { getEraRulesProfile, getRuleEvolutionMilestone } from './eraRules';
 import { computeDirectedOffseasonDevelopment } from './playerDevelopment';
-import { syncRetiredStatusToAllTimeLedger } from './allTimeRecords';
+import {
+  accumulateBoxScoreToAllTimeLedgerMutable,
+  buildInitialAllTimeCareerStats,
+  syncRetiredStatusToAllTimeLedger,
+} from './allTimeRecords';
 import { canPlayerPlaySlot } from './tacticsFit';
 
 export { advanceMentorships };
@@ -177,6 +181,15 @@ export function simRegularSeasonToPlayoffs(league: LeagueState): LeagueState {
   let nextTeams = { ...league.teams };
   let nextPlayers = { ...league.players };
 
+  const baseLedger =
+    league.allTimeCareerStats && Object.keys(league.allTimeCareerStats).length > 0
+      ? league.allTimeCareerStats
+      : buildInitialAllTimeCareerStats(league.players, league.seasonYear);
+  let nextAllTimeLedger: Record<string, import('@/domain').AllTimePlayerLedgerEntry> = {};
+  for (const [k, v] of Object.entries(baseLedger)) {
+    nextAllTimeLedger[k] = { ...v };
+  }
+
   // 1. 先真实模拟用户赛程中全部剩余比赛（含完整 Box Score 与比分写回）
   let simSeed = league.seasonYear * 7919 + 13;
   const nextSchedule = league.schedule.map((g) => {
@@ -207,6 +220,7 @@ export function simRegularSeasonToPlayoffs(league: LeagueState): LeagueState {
       losses: away.losses + (homeWon ? 1 : 0),
     };
     nextPlayers = accumulateBoxScoreToSeasonStats(nextPlayers, sim);
+    accumulateBoxScoreToAllTimeLedgerMutable(nextAllTimeLedger, nextPlayers, sim.finalBoxScore);
     return {
       ...g,
       status: 'final' as const,
@@ -223,10 +237,14 @@ export function simRegularSeasonToPlayoffs(league: LeagueState): LeagueState {
     null,
     82,
     league.seasonYear * 4093 + 97,
-    league.seasonYear
+    league.seasonYear,
+    nextAllTimeLedger
   );
   nextTeams = conserved.teams;
   nextPlayers = conserved.players;
+  if (conserved.allTimeCareerStats) {
+    nextAllTimeLedger = conserved.allTimeCareerStats;
+  }
 
   // 推进用户球队导师进度
   const userMent = advanceMentorships(nextTeams[league.userTeamId], nextPlayers, 45);
@@ -426,6 +444,7 @@ export function simRegularSeasonToPlayoffs(league: LeagueState): LeagueState {
       ...updatedLeague,
       players: finalPlayers,
       records: nextRecords,
+      allTimeCareerStats: nextAllTimeLedger,
       allStarRosters,
       allNbaTeams: allNbaRes.allNba,
       latestAwards: awards,
@@ -975,15 +994,14 @@ export function draftAndStartNextSeason(rawLeague: LeagueState, prospectId?: str
     }
   }
 
+  const draftedUserEntry = [...(league.draftRoom?.draftedLog ?? [])]
+    .filter((entry) => entry.teamId === league.userTeamId)
+    .sort((a, b) => a.pickNumber - b.pickNumber)[0];
   const chosen =
     prospectId
       ? rawLeague.prospects.find((p) => p.id === prospectId) ?? rawLeague.prospects[0]
       : undefined;
-  const userDraftedRookieName =
-    chosen?.name ??
-    [...(league.draftRoom?.draftedLog ?? [])]
-      .filter((entry) => entry.teamId === league.userTeamId)
-      .sort((a, b) => a.pickNumber - b.pickNumber)[0]?.prospectName;
+  const userDraftedRookieName = draftedUserEntry?.prospectName ?? chosen?.name;
   const nextYear = league.seasonYear + 1;
 
   // 0c. 计算新赛季工资帽（+7% 联盟增长，连同年度现金限额同步增长）
@@ -1311,6 +1329,9 @@ export function draftAndStartNextSeason(rawLeague: LeagueState, prospectId?: str
       age: newAge,
       ovr: nextOvr,
       pot: nextPot,
+      // 年满 25 岁自动召回一队，杜绝超龄球员滞留 G-League 无法召回；同时清除上季静态历史快照基线
+      inGLeague: newAge > 24 ? false : p.inGLeague,
+      historicalBaseline: undefined,
       careerHistory: nextHistory,
       ratings: devResult.nextRatings,
       traits: devResult.nextTraits,
@@ -1413,9 +1434,10 @@ export function draftAndStartNextSeason(rawLeague: LeagueState, prospectId?: str
     const nextDeadCap = nextDeadSchedule[0] ?? 0;
     const teamRosterPayroll =
       teamRoster.reduce((sum, p) => sum + p.contract.currentSalary, 0) + nextDeadCap;
+    const nextEraDoubleApron = getEraRulesProfile(nextYear).doubleApronCba;
     const isUnderCap = teamRosterPayroll < nextCapRules.salaryCap;
-    const isOverFirst = teamRosterPayroll >= nextCapRules.firstApron;
-    const isOverSecond = teamRosterPayroll >= nextCapRules.secondApron;
+    const isOverFirst = nextEraDoubleApron && teamRosterPayroll >= nextCapRules.firstApron;
+    const isOverSecond = nextEraDoubleApron && teamRosterPayroll >= nextCapRules.secondApron;
 
     const teamRetiredNow = [
       ...(t.retiredJerseys ?? []),
@@ -1444,6 +1466,7 @@ export function draftAndStartNextSeason(rawLeague: LeagueState, prospectId?: str
         deadCapSchedule: nextDeadSchedule,
         staffBudget: getSeasonStaffBudget(nextCapRules),
         lastRestDate: undefined,
+        tradePatience: 100,
         chemistry: Math.min(95, t.chemistry + 4),
         exceptions: {
           // 严格互斥：帽下仅给空间中产，第一土豪线以下给全额中产+双年，一二土豪线之间给迷你中产，超二线全零！

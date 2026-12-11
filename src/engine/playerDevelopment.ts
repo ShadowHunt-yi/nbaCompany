@@ -1,5 +1,5 @@
 import type { CoachGrade, Player, PlayerRatings, TrainingFocus } from '@/domain';
-import { createBadge, TRAIT_CATALOG } from '@/data/cbaConstants';
+import { createBadge, resolveCanonicalBadgeId, TRAIT_CATALOG } from '@/data/cbaConstants';
 
 export interface TrainingFocusMeta {
   id: TrainingFocus;
@@ -161,15 +161,17 @@ export function computeDirectedOffseasonDevelopment(
     const prevVal = nextRatings[statKey];
     nextRatings[statKey] = clampR(prevVal + bonusGain);
 
-    // 若定向训练把对应能力练破门槛（>= 84）且尚未拥有该招牌徽章，概率觉醒新徽章！
-    const badgeId =
+    // 若定向训练把对应能力练破门槛（>= 84）且尚未拥有该规范徽章，概率觉醒新徽章（严格走 canonical ID 去重防重名徽章！）
+    const rawBadgeId =
       focus === 'defense' && (player.position === 'C' || player.position === 'PF')
         ? 'rim_protector'
         : focusMeta.targetBadgeId;
+    const badgeId = rawBadgeId ? resolveCanonicalBadgeId(rawBadgeId) : null;
     if (
       badgeId &&
       nextRatings[statKey] >= 84 &&
-      !nextTraits.some((t) => t.id === badgeId) &&
+      nextTraits.length < 28 &&
+      !nextTraits.some((t) => resolveCanonicalBadgeId(t.id) === badgeId) &&
       rand() < 0.45 * devMult
     ) {
       const created = createBadge(badgeId, nextOvr >= 88 ? 'gold' : 'silver');

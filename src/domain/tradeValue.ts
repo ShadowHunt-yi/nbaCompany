@@ -138,8 +138,8 @@ export function evaluatePlayerValue(player: Player, salaryCap = MODERN_CAP_BASEL
   const annualSurplusM = fairSalaryM - normalizedActualSalaryM;
   const yearsWeight = Math.min(4, Math.max(1, player.contract.yearsRemaining));
   let contractAdjustment = Math.max(
-    -130,
-    Math.min(115, annualSurplusM * 3.2 * (0.7 + yearsWeight * 0.12))
+    -240,
+    Math.min(115, annualSurplusM * 3.4 * (0.7 + yearsWeight * 0.12))
   );
   // 到期合同精细化：到期大烂合同具有清空间价值（折减负溢价），到期高薪球星带有短期租赁风险
   if (player.contract.yearsRemaining <= 1) {
@@ -150,7 +150,7 @@ export function evaluatePlayerValue(player: Player, salaryCap = MODERN_CAP_BASEL
     }
   }
 
-  // 4. NBA 2K27 五阶徽章加成（按阶位降序递减叠加：保持 传奇 > HOF > 金 > 银 > 铜 严格单调，并防 20+ 徽章通胀失真）
+  // 4. NBA 2K27 五阶徽章加成（按阶位降序递减叠加，并随高龄下滑同步衰减，避免 35+ 退化老将凭历史徽章掩盖顶薪毒药合同！）
   const badgeWeights = player.traits
     .map((t) => {
       if (t.tier === 'legend') return 28;
@@ -160,9 +160,10 @@ export function evaluatePlayerValue(player: Player, salaryCap = MODERN_CAP_BASEL
       return 3;
     })
     .sort((a, b) => b - a);
+  const badgeAgeScale = Math.min(1.0, ageFactor + 0.12);
   const traitBonus = Math.min(
     145,
-    badgeWeights.reduce((acc, w, idx) => acc + w * Math.pow(0.86, idx), 0)
+    badgeWeights.reduce((acc, w, idx) => acc + w * Math.pow(0.86, idx), 0) * badgeAgeScale
   );
 
   // 5. 伤病实时折价 + 赛场实战走势（Stock Mod ±12%）：杜绝满血甩卖伤号并打通「场上爆发 → 身价上涨」闭环！
@@ -173,7 +174,8 @@ export function evaluatePlayerValue(player: Player, salaryCap = MODERN_CAP_BASEL
     (onCourtScore * ageFactor + upsideScore + contractAdjustment + traitBonus) *
     injuryMult *
     stockMult;
-  return Math.round(Math.max(15, Math.min(1000, raw)));
+  // 允许深度溢价垃圾合同呈现真实负交易价值（下限 -220），彻底封堵「白送 5000万毒药合同给空间队还能获 100 分同意」的漏洞！
+  return Math.round(Math.max(-220, Math.min(1000, raw)));
 }
 
 const PROTECTION_CUTOFF: Record<PickProtection, number> = {

@@ -4,7 +4,7 @@ import type {
   LeagueState,
   Player,
 } from '@/domain';
-import type { FullGameSimulation } from './simEngine';
+import type { FullGameSimulation, PlayerBoxLine } from './simEngine';
 
 export type AllTimeMetric = 'pts' | 'reb' | 'ast' | 'tpm' | 'blk';
 
@@ -293,6 +293,44 @@ export function accumulateAllTimeCareerStats(
   }
 
   return { nextLedger, milestoneNews };
+}
+
+/**
+ * 高性能就地批累加单场 BoxScore 至已克隆的生涯历史总榜（供全联盟 AI 互赛 / 直通季后赛千场同步使用，零漏记且零对象爆炸）
+ */
+export function accumulateBoxScoreToAllTimeLedgerMutable(
+  ledgerMutable: Record<string, AllTimePlayerLedgerEntry>,
+  players: Record<string, Player>,
+  finalBoxScore: Record<string, PlayerBoxLine>
+): void {
+  for (const box of Object.values(finalBoxScore)) {
+    if (box.minutesPlayed <= 0 && box.pts === 0 && box.reb === 0 && box.ast === 0) continue;
+    const p = players[box.playerId];
+    const prev = ledgerMutable[box.playerId];
+    if (prev) {
+      prev.name = p?.name ?? prev.name;
+      prev.teamId = box.teamId;
+      prev.active = true;
+      prev.pts += box.pts;
+      prev.reb += box.reb;
+      prev.ast += box.ast;
+      prev.tpm += box.tpm;
+      prev.blk += box.blk;
+    } else {
+      ledgerMutable[box.playerId] = {
+        playerId: box.playerId,
+        name: p?.name ?? box.name,
+        englishName: p?.englishName ?? box.name,
+        teamId: box.teamId,
+        pts: box.pts,
+        reb: box.reb,
+        ast: box.ast,
+        tpm: box.tpm,
+        blk: box.blk,
+        active: true,
+      };
+    }
+  }
 }
 
 /**

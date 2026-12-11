@@ -1,4 +1,4 @@
-import type { Player, PlayerRatings, Position } from '@/domain';
+import { computeTrueShootingPct, type Player, type PlayerRatings, type Position } from '@/domain';
 
 /**
  * 紧凑历史星辰单季快照元组（由 scripts/build_era_snapshots.py 基于 FiveThirtyEight CC-BY 4.0 生成）
@@ -154,6 +154,24 @@ export async function getPlayerCrossEraSnapshots(
     if (!mapByYear.has(curStartYear)) {
       const st = currentPlayer.stats;
       const hb = currentPlayer.historicalBaseline;
+      const computedTs =
+        st.gp > 0
+          ? Number(computeTrueShootingPct(st).toFixed(1))
+          : Number(Math.max(46, Math.min(68, 49 + (currentPlayer.ratings.shooting - 70) * 0.28 + (currentPlayer.ratings.finishing - 70) * 0.16)).toFixed(1));
+      const computedUsg =
+        st.gp > 0 && st.mpg > 0
+          ? Number(
+              Math.max(
+                12,
+                Math.min(38, ((st.ppg + st.apg * 0.72) / Math.max(12, st.mpg)) * 28.5)
+              ).toFixed(1)
+            )
+          : Number(
+              Math.max(
+                13,
+                Math.min(36, 15 + Math.max(0, currentPlayer.ovr - 72) * 0.68)
+              ).toFixed(1)
+            );
       mapByYear.set(curStartYear, {
         key: `${curStartYear}-${currentPlayer.teamId}-cur`,
         startYear: curStartYear,
@@ -169,9 +187,9 @@ export async function getPlayerCrossEraSnapshots(
           ppg: hb?.ppg ?? st.ppg,
           rpg: hb?.rpg ?? st.rpg,
           apg: hb?.apg ?? st.apg,
-          tsPct: hb?.tsPct ?? Number((st.fgPct * 1.15).toFixed(1)),
+          tsPct: hb?.tsPct ?? computedTs,
           threePct: hb?.threePct ?? st.tpPct,
-          usgPct: hb?.usgPct ?? 26.5,
+          usgPct: hb?.usgPct ?? computedUsg,
           raptorWar: hb?.raptorWar ?? 0,
         },
         isModernCurrent: curStartYear >= 2025,

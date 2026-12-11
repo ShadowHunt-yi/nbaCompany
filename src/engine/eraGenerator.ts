@@ -898,6 +898,35 @@ function buildGeneratedRolePlayer(
  * 构建指定历史年份的真实下届新秀球探池（优先读取自动提取的 1980–2024 每届 16 位真实 NBA 新秀档案，
  * 并与 106 名宿库合并去重，彻底告别“前 3 人真球星、后面全假人”！）
  */
+// 2025 / 2026 真实顶流新秀补充库（当 historicalDraftClasses.json 仅收录至 2024 时无缝衔接 2025 弗拉格届与 2026 迪班萨届！）
+const MODERN_REAL_DRAFT_COHORTS: Record<
+  number,
+  Array<[string, string, Position, number, number, number]>
+> = {
+  2025: [
+    ['Cooper Flagg', '库珀·弗拉格', 'PF', 18, 84, 97],
+    ['Dylan Harper', '迪伦·哈珀', 'PG', 19, 82, 95],
+    ['Ace Bailey', '艾斯·贝利', 'SF', 18, 81, 95],
+    ['VJ Edgecombe', 'V.J. 埃奇科姆', 'SG', 19, 80, 93],
+    ['Tre Johnson', '特雷·约翰逊', 'SG', 19, 79, 91],
+    ['Kasparas Jakucionis', '卡斯帕拉斯·雅库乔尼斯', 'PG', 19, 78, 90],
+    ['Kon Knueppel', '康·克努佩尔', 'SF', 19, 78, 89],
+    ['Khaman Maluach', '卡曼·马鲁阿奇', 'C', 18, 77, 91],
+    ['Jeremiah Fears', '杰里迈亚·菲尔斯', 'PG', 18, 77, 90],
+    ['Derik Queen', '德里克·奎因', 'C', 20, 78, 89],
+  ],
+  2026: [
+    ['AJ Dybantsa', 'A.J. 迪班萨', 'SF', 19, 84, 97],
+    ['Cameron Boozer', '卡梅隆·布泽尔', 'PF', 19, 83, 96],
+    ['Darryn Peterson', '达林·彼得森', 'SG', 19, 82, 95],
+    ['Nate Ament', '内特·阿门特', 'PF', 19, 80, 93],
+    ['Jayden Quaintance', '杰登·昆坦斯', 'C', 19, 79, 92],
+    ['Koa Peat', '科阿·皮特', 'PF', 19, 79, 90],
+    ['Mikel Brown Jr.', '迈克尔·布朗二世', 'PG', 19, 78, 90],
+    ['Darius Acuff Jr.', '达柳斯·阿库夫二世', 'PG', 19, 78, 89],
+  ],
+};
+
 export function buildHistoricalDraftClass(
   nextDraftYear: number,
   rand: () => number = mulberry32(nextDraftYear * 7919),
@@ -909,8 +938,11 @@ export function buildHistoricalDraftClass(
   const seenEngLower = new Set<string>();
   const list: DraftProspect[] = [];
 
-  // 1. 优先载入由真实历史数据自动抽取的当年完整新秀批次（1980–2024，每届最多 16 人）
-  const cachedCohort = getCachedHistoricalDraftClass(nextDraftYear) ?? [];
+  // 1. 优先载入由真实历史数据自动抽取的当年完整新秀批次（1980–2024），2025/2026 无缝衔接真实顶流新秀届！
+  const cachedCohort =
+    getCachedHistoricalDraftClass(nextDraftYear) ??
+    MODERN_REAL_DRAFT_COHORTS[nextDraftYear] ??
+    [];
   for (const [eng, zhRaw, pos, age, rookieOvr, peakPot] of cachedCohort) {
     const key = eng.toLowerCase();
     if (existingLower.has(key) || seenEngLower.has(key)) continue;
@@ -1072,9 +1104,10 @@ function finalizeTeamsLineupsAndPicks(
     const rotationMinutes = normalizeRotationMinutes(roster, rawRotationMinutes, startingLineup);
 
     const payroll = roster.reduce((s, p) => s + p.contract.currentSalary, 0);
+    const eraRules = getEraRulesProfile(startYear + 1);
     const isUnderCap = payroll < capRules.salaryCap;
-    const isOverFirst = payroll >= capRules.firstApron;
-    const isOverSecond = payroll >= capRules.secondApron;
+    const isOverFirst = eraRules.doubleApronCba && payroll >= capRules.firstApron;
+    const isOverSecond = eraRules.doubleApronCba && payroll >= capRules.secondApron;
     const topAvg = roster.slice(0, 3).reduce((s, p) => s + p.ovr, 0) / Math.max(1, Math.min(3, roster.length));
     topAvgByTeam[tid] = topAvg;
 
@@ -1090,7 +1123,6 @@ function finalizeTeamsLineupsAndPicks(
 
     // 历史时代（< 2026）过滤掉未来年份总冠军、避免把 1984 现役球星写成已退役名宿，并挂载真实历史名帅与时代战术
     const isHistoricalEra = startYear < 2026;
-    const eraRules = getEraRulesProfile(startYear + 1);
     const activeNamesInEra = isHistoricalEra
       ? new Set(Object.values(players).map((p) => p.name))
       : null;
@@ -1443,6 +1475,12 @@ export function createEraLeagueState(startYear: number, userTeamId = 'LAL'): Lea
  * - 'random-year'：随机抽取 1980–2026 历史年份开局
  * - 'parallel-chaos'：平行宇宙大洗牌（30 队球星完全打乱重排 + 随机年龄/潜力/薪资帽 + 随机混入 35 位历史传奇穿越者！）
  */
+/** 确定性计算 random-year 种子对应的历史开局年份（供引导页精准按需预加载对应单年快照！） */
+export function resolveRandomEraStartYear(seedInput: number): number {
+  const rand = mulberry32(seedInput);
+  return 1980 + Math.floor(rand() * 47); // 1980..2026
+}
+
 export function createRandomNbaUniverse(
   userTeamId = 'LAL',
   variant: 'random-year' | 'parallel-chaos' = 'parallel-chaos',
@@ -1452,7 +1490,7 @@ export function createRandomNbaUniverse(
   const rand = mulberry32(seed);
 
   if (variant === 'random-year') {
-    const randomYear = 1980 + Math.floor(rand() * 47); // 1980..2026
+    const randomYear = resolveRandomEraStartYear(seed);
     const eraLeague = createEraLeagueState(randomYear, userTeamId);
     return {
       ...eraLeague,

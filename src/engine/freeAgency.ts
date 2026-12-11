@@ -463,6 +463,7 @@ export function evaluateFreeAgentSigning(
   }
 
   if (method === 'bird-rights') {
+    const eraRules = getEraRulesProfile(league.seasonYear);
     if (candidate.formerTeamId !== team.id) {
       return {
         ok: false,
@@ -470,7 +471,7 @@ export function evaluateFreeAgentSigning(
         effectiveSalary: ask,
       };
     }
-    if (team.hardCappedAtFirstApron && payroll + ask > league.capRules.firstApron) {
+    if (eraRules.doubleApronCba && team.hardCappedAtFirstApron && payroll + ask > league.capRules.firstApron) {
       return {
         ok: false,
         reason: `球队触发第一土豪线硬帽，帽上续约将突破硬帽线。`,
@@ -481,6 +482,7 @@ export function evaluateFreeAgentSigning(
   }
 
   if (method === 'full-mle') {
+    const eraRules = getEraRulesProfile(league.seasonYear);
     if (team.exceptions.fullMleRemaining < ask) {
       return {
         ok: false,
@@ -488,7 +490,7 @@ export function evaluateFreeAgentSigning(
         effectiveSalary: ask,
       };
     }
-    if (payroll + ask > league.capRules.firstApron) {
+    if (eraRules.doubleApronCba && payroll + ask > league.capRules.firstApron) {
       return {
         ok: false,
         reason: `动用全额中产将激活第一土豪线硬帽，签约后总薪资 ${formatMoney(payroll + ask)} 超出第一土豪线！`,
@@ -499,14 +501,14 @@ export function evaluateFreeAgentSigning(
       league.capRules.fullMle - Math.max(0, team.exceptions.fullMleRemaining - ask);
     return {
       ok: true,
-      triggersHardCap: cumulativeFullMleUsed > league.capRules.taxpayerMle,
+      triggersHardCap: eraRules.doubleApronCba && cumulativeFullMleUsed > league.capRules.taxpayerMle,
       effectiveSalary: ask,
     };
   }
 
   if (method === 'taxpayer-mle') {
     const eraRules = getEraRulesProfile(league.seasonYear);
-    if (team.hardCappedAtFirstApron && payroll + ask > league.capRules.firstApron) {
+    if (eraRules.doubleApronCba && team.hardCappedAtFirstApron && payroll + ask > league.capRules.firstApron) {
       return {
         ok: false,
         reason: `球队已被第一土豪线硬帽锁死，动用迷你中产后总薪资将突破第一土豪线！`,
@@ -531,7 +533,8 @@ export function evaluateFreeAgentSigning(
   }
 
   if (method === 'room-mle') {
-    if (team.hardCappedAtFirstApron && payroll + ask > league.capRules.firstApron) {
+    const eraRules = getEraRulesProfile(league.seasonYear);
+    if (eraRules.doubleApronCba && team.hardCappedAtFirstApron && payroll + ask > league.capRules.firstApron) {
       return {
         ok: false,
         reason: `球队处于第一土豪线硬帽下，使用空间中产将突破硬帽线。`,
@@ -539,9 +542,7 @@ export function evaluateFreeAgentSigning(
       };
     }
     if (
-      tier === 'first-apron' ||
-      tier === 'second-apron' ||
-      payroll + ask > league.capRules.firstApron ||
+      (eraRules.doubleApronCba && (tier === 'first-apron' || tier === 'second-apron' || payroll + ask > league.capRules.firstApron)) ||
       payroll + ask > league.capRules.salaryCap + league.capRules.roomMle
     ) {
       return {
@@ -561,6 +562,7 @@ export function evaluateFreeAgentSigning(
   }
 
   if (method === 'bae') {
+    const eraRules = getEraRulesProfile(league.seasonYear);
     if (!team.exceptions.baeAvailable) {
       return { ok: false, reason: `双年特例本赛季不可用（已使用或处于硬帽受限态）。`, effectiveSalary: ask };
     }
@@ -571,14 +573,14 @@ export function evaluateFreeAgentSigning(
         effectiveSalary: ask,
       };
     }
-    if (payroll + ask > league.capRules.firstApron) {
+    if (eraRules.doubleApronCba && payroll + ask > league.capRules.firstApron) {
       return {
         ok: false,
         reason: `使用双年特例将触发第一土豪线硬帽，签约后将超线。`,
         effectiveSalary: ask,
       };
     }
-    return { ok: true, triggersHardCap: true, effectiveSalary: ask };
+    return { ok: true, triggersHardCap: eraRules.doubleApronCba, effectiveSalary: ask };
   }
 
   return { ok: false, reason: '未知签约方式', effectiveSalary: ask };
@@ -631,6 +633,8 @@ export function executeFreeAgentSigning(
     signedPlayer = {
       ...existingOrig,
       teamId: team.id,
+      onTradeBlock: false,
+      inGLeague: false,
       dynamicDuoWith: keepDuo ? existingOrig.dynamicDuoWith : undefined,
       dynamicDuoName: keepDuo ? existingOrig.dynamicDuoName : undefined,
       morale: Math.min(100, Math.max(82, existingOrig.morale + 8)),
@@ -654,11 +658,12 @@ export function executeFreeAgentSigning(
     signedPlayerId = existingOrig.id;
     nextPlayers[existingOrig.id] = signedPlayer;
   } else {
-    const usedTeamJerseys = new Set(
-      Object.values(nextPlayers)
+    const usedTeamJerseys = new Set([
+      ...Object.values(nextPlayers)
         .filter((p) => p.teamId === team.id)
-        .map((p) => p.jersey)
-    );
+        .map((p) => p.jersey),
+      ...(team.retiredJerseys ?? []).map((r) => r.jersey),
+    ]);
     let faJersey = 18 + Math.floor(Math.random() * 60);
     let jerseyGuard = 0;
     while (usedTeamJerseys.has(faJersey) && jerseyGuard < 99) {
@@ -731,9 +736,13 @@ export function executeFreeAgentSigning(
     nextPlayers[signedPlayer.id] = signedPlayer;
   }
 
-  // NBA CBA 铁律：全额中产 / 迷你中产 / 空间中产三者严格互斥，同一赛季绝不允许叠加双吃！
+  // NBA CBA 铁律：使用裸薪资空间签人须放弃全额中产/迷你中产/双年特例（仅保留空间中产）；三类中产严格互斥！
   const nextExceptions = { ...team.exceptions };
-  if (method === 'full-mle') {
+  if (method === 'cap-space') {
+    nextExceptions.fullMleRemaining = 0;
+    nextExceptions.taxpayerMleRemaining = 0;
+    nextExceptions.baeAvailable = false;
+  } else if (method === 'full-mle') {
     nextExceptions.fullMleRemaining = Math.max(0, nextExceptions.fullMleRemaining - salary);
     nextExceptions.taxpayerMleRemaining = 0;
     nextExceptions.roomMleRemaining = 0;

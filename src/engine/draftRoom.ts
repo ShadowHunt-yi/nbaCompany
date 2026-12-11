@@ -1,5 +1,7 @@
 import {
   evaluatePickValue,
+  getCapTier,
+  getTeamPayroll,
   type DraftPick,
   type DraftProspect,
   type DraftRoomState,
@@ -10,6 +12,7 @@ import {
   type Position,
 } from '@/domain';
 import { buildBadgesForProfile } from '@/data/cbaConstants';
+import { getEraRulesProfile } from './eraRules';
 import { repairTeamRosterReferences, runDraftLottery } from './freeAgency';
 import { estimateDraftPickSlotValue } from './livingLeague';
 
@@ -709,13 +712,18 @@ export function executeDraftRoomPick(
   const teamId = room.orderTeamIds[pickIndex];
   const isUser = teamId === league.userTeamId;
 
+  // AI 球队依据隐藏真实球探板（trueOvr/truePot + 轻微独立评估噪声）选人，绝不因玩家考察收窄 ovrRange[1] 而被操控降位！
+  const aiProspectScore = (p: DraftProspect): number => {
+    const baseOvr = p.trueOvr ?? (p.ovrRange[0] + p.ovrRange[1]) / 2;
+    const basePot = p.truePot ?? (p.potRange[0] + p.potRange[1]) / 2;
+    const h =
+      ((p.id.charCodeAt(p.id.length - 1) * 31 + teamId.charCodeAt(0) * 17 + pickNumber * 13) % 11) -
+      5;
+    return baseOvr * 0.55 + basePot * 0.45 + h * 0.25;
+  };
   const chosen = prospectId
     ? room.availableProspects.find((p) => p.id === prospectId) ?? room.availableProspects[0]
-    : [...room.availableProspects].sort((a, b) => {
-        const sA = a.ovrRange[1] * 0.55 + a.potRange[1] * 0.45;
-        const sB = b.ovrRange[1] * 0.55 + b.potRange[1] * 0.45;
-        return sB - sA;
-      })[0];
+    : [...room.availableProspects].sort((a, b) => aiProspectScore(b) - aiProspectScore(a))[0];
 
   if (!chosen) {
     return {
@@ -952,8 +960,13 @@ export function tradeDraftNightPick(
     return { ok: false, league, message: '该顺位已属于你的球队。' };
   }
 
+  const userPayroll = getTeamPayroll(league.userTeamId, league);
+  const userSecondApronFrozen =
+    getEraRulesProfile(league.seasonYear).doubleApronCba &&
+    getCapTier(userPayroll, league.capRules) === 'second-apron';
+
   const pickLegalFutureFirsts = (count: number): DraftPick[] | null => {
-    // 选秀夜向上跳签/直购仅接受无保护、非互换的合法未来首轮签（按价值由高到低优先组合），严禁拿两枚乐透保护末轮签强抢状元！
+    // 选秀夜向上跳签/直购仅接受无保护、非互换的合法未来首轮签（且同步遵守第二土豪线 7 年自有首轮冻结铁律！）
     const owned = league.picks
       .filter(
         (pk) =>
@@ -961,7 +974,12 @@ export function tradeDraftNightPick(
           pk.year > league.seasonYear &&
           pk.round === 1 &&
           !pk.isSwap &&
-          pk.protection === 'unprotected'
+          pk.protection === 'unprotected' &&
+          !(
+            userSecondApronFrozen &&
+            pk.originalTeamId === league.userTeamId &&
+            pk.year >= league.seasonYear + 6
+          )
       )
       .sort(
         (a, b) =>

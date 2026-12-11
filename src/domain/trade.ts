@@ -147,13 +147,17 @@ export function addDaysIsoDate(baseDate: string, days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-/** 凹函数资产汇聚折现（防 N 换 1 垃圾拼盘洗劫，同时保证公平 2 换 2 / 3 换 3 对称无偏） */
+/** 凹函数资产汇聚折现（防 N 换 1 垃圾拼盘洗劫；负价值溢价毒药合同全额 100% 扣减，绝不折现淡化！） */
 function computeConcaveAssetSum(values: number[], decay = 0.84): number {
   if (values.length === 0) return 0;
-  const sorted = [...values].sort((a, b) => b - a);
+  const positives = values.filter((v) => v >= 0).sort((a, b) => b - a);
+  const negatives = values.filter((v) => v < 0);
   let total = 0;
-  for (let i = 0; i < sorted.length; i++) {
-    total += sorted[i] * Math.pow(decay, i);
+  for (let i = 0; i < positives.length; i++) {
+    total += positives[i] * Math.pow(decay, i);
+  }
+  for (const neg of negatives) {
+    total += neg;
   }
   return total;
 }
@@ -515,10 +519,25 @@ export function validateTrade(
         continue;
       }
       seenPickIds.add(pick.id);
-      // 始终以 league.picks 权威对象 realPick 为准，保留本次提案是否新设互换权 isSwap（第三方已有 swapWithTeamId 由 evaluatePickValue 自动按 0.55× 折价，不影响直给交易与 Stepien 校验！）
+      // 始终以 league.picks 权威对象 realPick 为准；仅原属队（originalTeamId === 送出方）可设定/修改保护条款，第三方转手严禁篡改原保护！
+      if (
+        realPick.originalTeamId !== teamAsset.teamId &&
+        pick.protection &&
+        pick.protection !== realPick.protection
+      ) {
+        violations.push({
+          ruleId: 'stepien-rule',
+          teamId: teamAsset.teamId,
+          severity: 'blocking',
+          message: `${realPick.year} 年原属 ${league.teams[realPick.originalTeamId]?.name ?? realPick.originalTeamId} 的第三方选秀权保护条款不可由转手方修改，须保留既有保护。`,
+        });
+      }
       const normalizedPick: DraftPick = {
         ...realPick,
-        protection: pick.protection ?? realPick.protection,
+        protection:
+          realPick.originalTeamId === teamAsset.teamId
+            ? (pick.protection ?? realPick.protection)
+            : realPick.protection,
         isSwap: Boolean(pick.isSwap),
       };
       outgoingPicksMap[teamAsset.teamId].push(normalizedPick);
@@ -871,7 +890,11 @@ export function validateTrade(
         const destTeamId = resolvePlayerDestination(teamAsset, player.id, teamIds);
         const destTeam = league.teams[destTeamId];
 
-        if (player.contract.signedRecently) {
+        const isStillFrozen =
+          Boolean(player.contract.signedRecently) &&
+          (!player.contract.signedDate ||
+            daysBetweenIsoDates(player.contract.signedDate, league.currentDate) < 30);
+        if (isStillFrozen) {
           violations.push({
             ruleId: 'moratorium',
             teamId: team.id,
@@ -929,10 +952,25 @@ export function validateTrade(
       }
     }
 
-    // 物理规则（双模式通用）：互换权合法性校验（仅首轮、不可覆盖已有第三方互换权、不可对已锁定顺位的当年选秀权设置空头互换权）
+    // 物理规则（双模式通用）：互换权合法性校验（仅首轮、不可覆盖已有第三方互换权、不可对已锁定顺位设置空头互换权、接收方当年必须持有至少 1 枚首轮签！）
     for (const pk of outgoingPicks) {
       if (pk.isSwap) {
         const origPick = league.picks.find((p) => p.id === pk.id);
+        const destTeamId = resolvePickDestination(teamAsset, pk.id, teamIds);
+        const destOutgoingIds = new Set(
+          (outgoingPicksMap[destTeamId] ?? []).filter((op) => !op.isSwap).map((op) => op.id)
+        );
+        const destIncomingNonSwapFirst = (incomingPicksMap[destTeamId] ?? []).some(
+          (ip) => ip.year === pk.year && ip.round === 1 && !ip.isSwap && ip.id !== pk.id
+        );
+        const destKeepsOwnFirst = league.picks.some(
+          (p) =>
+            p.year === pk.year &&
+            p.round === 1 &&
+            p.ownerTeamId === destTeamId &&
+            p.id !== pk.id &&
+            !destOutgoingIds.has(p.id)
+        );
         if (pk.round !== 1) {
           violations.push({
             ruleId: 'pick-swap',
@@ -957,6 +995,13 @@ export function validateTrade(
             teamId: team.id,
             severity: 'blocking',
             message: `${pk.year} 年选秀顺位已在乐透与选秀室锁定，当年首轮签仅支持直接交易所有权，不可再附加互换权。`,
+          });
+        } else if (!destKeepsOwnFirst && !destIncomingNonSwapFirst) {
+          violations.push({
+            ruleId: 'pick-swap',
+            teamId: team.id,
+            severity: 'blocking',
+            message: `${league.teams[destTeamId]?.name ?? destTeamId} 在 ${pk.year} 年未持有任何首轮签，无法建立可执行的幽灵首轮互换权！`,
           });
         }
       }
@@ -1003,7 +1048,7 @@ export function validateTrade(
         mode === 'pro' &&
         Boolean(team.tradeCooldownUntil && league.currentDate < team.tradeCooldownUntil);
 
-      if (outgoingValue === 0 && incomingValue === 0) {
+      if (outgoingPlayers.length === 0 && outgoingPicks.length === 0 && cashValOut === 0 && incomingPlayers.length === 0 && incomingPicks.length === 0 && cashValIn === 0) {
         aiAccepted = false;
         aiScore = 50;
         aiFeedback = '请先添加筹码';
@@ -1011,10 +1056,20 @@ export function validateTrade(
         aiAccepted = false;
         aiScore = 0;
         aiFeedback = `${team.name}总经理因前期低价压价已中断谈判，冷静期至 ${team.tradeCooldownUntil} 恢复沟通`;
-      } else if (outgoingValue === 0 && incomingValue > 0) {
-        aiAccepted = true;
-        aiScore = 100;
-        aiFeedback = '白送资产，对方立刻同意';
+      } else if (outgoingPlayers.length === 0 && outgoingPicks.length === 0 && cashValOut === 0) {
+        const hasNegativeDump = incomingPlayers.some(
+          (p) => evaluatePlayerValue(p, league.capRules.salaryCap) < 0
+        );
+        if (incomingValue > 0 && (!hasNegativeDump || incomingValue >= 35)) {
+          aiAccepted = true;
+          aiScore = 100;
+          aiFeedback = hasNegativeDump ? '补偿筹码足以抵消溢价合同，对方同意接盘' : '白送资产，对方立刻同意';
+        } else {
+          aiAccepted = false;
+          aiScore = 0;
+          effectiveIncomingValue = Math.min(0, incomingValue);
+          aiFeedback = '对方拒绝无偿吃下负价值溢价大合同，请附加选秀权或年轻资产作为补偿';
+        }
       } else {
         const maxOutOvr = outgoingPlayers.reduce((m, p) => Math.max(m, p.ovr), 0);
         const maxInOvr = incomingPlayers.reduce((m, p) => Math.max(m, p.ovr), 0);
@@ -1047,6 +1102,14 @@ export function validateTrade(
           const weightedIncomingAssets: number[] = [];
           for (const p of incomingPlayers) {
             let val = evaluatePlayerValue(p, league.capRules.salaryCap);
+            if (val < 0) {
+              // 负资产毒药合同严禁乘以 <1 折价变轻；争冠/赢在当下球队更厌恶吃进长期毒药合同
+              if (team.direction === 'contender' || gmPersonality === 'win-now') {
+                val *= 1.15;
+              }
+              weightedIncomingAssets.push(val);
+              continue;
+            }
             // 同位置冗余 0.85 折（绝不误杀 97 OVR 超巨升级 84 OVR 同位置主力）
             const hasEliteSamePos = remainingRoster.some(
               (r) => r.position === p.position && r.ovr >= 84 && r.ovr >= p.ovr - 2
@@ -1081,6 +1144,16 @@ export function validateTrade(
 
           for (const pk of incomingPicks) {
             let pkVal = evaluatePickValue(pk, league.seasonYear);
+            // 若互换权目标顺位比接收方自己的首轮还差，互换权几乎无实际行权价值，严防强队白嫖 #30 互换权！
+            if (pk.isSwap && pk.round === 1) {
+              const ownFirsts = league.picks.filter(
+                (p) => p.year === pk.year && p.round === 1 && p.ownerTeamId === team.id && p.id !== pk.id
+              );
+              const bestOwnSlot = ownFirsts.reduce((minS, p) => Math.min(minS, p.projectedSlot), 31);
+              if (bestOwnSlot <= pk.projectedSlot) {
+                pkVal *= 0.15;
+              }
+            }
             if (gmPersonality === 'asset-hoarder') {
               pkVal *= pk.round === 1 ? 1.12 : 1.05;
             } else if (gmPersonality === 'win-now') {
@@ -1280,6 +1353,14 @@ export function executeTrade(
 
   const tradedCountByTeam: Record<string, number> = {};
 
+  // 预计算本笔交易中所有流动球员的新东家，保证「双核同时被打包交易至同一新东家」时完整保留 Dynamic Duo！
+  const plannedTeamByPid = new Map<string, string>();
+  for (const teamAsset of activeTeams) {
+    for (const pid of teamAsset.playersOut) {
+      plannedTeamByPid.set(pid, resolvePlayerDestination(teamAsset, pid, teamIds));
+    }
+  }
+
   for (const teamAsset of activeTeams) {
     tradedCountByTeam[teamAsset.teamId] =
       (tradedCountByTeam[teamAsset.teamId] ?? 0) + teamAsset.playersOut.length;
@@ -1287,7 +1368,7 @@ export function executeTrade(
     for (const pid of teamAsset.playersOut) {
       const player = nextPlayers[pid];
       if (!player) continue;
-      const destTeamId = resolvePlayerDestination(teamAsset, pid, teamIds);
+      const destTeamId = plannedTeamByPid.get(pid) ?? resolvePlayerDestination(teamAsset, pid, teamIds);
       const nextSalary = getEffectiveIncomingSalary(player, league.capRules.salaryCap, mode);
       const kickerDelta = Math.max(0, nextSalary - player.contract.currentSalary);
       const maxCapAllowed = league.capRules.salaryCap * MAX_SALARY_CAP_RATIO;
@@ -1295,31 +1376,28 @@ export function executeTrade(
         kickerDelta > 0 ? Math.max(sal, Math.min(maxCapAllowed, sal + kickerDelta)) : sal
       );
       if (nextAnnual.length > 0) nextAnnual[0] = nextSalary;
-      // 球员离队时解除原队双核羁绊（双向清空，防止跨队 Ghost Duo）
-      if (player.dynamicDuoWith && nextPlayers[player.dynamicDuoWith]) {
+      const partnerDestTeamId = player.dynamicDuoWith
+        ? (plannedTeamByPid.get(player.dynamicDuoWith) ?? nextPlayers[player.dynamicDuoWith]?.teamId)
+        : undefined;
+      const keepDuoWithPartner = Boolean(player.dynamicDuoWith && partnerDestTeamId === destTeamId);
+      // 仅当双核被拆散至不同球队时解除原队双核羁绊（双向清空，防止跨队 Ghost Duo）
+      if (player.dynamicDuoWith && nextPlayers[player.dynamicDuoWith] && !keepDuoWithPartner) {
         const partner = nextPlayers[player.dynamicDuoWith];
-        if (partner.teamId !== destTeamId) {
-          nextPlayers[partner.id] = {
-            ...partner,
-            dynamicDuoWith: undefined,
-            dynamicDuoName: undefined,
-          };
-        }
+        nextPlayers[partner.id] = {
+          ...partner,
+          dynamicDuoWith: undefined,
+          dynamicDuoName: undefined,
+        };
       }
       nextPlayers[pid] = {
         ...player,
         teamId: destTeamId,
         onTradeBlock: false,
+        inGLeague: false,
         // 季中交易新援磨合期：前 10 场体系熟练度由 86% 线性回升至 100%
         integrationGamesLeft: 10,
-        dynamicDuoWith:
-          player.dynamicDuoWith && nextPlayers[player.dynamicDuoWith]?.teamId === destTeamId
-            ? player.dynamicDuoWith
-            : undefined,
-        dynamicDuoName:
-          player.dynamicDuoWith && nextPlayers[player.dynamicDuoWith]?.teamId === destTeamId
-            ? player.dynamicDuoName
-            : undefined,
+        dynamicDuoWith: keepDuoWithPartner ? player.dynamicDuoWith : undefined,
+        dynamicDuoName: keepDuoWithPartner ? player.dynamicDuoName : undefined,
         contract: {
           ...player.contract,
           currentSalary: nextSalary,
@@ -1344,12 +1422,14 @@ export function executeTrade(
             swapWithTeamId: destTeamId,
           };
         }
-        // 关键修复：若该签此前已绑定第三方互换权，普通转手时保留第三方互换权；但若直接转手给互换权持有方自身，则自动解除自互换负担！
+        // 关键修复：仅原属队（originalTeamId === 送出方）可设定/调整保护条款，严禁第三方二道贩子私自剥离原保护！
         const hasExistingSwap = Boolean(p.isSwap && p.swapWithTeamId && p.swapWithTeamId !== destTeamId);
+        const nextProtection =
+          p.originalTeamId === teamAsset.teamId ? (pick.protection ?? p.protection) : p.protection;
         return {
           ...p,
           ownerTeamId: destTeamId,
-          protection: pick.protection,
+          protection: nextProtection,
           isSwap: hasExistingSwap ? p.isSwap : false,
           swapWithTeamId: hasExistingSwap ? p.swapWithTeamId : undefined,
         };
@@ -1399,11 +1479,15 @@ export function executeTrade(
       const minTpeKeep = Math.max(25_000, Math.round(500_000 * capScale));
       const minTpeCreate = Math.max(50_000, Math.round(1_000_000 * capScale));
       if (summary.tpeUsed > 0 && nextTpes.length > 0) {
+        const actualTpeConsumed =
+          summary.incomingMatchingSalary > 0
+            ? Math.min(summary.tpeUsed, summary.incomingMatchingSalary)
+            : summary.tpeUsed;
         const idx = nextTpes.findIndex(
-          (t) => t.expiresYear >= league.seasonYear && t.amount >= summary.tpeUsed
+          (t) => t.expiresYear >= league.seasonYear && t.amount >= actualTpeConsumed
         );
         if (idx >= 0) {
-          const rem = nextTpes[idx].amount - summary.tpeUsed;
+          const rem = nextTpes[idx].amount - actualTpeConsumed;
           if (rem >= minTpeKeep) {
             nextTpes[idx] = { ...nextTpes[idx], amount: rem };
           } else {
@@ -1469,15 +1553,55 @@ export function executeTrade(
       (m) => rosterIdSet.has(m.mentorId) && rosterIdSet.has(m.menteeId)
     );
 
+    // 交易跨帽后同步更新中产/双年/空间特例，彻底杜绝「先降薪至帽下再叠加白嫖全额中产+双年」或「帽下升帽上永久失去中产」！
+    const postPayrollForExc =
+      rosterAfter.reduce((s, p) => s + p.contract.currentSalary, 0) +
+      (team.capHoldsTotal ?? 0) +
+      (team.deadCapTotal ?? 0);
+    const postTierForExc = getCapTier(postPayrollForExc, league.capRules);
+    const hasDoubleApronForExc = league.seasonYear >= 2024;
+    const prevExc = team.exceptions;
+    const spentAnyOverCapMle =
+      (prevExc.fullMleRemaining > 0 && prevExc.fullMleRemaining < league.capRules.fullMle) ||
+      (prevExc.taxpayerMleRemaining > 0 && prevExc.taxpayerMleRemaining < league.capRules.taxpayerMle);
+    const spentRoomMle =
+      prevExc.roomMleRemaining > 0 && prevExc.roomMleRemaining < league.capRules.roomMle;
+    const syncedExceptions = { ...prevExc, tpes: nextTpes };
+    if (postTierForExc === 'under-cap') {
+      syncedExceptions.fullMleRemaining = 0;
+      syncedExceptions.taxpayerMleRemaining = 0;
+      syncedExceptions.baeAvailable = false;
+      if (!spentAnyOverCapMle && syncedExceptions.roomMleRemaining === 0) {
+        syncedExceptions.roomMleRemaining = league.capRules.roomMle;
+      }
+    } else if (hasDoubleApronForExc && postTierForExc === 'second-apron') {
+      syncedExceptions.fullMleRemaining = 0;
+      syncedExceptions.taxpayerMleRemaining = 0;
+      syncedExceptions.roomMleRemaining = 0;
+      syncedExceptions.baeAvailable = false;
+    } else if (hasDoubleApronForExc && postTierForExc === 'first-apron') {
+      syncedExceptions.fullMleRemaining = 0;
+      syncedExceptions.roomMleRemaining = 0;
+      syncedExceptions.baeAvailable = false;
+      if (!spentRoomMle && !spentAnyOverCapMle && syncedExceptions.taxpayerMleRemaining === 0) {
+        syncedExceptions.taxpayerMleRemaining = league.capRules.taxpayerMle;
+      }
+    } else {
+      syncedExceptions.roomMleRemaining = 0;
+      if (!spentRoomMle && !spentAnyOverCapMle && syncedExceptions.fullMleRemaining === 0) {
+        syncedExceptions.fullMleRemaining = league.capRules.fullMle;
+      }
+      if (!spentRoomMle && prevExc.roomMleRemaining > 0) {
+        syncedExceptions.baeAvailable = true;
+      }
+    }
+
     nextTeams[tid] = {
       ...team,
       chemistry: moved > 0 ? Math.max(25, team.chemistry - drop) : team.chemistry,
       tradePatience: tid !== league.userTeamId ? Math.min(100, (team.tradePatience ?? 100) + 15) : team.tradePatience,
       cashAvailable: nextCash,
-      exceptions: {
-        ...team.exceptions,
-        tpes: nextTpes,
-      },
+      exceptions: syncedExceptions,
       mentorships: repairedMentorships,
       tactics: {
         ...team.tactics,

@@ -102,9 +102,39 @@ export function hydrateLeagueWithSnapshot(
     };
   }
 
+  // 清理实时同步换队后产生的跨队 Ghost Dynamic Duo 引用
+  for (const pid of Object.keys(nextPlayers)) {
+    const p = nextPlayers[pid];
+    if (p.dynamicDuoWith) {
+      const partner = nextPlayers[p.dynamicDuoWith];
+      if (!partner || partner.teamId !== p.teamId) {
+        nextPlayers[pid] = { ...p, dynamicDuoWith: undefined, dynamicDuoName: undefined };
+      }
+    }
+  }
+
   for (const tid of changedTeamIds) {
     if (nextTeams[tid]) {
-      nextTeams[tid] = repairTeamRosterReferences(nextTeams[tid], nextPlayers);
+      const repaired = repairTeamRosterReferences(nextTeams[tid], nextPlayers);
+      const teamPayroll =
+        Object.values(nextPlayers)
+          .filter((p) => p.teamId === tid)
+          .reduce((s, p) => s + p.contract.currentSalary, 0) +
+        (repaired.capHoldsTotal ?? 0) +
+        (repaired.deadCapTotal ?? 0);
+      const isUnderCap = teamPayroll < base.capRules.salaryCap;
+      const isOverFirst = base.seasonYear >= 2024 && teamPayroll >= base.capRules.firstApron;
+      const isOverSecond = base.seasonYear >= 2024 && teamPayroll >= base.capRules.secondApron;
+      nextTeams[tid] = {
+        ...repaired,
+        exceptions: {
+          ...repaired.exceptions,
+          fullMleRemaining: !isUnderCap && !isOverFirst ? base.capRules.fullMle : 0,
+          taxpayerMleRemaining: isOverFirst && !isOverSecond ? base.capRules.taxpayerMle : 0,
+          roomMleRemaining: isUnderCap ? base.capRules.roomMle : 0,
+          baeAvailable: !isUnderCap && !isOverFirst,
+        },
+      };
     }
   }
 

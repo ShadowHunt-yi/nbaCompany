@@ -111,13 +111,20 @@ export function serializeSavePayload(payload: SavePayload): string {
   return JSON.stringify(payload, null, 2);
 }
 
-export function parseSavePayload(raw: string): SavePayload {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    throw new Error('JSON 语法损坏，无法解析存档文件');
-  }
+const VALID_LEAGUE_PHASES = new Set<LeagueState['phase']>([
+  'PRESEASON',
+  'REGULAR_SEASON',
+  'PLAY_IN',
+  'PLAYOFFS',
+  'SEASON_REVIEW',
+  'DRAFT_LOTTERY',
+  'NBA_DRAFT',
+  'OPTIONS_AND_QO',
+  'FREE_AGENCY',
+  'MORATORIUM',
+]);
+
+export function validateSavePayload(parsed: unknown): SavePayload {
   const obj = parsed as Partial<SavePayload> | null;
   if (!obj || typeof obj !== 'object') {
     throw new Error('无效的王朝存档文件格式');
@@ -136,40 +143,67 @@ export function parseSavePayload(raw: string): SavePayload {
   ) {
     throw new Error('存档缺少有效的核心联盟对象（teams / players）');
   }
-  if (Object.keys(lg.teams).length < 2) {
+  const teamValues = Object.values(lg.teams);
+  if (teamValues.length < 2) {
     throw new Error('存档球队数量异常（至少需要 2 支球队）');
+  }
+  for (const t of teamValues) {
+    if (!t || typeof t !== 'object' || !t.id || !t.tactics || !t.colors || !t.exceptions) {
+      throw new Error(`存档球队结构损坏（${String(t?.id ?? 'unknown')}）`);
+    }
   }
   if (!lg.userTeamId || !lg.teams[lg.userTeamId]) {
     throw new Error(`存档执教球队 ID（${String(lg.userTeamId)}）在联盟名单中不存在`);
   }
+  const playerValues = Object.values(lg.players);
+  if (playerValues.length === 0) {
+    throw new Error('存档球员池为空，无法加载');
+  }
+  for (const pl of playerValues) {
+    if (
+      !pl ||
+      typeof pl !== 'object' ||
+      !pl.id ||
+      !pl.ratings ||
+      !pl.contract ||
+      typeof pl.contract.currentSalary !== 'number' ||
+      !Number.isFinite(pl.contract.currentSalary)
+    ) {
+      throw new Error(`存档球员属性或合同结构损坏（${String(pl?.id ?? 'unknown')}）`);
+    }
+  }
+  const cr = lg.capRules;
   if (
-    !lg.capRules ||
-    typeof lg.capRules.salaryCap !== 'number' ||
-    lg.capRules.salaryCap <= 0 ||
-    typeof lg.capRules.luxuryTax !== 'number' ||
-    typeof lg.capRules.firstApron !== 'number' ||
-    typeof lg.capRules.secondApron !== 'number' ||
-    typeof lg.capRules.fullMle !== 'number' ||
-    typeof lg.capRules.seasonLabel !== 'string'
+    !cr ||
+    typeof cr.salaryCap !== 'number' ||
+    !Number.isFinite(cr.salaryCap) ||
+    cr.salaryCap <= 0 ||
+    typeof cr.luxuryTax !== 'number' ||
+    !Number.isFinite(cr.luxuryTax) ||
+    typeof cr.firstApron !== 'number' ||
+    !Number.isFinite(cr.firstApron) ||
+    typeof cr.secondApron !== 'number' ||
+    !Number.isFinite(cr.secondApron) ||
+    typeof cr.fullMle !== 'number' ||
+    !Number.isFinite(cr.fullMle) ||
+    typeof cr.seasonLabel !== 'string'
   ) {
     throw new Error('存档缺少合法的工资帽规则（capRules）');
   }
-  const userTeam = lg.teams[lg.userTeamId];
-  if (!userTeam || !userTeam.tactics || !userTeam.colors) {
-    throw new Error('存档执教球队战术或品牌配置损坏');
-  }
-  const samplePlayer = Object.values(lg.players)[0];
-  if (samplePlayer && (!samplePlayer.ratings || !samplePlayer.contract)) {
-    throw new Error('存档球员属性或合同结构损坏');
-  }
-  if (!lg.phase || typeof lg.phase !== 'string') {
-    throw new Error('存档缺少有效的赛季阶段标识（phase）');
+  if (!lg.phase || typeof lg.phase !== 'string' || !VALID_LEAGUE_PHASES.has(lg.phase as LeagueState['phase'])) {
+    throw new Error(`存档赛季阶段标识无效（phase: ${String(lg.phase)}）`);
   }
   if (!Array.isArray(lg.schedule) || !Array.isArray(lg.picks) || !Array.isArray(lg.prospects)) {
     throw new Error('存档赛程、选秀权或新秀池结构损坏');
   }
   if (typeof lg.currentDate !== 'string' || typeof lg.seasonYear !== 'number' || !Number.isFinite(lg.seasonYear)) {
     throw new Error('存档日期或赛季年份字段无效');
+  }
+  if (lg.inbox !== undefined && !Array.isArray(lg.inbox)) {
+    throw new Error('存档收件箱（inbox）结构异常');
+  }
+  if (lg.records !== undefined && (typeof lg.records !== 'object' || lg.records === null)) {
+    throw new Error('存档纪录簿（records）结构异常');
   }
   if (obj.tradeHistory !== undefined && !Array.isArray(obj.tradeHistory)) {
     throw new Error('存档交易记录（tradeHistory）结构异常');
@@ -178,4 +212,14 @@ export function parseSavePayload(raw: string): SavePayload {
     ...(obj as SavePayload),
     tradeHistory: Array.isArray(obj.tradeHistory) ? obj.tradeHistory : [],
   };
+}
+
+export function parseSavePayload(raw: string): SavePayload {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error('JSON 语法损坏，无法解析存档文件');
+  }
+  return validateSavePayload(parsed);
 }

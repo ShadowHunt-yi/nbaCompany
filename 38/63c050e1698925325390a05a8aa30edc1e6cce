@@ -1,0 +1,26 @@
+README.md
+  h_6984196a933a03 89,107-108
+docs/MOCAP_AND_MOTION_GRAMMAR_ARCHITECTURE.md
+  h_6984196a933a03 1-328
+public/assets/mocap/ballplay_clips.json
+  h_6984196a933a03 1
+public/assets/mocap/rokoko_clips.json
+  h_6984196a933a03 1
+scripts/compile_rokoko_fbx.mjs
+  h_6984196a933a03 1-893
+scripts/compile_skillmimic_mocap.py
+  h_6984196a933a03 1-708
+src/data/generated/tacticalFlowTemplates.json
+  h_6984196a933a03 1-302
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "3863c050e1698925325390a05a8aa30edc1e6cce",
+  "prompts": {},
+  "humans": {
+    "h_6984196a933a03": {
+      "author": "qiyi <1724747604@qq.com>"
+    }
+  }
+}

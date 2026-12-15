@@ -173,7 +173,7 @@ function resolveSafeCloseupPosition(
   const preferPositiveZ = input.focusPos.z <= 2.4;
   const baseSideOffset = preferPositiveZ ? Math.PI * 0.38 : -Math.PI * 0.38;
 
-  // 生成 7 组候选拍摄方位（优先 3/4 正侧翼，其次正面向场内偏移，绝不钻入边线墙后）
+  // 生成 10 组候选拍摄方位（优先 3/4 正侧翼，覆盖更宽的无前景遮挡搜索弧，绝不钻入边线墙后）
   const candidateAngles = [
     toHoopYaw + baseSideOffset,
     toHoopYaw - baseSideOffset,
@@ -182,12 +182,21 @@ function resolveSafeCloseupPosition(
     preferPositiveZ ? -0.45 : -Math.PI + 0.45,
     toHoopYaw + Math.PI * 0.62,
     toHoopYaw - Math.PI * 0.62,
+    preferPositiveZ ? 0.82 : Math.PI - 0.82,
+    preferPositiveZ ? -0.82 : -Math.PI + 0.82,
+    toHoopYaw + Math.PI * 0.82,
   ];
 
   let bestPos = new THREE.Vector3();
   let bestScore = -Infinity;
 
-  const camY = THREE.MathUtils.clamp(2.25 + input.focusJumpY * 0.42, 2.0, 3.6);
+  const camY = THREE.MathUtils.clamp(2.35 + input.focusJumpY * 0.42, 2.05, 3.65);
+  const halfFovTan = Math.tan(THREE.MathUtils.degToRad(input.fovDeg * 0.5));
+  const halfHFovTan = halfFovTan * (16 / 9);
+  const scratchFwd = new THREE.Vector3();
+  const scratchRight = new THREE.Vector3();
+  const scratchToOther = new THREE.Vector3();
+  const worldUp = new THREE.Vector3(0, 1, 0);
 
   for (let i = 0; i < candidateAngles.length; i++) {
     const ang = candidateAngles[i];
@@ -199,7 +208,7 @@ function resolveSafeCloseupPosition(
     const cand = new THREE.Vector3(cx, camY, cz);
 
     const actualDist = cand.distanceTo(lookTarget);
-    let score = 100 - i * 4;
+    let score = 100 - i * 3.5;
     // 惩罚过近或过远（保证焦点人物占屏高 55%–68%）
     score -= Math.abs(actualDist - idealDist) * 14;
 
@@ -208,30 +217,37 @@ function resolveSafeCloseupPosition(
 
     // 静态遮挡体严格否决
     if (findCameraSightlineOccluder(cand, lookTarget)) {
-      score -= 120;
+      score -= 140;
     }
 
     // 避免相机贴近远侧围栏或底线篮架
     if (cz < -6.8) score -= (Math.abs(cz) - 6.8) * 28;
     if (Math.abs(cx) > 12.6) score -= (Math.abs(cx) - 12.6) * 22;
 
-    // 检查是否有其他球员挡在前景中心走廊
+    // 屏幕空间透视锥前景球员遮挡检测：严厉惩罚站在镜头近处或占满下屏的非焦点球员！
     if (input.otherPlayerPositions) {
-      const segLenSq = Math.max(0.25, cand.distanceToSquared(input.focusPos));
+      scratchFwd.subVectors(lookTarget, cand).normalize();
+      scratchRight.crossVectors(scratchFwd, worldUp).normalize();
       for (const other of input.otherPlayerPositions) {
         if (other.distanceToSquared(input.focusPos) < 0.16) continue;
-        const tProj =
-          ((other.x - cand.x) * (input.focusPos.x - cand.x) +
-            (other.z - cand.z) * (input.focusPos.z - cand.z)) /
-          segLenSq;
-        if (tProj > 0.1 && tProj < 0.88) {
-          const px = cand.x + (input.focusPos.x - cand.x) * tProj;
-          const pz = cand.z + (input.focusPos.z - cand.z) * tProj;
-          const perpDist = Math.hypot(other.x - px, other.z - pz);
-          if (perpDist < 0.95) {
-            score -= (0.95 - perpDist) * 35;
-          }
+        scratchToOther.set(other.x - cand.x, 1.0 - cand.y, other.z - cand.z);
+        const depth = scratchToOther.dot(scratchFwd);
+        // 仅检测位于相机前方且比焦点球员更近的非焦点球员
+        if (depth <= 0.35 || depth >= actualDist - 0.3) continue;
+
+        const latOffset = Math.abs(scratchToOther.dot(scratchRight));
+        const halfViewW = depth * halfHFovTan;
+        const ndcX = latOffset / Math.max(0.2, halfViewW);
+        if (ndcX > 1.08) continue;
+
+        // 估算该近景球员投影屏幕高度占比与中心廊道侵入程度
+        const projHeightRatio = Math.min(1.2, 2.0 / Math.max(0.4, 2 * depth * halfFovTan));
+        const centerWeight = ndcX < 0.42 ? 1.55 : ndcX < 0.78 ? 1.0 : 0.45;
+        if (depth < 3.0) {
+          // 贴脸前景巨物强烈否决
+          score -= (3.0 - depth) * 42 * centerWeight;
         }
+        score -= projHeightRatio * 34 * centerWeight;
       }
     }
 

@@ -463,6 +463,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
     const visualAudit = new SimCastVisualAuditTracker();
     const pixelScratchCanvas = document.createElement('canvas');
     let latestPixelMetrics: PixelLuminanceMetrics | null = null;
+    let dirtyAuditSample = true;
     let appliedQualityTier: SimQualityTier = qualityTierRef.current;
     let autoDowngradeCount = 0;
     const autoDowngradeState = createAutoDowngradeState(1.5);
@@ -2403,14 +2404,17 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         }
       }
 
-      // 每 ~30 帧（冻结审计态每 5 帧）在渲染刚结束时下采样 64×36 像素，审计亮度、过曝、对比度与色彩偏移
-      const pixelSampleStride = auditFreezeSecRef.current !== null ? 5 : 45;
-      if (frameParity % pixelSampleStride === 2 && !document.hidden) {
+      // 每 ~45 帧（或在首帧/审计控制变更后立即下一帧）在渲染刚结束时下采样 64×36 像素，审计亮度、过曝、对比度与色彩偏移
+      const needImmediateAudit = dirtyAuditSample && frameParity >= 2;
+      if ((needImmediateAudit || frameParity % 45 === 2) && !document.hidden) {
         latestPixelMetrics = sampleWebGLCanvasPixelMetrics(renderer.domElement, pixelScratchCanvas);
       }
 
       const publishStride = auditFreezeSecRef.current !== null ? 5 : 15;
-      if (frameParity % publishStride === 0) {
+      if (needImmediateAudit || frameParity % publishStride === 0) {
+        if (needImmediateAudit && latestPixelMetrics) {
+          dirtyAuditSample = false;
+        }
         const framing = evaluateFocusScreenFraming(
           camera,
           focusEnt.pos,
@@ -2508,6 +2512,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         setCameraMode: (m: SimCameraMode) => {
           camModeRef.current = m;
           setCameraMode(m);
+          dirtyAuditSample = true;
         },
         setQualityTier: (tier: SimQualityTier, auto = false) => {
           autoQualityRef.current = auto;
@@ -2515,10 +2520,12 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           qualityTierRef.current = tier;
           setQualityTier(tier);
           setQualityNotice(null);
+          dirtyAuditSample = true;
         },
         freezeAtSec: (sec: number) => {
           auditFreezeSecRef.current = Math.max(0, sec);
           latestPixelMetrics = null;
+          dirtyAuditSample = true;
         },
         unfreeze: () => {
           auditFreezeSecRef.current = null;
@@ -2527,9 +2534,11 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           if (enabled !== cinemaModeRef.current) {
             onToggleCinemaRef.current?.();
           }
+          dirtyAuditSample = true;
         },
         seekEventIndex: (idx: number) => {
           onAuditSeekEventRef.current?.(idx);
+          dirtyAuditSample = true;
         },
       };
     }

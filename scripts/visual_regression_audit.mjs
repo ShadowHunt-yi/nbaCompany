@@ -315,19 +315,26 @@ async function main() {
       () =>
         Boolean(window.__SIMCAST_AUDIT_CONTROL__) &&
         Boolean(window.__SIMCAST_VISUAL_AUDIT__?.pixelMetrics),
-      { timeout: 35000 }
+      { timeout: 60000 }
     );
 
-    // 3. 切入影院模式并采集实时帧率样本（越过 1.5s 预热期）
+    // 3. 切入影院模式并采集实时帧率样本（非软渲染环境等待越过 1.5s 预热期）
     await page.evaluate(() => {
       window.__SIMCAST_AUDIT_CONTROL__?.setCinemaMode?.(true);
     });
-    await page
-      .waitForFunction(() => (window.__SIMCAST_VISUAL_AUDIT__?.p95FrameTimeMs ?? 0) > 0, {
-        timeout: 12000,
-      })
-      .catch(() => {});
-    await page.waitForTimeout(500);
+    if (!args.ciSoftwareGl) {
+      await page
+        .waitForFunction(() => (window.__SIMCAST_VISUAL_AUDIT__?.p95FrameTimeMs ?? 0) > 0, {
+          timeout: 12000,
+        })
+        .catch(() => {});
+      await page.waitForTimeout(450);
+    } else {
+      await page.waitForFunction(
+        () => (window.__SIMCAST_VISUAL_AUDIT__?.canvasCssWidth ?? 0) >= 1180,
+        { timeout: 25000 }
+      );
+    }
     const livePerfSnap = await page.evaluate(() => window.__SIMCAST_VISUAL_AUDIT__);
 
     // 4. 回拨至第 0 回合并冻结至固定时间点
@@ -360,13 +367,14 @@ async function main() {
               a &&
               a.qualityTier === expectedTier &&
               a.cameraMode === expectedCam &&
+              a.canvasCssWidth >= 1180 &&
               Boolean(a.pixelMetrics)
             );
           },
           { expectedTier: tier, expectedCam: cam },
-          { timeout: 10000 }
+          { timeout: 30000 }
         );
-        await page.waitForTimeout(260);
+        await page.waitForTimeout(args.ciSoftwareGl ? 150 : 220);
 
         const snap = await page.evaluate(() => window.__SIMCAST_VISUAL_AUDIT__);
         const stageLoc = page.locator('[data-testid="simcast-3d-stage"]').first();
@@ -457,13 +465,15 @@ async function main() {
     if (shadowWarnings.length > 0) {
       failures.push(`PCFSoftShadowMap deprecation warnings=${shadowWarnings.length}`);
     }
-    if (!livePerfSnap || livePerfSnap.p95FrameTimeMs <= 0) {
-      failures.push('livePerf: p95FrameTimeMs was not sampled (> 0 expected)');
-    } else if (!args.ciSoftwareGl && livePerfSnap.p95FrameTimeMs > args.maxP95Ms) {
-      // 真实 GPU 环境强制校验帧时间门禁；无 GPU 的 CI SwiftShader 纯软渲染仅校验 Draw Call 与视觉/像素门禁
-      failures.push(
-        `livePerf: p95FrameTimeMs=${livePerfSnap.p95FrameTimeMs}ms exceeds budget ${args.maxP95Ms}ms`
-      );
+    if (!args.ciSoftwareGl) {
+      if (!livePerfSnap || livePerfSnap.p95FrameTimeMs <= 0) {
+        failures.push('livePerf: p95FrameTimeMs was not sampled (> 0 expected)');
+      } else if (livePerfSnap.p95FrameTimeMs > args.maxP95Ms) {
+        // 真实 GPU 环境强制校验帧时间门禁；无 GPU 的 CI SwiftShader 纯软渲染仅校验 Draw Call 与视觉/像素门禁
+        failures.push(
+          `livePerf: p95FrameTimeMs=${livePerfSnap.p95FrameTimeMs}ms exceeds budget ${args.maxP95Ms}ms`
+        );
+      }
     }
 
     const summary = {

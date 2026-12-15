@@ -199,6 +199,105 @@ const SIMCAST_LAYOUT = {
       'sticky bottom-0 z-20 bg-[#0B101D]/96 backdrop-blur-md border-t border-white/10 shrink-0',
       cinemaMode ? '-mx-2 px-3 py-1.5 mt-1' : '-mx-4 px-4 pt-2 pb-2.5 mt-auto space-y-1'
     ),
+  auditButton: (hasAnoms: boolean) =>
+    cn(
+      'h-8 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-[11px] font-medium border cursor-pointer transition-colors',
+      !hasAnoms
+        ? 'bg-[#064E3B]/35 border-[#34D399]/45 text-[#A7F3D0] hover:bg-[#064E3B]/55'
+        : 'bg-[#7F1D1D]/45 border-[#F87171]/60 text-[#FECACA] hover:bg-[#7F1D1D]/65'
+    ),
+  muteButton: (muted: boolean) =>
+    cn(
+      'h-8 w-8 rounded-lg inline-flex items-center justify-center border cursor-pointer transition-colors',
+      muted
+        ? 'text-[var(--text-muted)] border-white/10 hover:text-[var(--text-primary)]'
+        : 'text-[var(--accent-gold-hover)] border-[var(--border-gold)]/35 bg-[var(--accent-gold-soft)]/50'
+    ),
+  lineupChip: (isSubIn: boolean, isActor: boolean) =>
+    cn(
+      'rounded px-1.5 py-1 border text-[10px] leading-tight transition-colors',
+      isSubIn
+        ? 'bg-[#064E3B]/55 border-[#34D399]/75 text-[#ECFDF5]'
+        : isActor
+          ? 'bg-[var(--accent-gold-soft)] border-[var(--border-gold)]/70 text-[var(--text-primary)]'
+          : 'bg-white/[0.03] border-white/10 text-[var(--text-secondary)]'
+    ),
+  foulCountText: (pf: number) =>
+    cn(
+      'text-[9px] font-mono-code font-bold shrink-0',
+      pf >= 5 ? 'text-[#FCA5A5]' : pf >= 4 ? 'text-[#FDE68A]' : 'text-[var(--text-muted)]'
+    ),
+  tacticToggle: (active: boolean, tone: 'danger' | 'gold' = 'gold') =>
+    cn(
+      'rounded-md border cursor-pointer transition-colors',
+      tone === 'danger'
+        ? cn(
+            'px-2 py-0.5 text-[10px]',
+            active
+              ? 'bg-[#EB5E5E]/25 border-[#EB5E5E]/65 text-[#FECACA] font-semibold'
+              : 'bg-black/40 border-white/15 text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+          )
+        : cn(
+            'px-2.5 py-1 text-[11px]',
+            active
+              ? 'bg-[var(--accent-gold-soft)] border-[var(--border-gold)] text-[var(--accent-gold-hover)]'
+              : 'bg-black/40 border-white/15 text-[var(--text-secondary)]'
+          )
+    ),
+  atoPlayButton: (active: boolean) =>
+    cn(
+      'px-2.5 py-1 rounded-md text-[11px] border cursor-pointer transition-colors',
+      active
+        ? 'bg-[var(--accent-gold)] text-[#090C12] border-[var(--accent-gold)] font-bold'
+        : 'bg-black/45 border-white/12 text-[var(--text-secondary)] hover:border-[var(--border-gold)]/50'
+    ),
+  speedButton: (active: boolean) =>
+    cn(
+      'h-7 px-2 rounded-md cursor-pointer font-mono-code text-[11px] transition-colors',
+      active
+        ? 'bg-[var(--accent-gold-soft)] text-[var(--accent-gold-hover)] font-semibold'
+        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+    ),
+  quarterCell: (isCurrentQuarter: boolean) =>
+    cn(
+      'py-1 px-1',
+      isCurrentQuarter ? 'text-[var(--text-primary)] font-semibold' : 'text-[var(--text-secondary)]'
+    ),
+  pillTab: (active: boolean, hoverable = false) =>
+    cn(
+      'px-2 py-0.5 rounded cursor-pointer transition-colors',
+      active
+        ? 'bg-[var(--accent-gold)] text-[#090C12] font-bold'
+        : cn('text-[var(--text-muted)]', hoverable && 'hover:text-[var(--text-primary)]')
+    ),
+  highlightRow: (selected: boolean) =>
+    cn(
+      'rounded-md px-2.5 py-2 text-xs border cursor-pointer transition-colors',
+      selected
+        ? 'bg-[#0C4A6E]/55 border-[#38BDF8] text-[#E0F2FE]'
+        : 'bg-white/[0.03] hover:bg-white/[0.07] border-white/10 text-[var(--text-primary)]'
+    ),
+  pbpRow: (isCurrent: boolean, isHighlight: boolean) =>
+    cn(
+      'rounded-md px-2.5 py-1.5 text-xs border',
+      isCurrent
+        ? 'bg-[var(--accent-gold-soft)] border-[var(--border-gold)] text-[var(--text-primary)]'
+        : isHighlight
+          ? 'bg-white/[0.04] border-white/10 text-[var(--text-primary)]'
+          : 'bg-transparent border-transparent text-[var(--text-secondary)]'
+    ),
+  reboundBadge: (isOffensive: boolean) =>
+    cn(
+      'px-1 rounded font-sans font-semibold',
+      isOffensive ? 'bg-[#7C2D12]/70 text-[#FED7AA]' : 'bg-[#0C4A6E]/70 text-[#BAE6FD]'
+    ),
+  replayMiniButton: (active: boolean) =>
+    cn(
+      'px-1 py-0.2 rounded border text-[9px] font-sans cursor-pointer transition-colors',
+      active
+        ? 'bg-[#0C4A6E] border-[#38BDF8] text-[#E0F2FE]'
+        : 'border-white/10 text-[var(--text-muted)] hover:border-[#38BDF8]/60 hover:text-[#38BDF8]'
+    ),
 };
 
 /**
@@ -1467,11 +1566,7 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
                   type="button"
                   onClick={handleOpenAuditDrawer}
                   title="打开 FM 级统一 24Hz 权威引擎 100% 全出手可审计日志中心（支持导出 JSON / JSONL 资产）"
-                  className={`h-8 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-[11px] font-medium border cursor-pointer transition-colors ${
-                    totalAuditAnoms === 0
-                      ? 'bg-[#064E3B]/35 border-[#34D399]/45 text-[#A7F3D0] hover:bg-[#064E3B]/55'
-                      : 'bg-[#7F1D1D]/45 border-[#F87171]/60 text-[#FECACA] hover:bg-[#7F1D1D]/65'
-                  }`}
+                  className={SIMCAST_LAYOUT.auditButton(totalAuditAnoms > 0)}
                 >
                   <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
                   <span className="hidden md:inline">引擎审计</span>
@@ -1486,11 +1581,7 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
               onClick={handleToggleMute}
               aria-label={soundMuted ? '开启赛场音效' : '静音赛场音效'}
               title={soundMuted ? '开启赛场音效 (M)' : '静音赛场音效 (M)'}
-              className={`h-8 w-8 rounded-lg inline-flex items-center justify-center border cursor-pointer transition-colors ${
-                soundMuted
-                  ? 'text-[var(--text-muted)] border-white/10 hover:text-[var(--text-primary)]'
-                  : 'text-[var(--accent-gold-hover)] border-[var(--border-gold)]/35 bg-[var(--accent-gold-soft)]/50'
-              }`}
+              className={SIMCAST_LAYOUT.muteButton(soundMuted)}
             >
               {soundMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
             </button>
@@ -1765,13 +1856,7 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
                               <div
                                 key={p.id}
                                 title={`#${p.jersey} ${p.name}（${p.pos}）· 体能 ${stam}% · ${pf} 次犯规`}
-                                className={`rounded px-1.5 py-1 border text-[10px] leading-tight transition-colors ${
-                                  isSubIn
-                                    ? 'bg-[#064E3B]/55 border-[#34D399]/75 text-[#ECFDF5]'
-                                    : isActor
-                                      ? 'bg-[var(--accent-gold-soft)] border-[var(--border-gold)]/70 text-[var(--text-primary)]'
-                                      : 'bg-white/[0.03] border-white/10 text-[var(--text-secondary)]'
-                                }`}
+                                className={SIMCAST_LAYOUT.lineupChip(isSubIn, isActor)}
                               >
                                 <div className="flex items-center justify-between gap-0.5 truncate">
                                   <span className="truncate font-medium">
@@ -1783,15 +1868,7 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
                                   {isSubIn ? (
                                     <span className="text-[9px] font-bold text-[#6EE7A8] shrink-0">↑</span>
                                   ) : pf >= 3 ? (
-                                    <span
-                                      className={`text-[9px] font-mono-code font-bold shrink-0 ${
-                                        pf >= 5
-                                          ? 'text-[#FCA5A5]'
-                                          : pf >= 4
-                                            ? 'text-[#FDE68A]'
-                                            : 'text-[var(--text-muted)]'
-                                      }`}
-                                    >
+                                    <span className={SIMCAST_LAYOUT.foulCountText(pf)}>
                                       {pf}F
                                     </span>
                                   ) : (
@@ -1956,11 +2033,7 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
                       type="button"
                       onClick={() => setIntentionalFoulEnabled((v) => !v)}
                       title="末节/加时最后 90 秒落后 1–9 分时，自动执行战术犯规送对手上罚球线博回球权！"
-                      className={`px-2 py-0.5 rounded-md text-[10px] border cursor-pointer transition-colors ${
-                        intentionalFoulEnabled
-                          ? 'bg-[#EB5E5E]/25 border-[#EB5E5E]/65 text-[#FECACA] font-semibold'
-                          : 'bg-black/40 border-white/15 text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                      }`}
+                      className={SIMCAST_LAYOUT.tacticToggle(intentionalFoulEnabled, 'danger')}
                     >
                       末节战术犯规：{intentionalFoulEnabled ? '已开启' : '关闭'}
                     </button>
@@ -1979,11 +2052,7 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
                         key={play.id}
                         type="button"
                         onClick={() => setAtoPlayCall(play.id)}
-                        className={`px-2.5 py-1 rounded-md text-[11px] border cursor-pointer transition-colors ${
-                          atoPlayCall === play.id
-                            ? 'bg-[var(--accent-gold)] text-[#090C12] border-[var(--accent-gold)] font-bold'
-                            : 'bg-black/45 border-white/12 text-[var(--text-secondary)] hover:border-[var(--border-gold)]/50'
-                        }`}
+                        className={SIMCAST_LAYOUT.atoPlayButton(atoPlayCall === play.id)}
                       >
                         {play.label}
                       </button>
@@ -1995,11 +2064,10 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
                   <button
                     type="button"
                     onClick={toggleDoubleTeamStar}
-                    className={`px-2.5 py-1 rounded-md text-[11px] border cursor-pointer ${
-                      userTeam.tactics.defensiveMatchup.doubleTeamStar
-                        ? 'bg-[var(--accent-gold-soft)] border-[var(--border-gold)] text-[var(--accent-gold-hover)]'
-                        : 'bg-black/40 border-white/15 text-[var(--text-secondary)]'
-                    }`}
+                    className={SIMCAST_LAYOUT.tacticToggle(
+                      userTeam.tactics.defensiveMatchup.doubleTeamStar,
+                      'gold'
+                    )}
                   >
                     双人包夹对方超巨：{userTeam.tactics.defensiveMatchup.doubleTeamStar ? '开启' : '关闭'}
                   </button>
@@ -2095,11 +2163,7 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
                       type="button"
                       title={opt.title}
                       onClick={() => setSpeedIdx(idx)}
-                      className={`h-7 px-2 rounded-md cursor-pointer font-mono-code text-[11px] transition-colors ${
-                        speedIdx === idx
-                          ? 'bg-[var(--accent-gold-soft)] text-[var(--accent-gold-hover)] font-semibold'
-                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                      }`}
+                      className={SIMCAST_LAYOUT.speedButton(speedIdx === idx)}
                     >
                       {opt.label}
                     </button>
@@ -2267,11 +2331,9 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
                         {r.qs.map((val, qi) => (
                           <td
                             key={qi}
-                            className={`py-1 px-1 ${
+                            className={SIMCAST_LAYOUT.quarterCell(
                               qi === currentEvent.quarter - 1 && !isFinished
-                                ? 'text-[var(--text-primary)] font-semibold'
-                                : 'text-[var(--text-secondary)]'
-                            }`}
+                            )}
                           >
                             {val}
                           </td>
@@ -2297,22 +2359,14 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setBoxViewMode('compact')}
-                  className={`px-2 py-0.5 rounded cursor-pointer ${
-                    boxViewMode === 'compact'
-                      ? 'bg-[var(--accent-gold)] text-[#090C12] font-bold'
-                      : 'text-[var(--text-muted)]'
-                  }`}
+                  className={SIMCAST_LAYOUT.pillTab(boxViewMode === 'compact')}
                 >
                   核心对比
                 </button>
                 <button
                   type="button"
                   onClick={() => setBoxViewMode('full')}
-                  className={`px-2 py-0.5 rounded cursor-pointer ${
-                    boxViewMode === 'full'
-                      ? 'bg-[var(--accent-gold)] text-[#090C12] font-bold'
-                      : 'text-[var(--text-muted)]'
-                  }`}
+                  className={SIMCAST_LAYOUT.pillTab(boxViewMode === 'full')}
                 >
                   完整 10 人 Box Score
                 </button>
@@ -2403,11 +2457,7 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
                       key={tab.id}
                       type="button"
                       onClick={() => setFeedTab(tab.id)}
-                      className={`px-2 py-0.5 rounded cursor-pointer transition-colors ${
-                        feedTab === tab.id
-                          ? 'bg-[var(--accent-gold)] text-[#090C12] font-bold'
-                          : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                      }`}
+                      className={SIMCAST_LAYOUT.pillTab(feedTab === tab.id, true)}
                     >
                       {tab.label}
                     </button>
@@ -2462,11 +2512,7 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
                       <div
                         key={`hl-${ev.index}`}
                         onClick={() => handleStartReplay(ev.index)}
-                        className={`rounded-md px-2.5 py-2 text-xs border cursor-pointer transition-colors ${
-                          replayEventIdx === ev.index
-                            ? 'bg-[#0C4A6E]/55 border-[#38BDF8] text-[#E0F2FE]'
-                            : 'bg-white/[0.03] hover:bg-white/[0.07] border-white/10 text-[var(--text-primary)]'
-                        }`}
+                        className={SIMCAST_LAYOUT.highlightRow(replayEventIdx === ev.index)}
                       >
                         <div className="flex items-center justify-between gap-2 text-[10px] font-mono-code mb-0.5">
                           <span className="inline-flex items-center gap-1 text-[var(--accent-gold-hover)]">
@@ -2516,13 +2562,7 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
                 {visibleFeed.map((ev) => (
                   <div
                     key={ev.index}
-                    className={`rounded-md px-2.5 py-1.5 text-xs border ${
-                      ev.index === cursor
-                        ? 'bg-[var(--accent-gold-soft)] border-[var(--border-gold)] text-[var(--text-primary)]'
-                        : ev.isHighlight
-                          ? 'bg-white/[0.04] border-white/10 text-[var(--text-primary)]'
-                          : 'bg-transparent border-transparent text-[var(--text-secondary)]'
-                    }`}
+                    className={SIMCAST_LAYOUT.pbpRow(ev.index === cursor, Boolean(ev.isHighlight))}
                   >
                     {ev.substitutions && ev.substitutions.length > 0 && (
                       <div className="mb-1.5 pb-1 border-b border-white/10 text-[10px] text-[#E9D5FF] space-y-0.5">
@@ -2564,11 +2604,9 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
                         {(ev.type === 'three-miss' || ev.type === 'two-miss' || (ev.type === 'free-throws' && ev.reboundType)) &&
                           ev.reboundType && (
                             <span
-                              className={`px-1 rounded font-sans font-semibold ${
+                              className={SIMCAST_LAYOUT.reboundBadge(
                                 ev.reboundType === 'offensive'
-                                  ? 'bg-[#7C2D12]/70 text-[#FED7AA]'
-                                  : 'bg-[#0C4A6E]/70 text-[#BAE6FD]'
-                              }`}
+                              )}
                             >
                               {ev.reboundType === 'offensive' ? '🔥 前场板' : '🛡️ 篮板'}
                             </span>
@@ -2597,11 +2635,7 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
                           type="button"
                           title="在 3D 球场慢镜回放此回合"
                           onClick={() => handleStartReplay(ev.index)}
-                          className={`px-1 py-0.2 rounded border text-[9px] font-sans cursor-pointer transition-colors ${
-                            replayEventIdx === ev.index
-                              ? 'bg-[#0C4A6E] border-[#38BDF8] text-[#E0F2FE]'
-                              : 'border-white/10 text-[var(--text-muted)] hover:border-[#38BDF8]/60 hover:text-[#38BDF8]'
-                          }`}
+                          className={SIMCAST_LAYOUT.replayMiniButton(replayEventIdx === ev.index)}
                         >
                           ↺ 回放
                         </button>

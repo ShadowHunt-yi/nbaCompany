@@ -401,6 +401,7 @@ export const CinematicOnboarding: React.FC<CinematicOnboardingProps> = ({
                 <Button
                   variant="secondary"
                   size="lg"
+                  data-testid="onboarding-start-new"
                   onClick={() => onStageChange('select-universe')}
                   className="h-12 px-6 text-sm rounded-full bg-white/[0.06] backdrop-blur-md border border-[var(--border-gold)]/55"
                 >
@@ -424,6 +425,7 @@ export const CinematicOnboarding: React.FC<CinematicOnboardingProps> = ({
                 <Button
                   variant="gold"
                   size="lg"
+                  data-testid="onboarding-start-new"
                   onClick={() => onStageChange('select-universe')}
                   className="h-12 px-8 text-sm tracking-wide rounded-full shadow-[0_0_32px_rgba(212,175,55,0.34)]"
                 >
@@ -748,6 +750,7 @@ export const CinematicOnboarding: React.FC<CinematicOnboardingProps> = ({
             <Button
               variant="gold"
               size="md"
+              data-testid="onboarding-next-team"
               onClick={() => onStageChange('select-team')}
               className="rounded-full px-7"
             >
@@ -962,6 +965,7 @@ export const CinematicOnboarding: React.FC<CinematicOnboardingProps> = ({
               <Button
                 variant="gold"
                 size="md"
+                data-testid="onboarding-next-briefing"
                 onClick={() => onStageChange('briefing')}
                 className="rounded-full px-6"
               >
@@ -1151,6 +1155,7 @@ export const CinematicOnboarding: React.FC<CinematicOnboardingProps> = ({
             <Button
               variant="gold"
               size="lg"
+              data-testid="onboarding-launch-dynasty"
               disabled={creating}
               onClick={() => void handleConfirmNewDynasty()}
               className="h-11 px-8 rounded-full shadow-[0_0_32px_rgba(212,175,55,0.34)]"

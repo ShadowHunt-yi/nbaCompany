@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import type { DefenseScheme, OffenseScheme, Position } from '@/domain';
 import { soundEngine } from '@/audio/soundEngine';
+import { cn } from '@/utils/cn';
 import { exportPosterPng } from '@/utils/posterExport';
 import {
   simulateFullGame,
@@ -130,6 +131,76 @@ const SUB_REASON_LABELS: Record<SimSubstitution['reason'], string> = {
   'quarter-start': '节间调度',
 };
 
+const SIMCAST_LAYOUT = {
+  backdrop: (cinemaMode: boolean) =>
+    cn(
+      'fixed inset-0 z-50 bg-[#04060A]/90 backdrop-blur-xl flex items-center justify-center',
+      cinemaMode ? 'p-1 sm:p-1.5' : 'p-3 lg:p-5'
+    ),
+  shell: (cinemaMode: boolean) =>
+    cn(
+      'w-full gm-elevated flex flex-col overflow-hidden border border-[var(--border-gold)]/50 transition-[max-width,height] duration-200',
+      cinemaMode ? 'max-w-[1480px] h-[calc(100vh-8px)] max-h-[calc(100vh-8px)]' : 'max-w-[1180px] max-h-[94vh]'
+    ),
+  header: (cinemaMode: boolean) =>
+    cn(
+      'bg-[#090C14]/95 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3 shrink-0',
+      cinemaMode ? 'px-3.5 py-1.5' : 'px-5 py-3'
+    ),
+  score: (cinemaMode: boolean) =>
+    cn(
+      'font-display font-extrabold tabular-nums text-[var(--text-primary)] text-center',
+      cinemaMode ? 'text-2xl w-10' : 'text-4xl w-12'
+    ),
+  shotClock: (sec: number) =>
+    cn(
+      'px-1.5 py-0.5 rounded font-display text-base font-extrabold tabular-nums leading-none border',
+      sec <= 3
+        ? 'bg-[#991B1B]/80 border-[#F43F5E] text-[#FECACA] animate-pulse'
+        : sec <= 6
+          ? 'bg-[#78350F]/60 border-[#F59E0B]/70 text-[#FDE68A]'
+          : 'bg-black/60 border-white/15 text-[#F8FAFC]'
+    ),
+  cinemaToggleBtn: (cinemaMode: boolean) =>
+    cn(
+      'h-8 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-[11px] font-medium border cursor-pointer transition-colors',
+      cinemaMode
+        ? 'bg-[var(--accent-gold)] border-[var(--accent-gold)] text-[#05070B] font-bold'
+        : 'bg-white/[0.04] border-white/15 text-[var(--text-primary)] hover:bg-white/[0.09]'
+    ),
+  bodyGrid: (cinemaMode: boolean) =>
+    cn(
+      'flex-1 min-h-0',
+      cinemaMode
+        ? 'flex flex-col overflow-hidden'
+        : 'grid grid-cols-1 lg:grid-cols-12 overflow-y-auto lg:overflow-hidden'
+    ),
+  courtColumn: (cinemaMode: boolean) =>
+    cinemaMode
+      ? 'flex-1 min-h-0 flex flex-col px-2 pt-1.5 pb-0'
+      : 'lg:col-span-7 px-4 pt-4 pb-0 flex flex-col gap-3 min-h-0 lg:overflow-y-auto border-b lg:border-b-0 lg:border-r border-[var(--border-subtle)]',
+  courtCard: (cinemaMode: boolean) =>
+    cn(
+      'rounded-xl overflow-hidden border border-[var(--border-strong)] bg-[#070A12] w-full shadow-inner flex flex-col',
+      cinemaMode ? 'flex-1 min-h-0' : 'shrink-0'
+    ),
+  commentaryBar: (cinemaMode: boolean, inReplay: boolean, isInjury: boolean) =>
+    cn(
+      'flex items-center justify-between gap-2.5 border-t shrink-0',
+      cinemaMode ? 'px-3 py-1.5' : 'px-3.5 py-2.5',
+      inReplay
+        ? 'bg-[#082F49]/65 border-[#38BDF8]/60'
+        : isInjury
+          ? 'bg-[#3B0D12]/92 border-[#F06060]'
+          : 'bg-[#080B13] border-[var(--border-gold)]/35'
+    ),
+  footerControls: (cinemaMode: boolean) =>
+    cn(
+      'sticky bottom-0 z-20 bg-[#0B101D]/96 backdrop-blur-md border-t border-white/10 shrink-0',
+      cinemaMode ? '-mx-2 px-3 py-1.5 mt-1' : '-mx-4 px-4 pt-2 pb-2.5 mt-auto space-y-1'
+    ),
+};
+
 /**
  * NBA 2K SimCast Live 虚拟播报模拟室（支持常规赛 + 季后赛逐场播报 + 暂停实时重算剩余回合！）
  */
@@ -220,13 +291,19 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
       playoffSeries?.userGamePlan && awayTeam.id === league.userTeamId
         ? applyPlayoffSeriesGamePlan(awayTeam, awayRoster, playoffSeries.userGamePlan)
         : awayTeam;
+    const fixedSeed =
+      typeof window !== 'undefined' &&
+      typeof (window as unknown as { __SIMCAST_FIXED_SEED__?: number }).__SIMCAST_FIXED_SEED__ ===
+        'number'
+        ? (window as unknown as { __SIMCAST_FIXED_SEED__: number }).__SIMCAST_FIXED_SEED__
+        : Date.now() % 100000;
     return simulateFullGame(
       matchup.id,
       effectiveHome,
       effectiveAway,
       homeRoster,
       awayRoster,
-      Date.now() % 100000,
+      fixedSeed,
       undefined,
       league.seasonYear
     );
@@ -268,6 +345,15 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
   const [inspectedMvpCard, setInspectedMvpCard] = useState<UnifiedPlayerCardData | null>(null);
   const [cameraCycleSignal, setCameraCycleSignal] = useState(0);
   const [cinemaMode, setCinemaMode] = useState(false);
+  const handleToggleCinemaMode = useCallback(() => {
+    setCinemaMode((v) => !v);
+  }, []);
+  const handleAuditSeekEvent = useCallback((eventIndex: number) => {
+    setReplayEventIdx(null);
+    setPlaying(false);
+    setCursor(Math.max(0, eventIndex));
+    setRevealedCursor(Math.max(-1, eventIndex - 1));
+  }, []);
   const [tacticToast, setTacticToast] = useState<string | null>(null);
   // 中途退出状态机：未终场时点击关闭或按 Esc 必须暂停并弹出二次确认，彻底杜绝静默丢弃或静默提交！
   const [exitConfirmOpen, setExitConfirmOpen] = useState(false);
@@ -1264,24 +1350,10 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
       (awayTeam.id === league.userTeamId && liveMomentum >= 28));
 
   return (
-    <div
-      className={`fixed inset-0 z-50 bg-[#04060A]/90 backdrop-blur-xl flex items-center justify-center ${
-        cinemaMode ? 'p-1 sm:p-1.5' : 'p-3 lg:p-5'
-      }`}
-    >
-      <div
-        className={`w-full gm-elevated flex flex-col overflow-hidden border border-[var(--border-gold)]/50 transition-[max-width,height] duration-200 ${
-          cinemaMode
-            ? 'max-w-[1480px] h-[calc(100vh-8px)] max-h-[calc(100vh-8px)]'
-            : 'max-w-[1180px] max-h-[94vh]'
-        }`}
-      >
+    <div className={SIMCAST_LAYOUT.backdrop(cinemaMode)} data-testid="simcast-modal">
+      <div className={SIMCAST_LAYOUT.shell(cinemaMode)}>
         {/* 1. ESPN / NBA 2K 直播记分牌顶栏（影院模式下自动收紧高度，让出最大 3D 视口！） */}
-        <header
-          className={`bg-[#090C14]/95 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3 shrink-0 ${
-            cinemaMode ? 'px-3.5 py-1.5' : 'px-5 py-3'
-          }`}
-        >
+        <header className={SIMCAST_LAYOUT.header(cinemaMode)}>
           <div className="flex items-center gap-2 text-xs">
             <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#EB5E5E]/20 border border-[#EB5E5E]/45 text-[#FCA5A5] font-semibold">
               <Radio className="w-3 h-3 animate-pulse" />
@@ -1316,13 +1388,7 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
                 primaryColor={awayTeam.colors.primary}
                 size={cinemaMode ? 'sm' : 'md'}
               />
-              <div
-                className={`font-display font-extrabold tabular-nums text-[var(--text-primary)] text-center ${
-                  cinemaMode ? 'text-2xl w-10' : 'text-4xl w-12'
-                }`}
-              >
-                {displayedAwayScore}
-              </div>
+              <div className={SIMCAST_LAYOUT.score(cinemaMode)}>{displayedAwayScore}</div>
             </div>
 
             <div className="px-3 py-1 rounded-lg bg-[var(--bg-deep)] border border-[var(--border-gold)]/45 text-center min-w-[92px] flex items-center justify-center gap-2">
@@ -1337,13 +1403,7 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
               {!isFinished && (
                 <div
                   title="24 秒 / 前场板 14 秒进攻计时器"
-                  className={`px-1.5 py-0.5 rounded font-display text-base font-extrabold tabular-nums leading-none border ${
-                    liveShotClock <= 3
-                      ? 'bg-[#991B1B]/80 border-[#F43F5E] text-[#FECACA] animate-pulse'
-                      : liveShotClock <= 6
-                        ? 'bg-[#78350F]/60 border-[#F59E0B]/70 text-[#FDE68A]'
-                        : 'bg-black/60 border-white/15 text-[#F8FAFC]'
-                  }`}
+                  className={SIMCAST_LAYOUT.shotClock(liveShotClock)}
                 >
                   {liveShotClock}
                 </div>
@@ -1351,13 +1411,7 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
             </div>
 
             <div className="flex items-center gap-2.5 text-left">
-              <div
-                className={`font-display font-extrabold tabular-nums text-[var(--text-primary)] text-center ${
-                  cinemaMode ? 'text-2xl w-10' : 'text-4xl w-12'
-                }`}
-              >
-                {displayedHomeScore}
-              </div>
+              <div className={SIMCAST_LAYOUT.score(cinemaMode)}>{displayedHomeScore}</div>
               <TeamLogo
                 abbr={homeTeam.abbr}
                 name={homeTeam.name}
@@ -1389,19 +1443,16 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
           <div className="flex items-center gap-1.5">
             <button
               type="button"
+              data-testid="simcast-header-cinema-btn"
               onClick={() => {
                 if (timeoutOpen) {
                   cancelTimeoutDraft();
                   setTimeoutOpen(false);
                 }
-                setCinemaMode((v) => !v);
+                handleToggleCinemaMode();
               }}
               title={cinemaMode ? '退出影院模式，恢复双栏数据台 (F)' : '进入影院模式，放大 3D 赛场舞台 (F)'}
-              className={`h-8 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-[11px] font-medium border cursor-pointer transition-colors ${
-                cinemaMode
-                  ? 'bg-[var(--accent-gold)] border-[var(--accent-gold)] text-[#05070B] font-bold'
-                  : 'bg-white/[0.04] border-white/15 text-[var(--text-primary)] hover:bg-white/[0.09]'
-              }`}
+              className={SIMCAST_LAYOUT.cinemaToggleBtn(cinemaMode)}
             >
               {cinemaMode ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
               <span className="hidden md:inline">{cinemaMode ? '双栏视图' : '影院模式'}</span>
@@ -1457,20 +1508,8 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
         </header>
 
         {/* 2. 主体舞台：标准模式为双栏工作台；影院模式全幅展开 3D 舞台并收起右侧数据栏 */}
-        <div
-          className={`flex-1 min-h-0 ${
-            cinemaMode
-              ? 'flex flex-col overflow-hidden'
-              : 'grid grid-cols-1 lg:grid-cols-12 overflow-y-auto lg:overflow-hidden'
-          }`}
-        >
-          <div
-            className={
-              cinemaMode
-                ? 'flex-1 min-h-0 flex flex-col px-2 pt-1.5 pb-0'
-                : 'lg:col-span-7 px-4 pt-4 pb-0 flex flex-col gap-3 min-h-0 lg:overflow-y-auto border-b lg:border-b-0 lg:border-r border-[var(--border-subtle)]'
-            }
-          >
+        <div className={SIMCAST_LAYOUT.bodyGrid(cinemaMode)}>
+          <div className={SIMCAST_LAYOUT.courtColumn(cinemaMode)}>
             {!cinemaMode && (
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] px-1">
                 <span className="text-[var(--text-secondary)] truncate">
@@ -1494,11 +1533,7 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
             )}
 
             {/* 实时 Three.js 3D 动态赛场播报监视器 + 底部独立解说条（影院模式下 flex-1 吃满全幅高度！） */}
-            <div
-              className={`rounded-xl overflow-hidden border border-[var(--border-strong)] bg-[#070A12] w-full shadow-inner flex flex-col ${
-                cinemaMode ? 'flex-1 min-h-0' : 'shrink-0'
-              }`}
-            >
+            <div className={SIMCAST_LAYOUT.courtCard(cinemaMode)}>
               <div className={cinemaMode ? 'flex-1 min-h-0 w-full' : 'w-full'}>
                 {spatialMatch ? (
                   <SimCastCourt3D
@@ -1529,15 +1564,17 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
                     onShotClockTick={handleShotClockTick}
                     onAuditSample={handleAuditSample}
                     cinemaMode={cinemaMode}
-                    onToggleCinemaMode={() => setCinemaMode((v) => !v)}
+                    onToggleCinemaMode={handleToggleCinemaMode}
+                    onAuditSeekEvent={handleAuditSeekEvent}
                   />
                 ) : (
                   <div
-                    className={`relative w-full bg-[#070A12] flex flex-col items-center justify-center gap-2.5 text-xs ${
+                    className={cn(
+                      'relative w-full bg-[#070A12] flex flex-col items-center justify-center gap-2.5 text-xs',
                       cinemaMode
                         ? 'h-full min-h-[420px]'
                         : 'aspect-[16/9] max-h-[46vh] xl:max-h-[50vh] min-h-[240px]'
-                    }`}
+                    )}
                   >
                     <div className="flex items-center gap-2 font-mono-code tracking-wider text-[var(--accent-gold-hover)]">
                       <span className="w-2 h-2 rounded-full bg-[var(--accent-gold)] animate-pulse" />
@@ -1595,15 +1632,11 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
               )}
 
               <div
-                className={`flex items-center justify-between gap-2.5 border-t shrink-0 ${
-                  cinemaMode ? 'px-3 py-1.5' : 'px-3.5 py-2.5'
-                } ${
-                  replayEventIdx !== null
-                    ? 'bg-[#082F49]/65 border-[#38BDF8]/60'
-                    : isCourtRevealed && courtEvent.type === 'injury'
-                      ? 'bg-[#3B0D12]/92 border-[#F06060]'
-                      : 'bg-[#080B13] border-[var(--border-gold)]/35'
-                }`}
+                className={SIMCAST_LAYOUT.commentaryBar(
+                  cinemaMode,
+                  replayEventIdx !== null,
+                  isCourtRevealed && courtEvent.type === 'injury'
+                )}
               >
                 {(() => {
                   const featuredPlayer = league.players[courtEvent.actorId];
@@ -1987,17 +2020,14 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
               </div>
             )}
 
-            <div
-              className={`sticky bottom-0 z-20 bg-[#0B101D]/96 backdrop-blur-md border-t border-white/10 shrink-0 ${
-                cinemaMode ? '-mx-2 px-3 py-1.5 mt-1' : '-mx-4 px-4 pt-2 pb-2.5 mt-auto space-y-1'
-              }`}
-            >
+            <div className={SIMCAST_LAYOUT.footerControls(cinemaMode)}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
                 {!isFinished ? (
                   <Button
                     variant="gold"
                     size="sm"
+                    data-testid="simcast-play-pause-btn"
                     onClick={() => {
                       if (!playing && timeoutOpen) {
                         cancelTimeoutDraft();

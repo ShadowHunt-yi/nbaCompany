@@ -189,6 +189,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             <Button
               variant="gold"
               size="sm"
+              data-testid="launch-simcast-btn"
               disabled={!canSimRegularGame}
               onClick={() => launchSimCast()}
               title={canSimRegularGame ? '启动下一场 2K 虚拟播报' : '当前不在常规赛或赛程已收官'}

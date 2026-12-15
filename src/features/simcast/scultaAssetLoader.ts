@@ -380,8 +380,9 @@ export function instantiateModularTorso(
   const trimMat = getSharedMat(`torso-trim-${trimColor.getHexString()}-${pbr ? 1 : 0}`, () =>
     new THREE.MeshStandardMaterial({
       color: trimColor.clone(),
-      roughness: 0.48,
-      metalness: 0.12,
+      roughness: 0.76,
+      metalness: 0.02,
+      envMapIntensity: 0.32,
       normalMap: pbr?.knitNormal ?? null,
       normalScale: new THREE.Vector2(0.48, 0.48),
       roughnessMap: pbr?.knitRoughness ?? null,

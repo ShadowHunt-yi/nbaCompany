@@ -394,35 +394,44 @@ export function buildArticulatedRig(
 
   const skinMat = new THREE.MeshStandardMaterial({
     color: skinHex,
-    roughness: 0.52,
-    metalness: 0.05,
+    roughness: 0.68,
+    metalness: 0.01,
+    envMapIntensity: 0.34,
   });
   const faceMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    roughness: 0.5,
-    metalness: 0.04,
+    roughness: 0.66,
+    metalness: 0.01,
+    envMapIntensity: 0.3,
   });
   const shortsMat = new THREE.MeshStandardMaterial({
     color: primaryColor.clone().multiplyScalar(0.58),
-    roughness: 0.52,
-    metalness: 0.12,
+    roughness: 0.78,
+    metalness: 0.02,
+    envMapIntensity: 0.3,
   });
-  const sockMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.65 });
+  const sockMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.82, metalness: 0.01 });
   const shoeMat = new THREE.MeshStandardMaterial({
     color: teamSide === 'home' ? secondaryColor : primaryColor,
-    roughness: 0.34,
-    metalness: 0.26,
+    roughness: 0.42,
+    metalness: 0.16,
   });
-  const soleMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.45 });
+  const soleMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.62 });
   const sleeveMat = new THREE.MeshStandardMaterial({
     color: teamSide === 'home' ? 0xf8fafc : 0x111827,
-    roughness: 0.48,
+    roughness: 0.74,
+    metalness: 0.02,
   });
   const tightsMat = new THREE.MeshStandardMaterial({
     color: teamSide === 'home' ? 0xf1f5f9 : 0x0f172a,
-    roughness: 0.55,
+    roughness: 0.76,
+    metalness: 0.02,
   });
-  const headbandMat = new THREE.MeshStandardMaterial({ color: secondaryColor, roughness: 0.45 });
+  const headbandMat = new THREE.MeshStandardMaterial({
+    color: secondaryColor,
+    roughness: 0.76,
+    metalness: 0.01,
+  });
 
   // 1. 骨盆球裤槽位（支持 1980s 超短裤 / 2000s 宽大长裤 / 现代修身短裤！）
   const shortsSlot = new THREE.Group();
@@ -520,10 +529,11 @@ export function buildArticulatedRig(
   const torsoSlot = new THREE.Group();
   const torsoMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    metalness: 0.1,
-    roughness: 0.46,
+    metalness: 0.02,
+    roughness: 0.78,
+    envMapIntensity: 0.34,
     emissive: primaryColor,
-    emissiveIntensity: 0.1,
+    emissiveIntensity: 0.03,
   });
   const torso = new THREE.Mesh(geos.torso, torsoMat);
   torso.position.y = 0.08;

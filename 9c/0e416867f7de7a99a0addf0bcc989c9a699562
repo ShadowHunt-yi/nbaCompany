@@ -1,0 +1,16 @@
+scripts/visual_regression_audit.mjs
+  h_6984196a933a03 318,321,325-337,370,375,377,468-476
+src/features/simcast/SimCastCourt3D.tsx
+  h_6984196a933a03 466,2407-2409,2414-2417,2515,2523,2528,2537,2541
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "9c0e416867f7de7a99a0addf0bcc989c9a699562",
+  "prompts": {},
+  "humans": {
+    "h_6984196a933a03": {
+      "author": "qiyi <1724747604@qq.com>"
+    }
+  }
+}

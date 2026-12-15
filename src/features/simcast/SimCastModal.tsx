@@ -14,6 +14,8 @@ import {
   FastForward,
   Flame,
   LogOut,
+  Maximize2,
+  Minimize2,
   Pause,
   Play,
   Radio,
@@ -265,6 +267,7 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
   const [finalPossessionDone, setFinalPossessionDone] = useState(false);
   const [inspectedMvpCard, setInspectedMvpCard] = useState<UnifiedPlayerCardData | null>(null);
   const [cameraCycleSignal, setCameraCycleSignal] = useState(0);
+  const [cinemaMode, setCinemaMode] = useState(false);
   const [tacticToast, setTacticToast] = useState<string | null>(null);
   // 中途退出状态机：未终场时点击关闭或按 Esc 必须暂停并弹出二次确认，彻底杜绝静默丢弃或静默提交！
   const [exitConfirmOpen, setExitConfirmOpen] = useState(false);
@@ -960,6 +963,8 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
         setSpeedIdx(Number(e.key) - 1);
       } else if (e.key === 'c' || e.key === 'C') {
         setCameraCycleSignal((n) => n + 1);
+      } else if (e.key === 'f' || e.key === 'F') {
+        setCinemaMode((v) => !v);
       } else if (e.key === 'm' || e.key === 'M') {
         handleToggleMute();
       } else if (e.key === 'r' || e.key === 'R') {
@@ -1259,10 +1264,24 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
       (awayTeam.id === league.userTeamId && liveMomentum >= 28));
 
   return (
-    <div className="fixed inset-0 z-50 bg-[#04060A]/88 backdrop-blur-xl flex items-center justify-center p-3 lg:p-5">
-      <div className="w-full max-w-[1180px] max-h-[94vh] gm-elevated flex flex-col overflow-hidden border border-[var(--border-gold)]/50">
-        {/* 1. ESPN / NBA 2K 直播记分牌顶栏 */}
-        <header className="px-5 py-3 bg-[#090C14]/95 border-b border-[var(--border-subtle)] flex items-center justify-between gap-4 shrink-0">
+    <div
+      className={`fixed inset-0 z-50 bg-[#04060A]/90 backdrop-blur-xl flex items-center justify-center ${
+        cinemaMode ? 'p-1 sm:p-1.5' : 'p-3 lg:p-5'
+      }`}
+    >
+      <div
+        className={`w-full gm-elevated flex flex-col overflow-hidden border border-[var(--border-gold)]/50 transition-[max-width,height] duration-200 ${
+          cinemaMode
+            ? 'max-w-[1480px] h-[calc(100vh-8px)] max-h-[calc(100vh-8px)]'
+            : 'max-w-[1180px] max-h-[94vh]'
+        }`}
+      >
+        {/* 1. ESPN / NBA 2K 直播记分牌顶栏（影院模式下自动收紧高度，让出最大 3D 视口！） */}
+        <header
+          className={`bg-[#090C14]/95 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3 shrink-0 ${
+            cinemaMode ? 'px-3.5 py-1.5' : 'px-5 py-3'
+          }`}
+        >
           <div className="flex items-center gap-2 text-xs">
             <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#EB5E5E]/20 border border-[#EB5E5E]/45 text-[#FCA5A5] font-semibold">
               <Radio className="w-3 h-3 animate-pulse" />
@@ -1277,27 +1296,38 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
                   {awayTeam.city}
                   {awayTeam.name}
                 </div>
-                <div className="text-[10px] text-[var(--text-muted)] flex items-center justify-end gap-1.5">
-                  <span>客队 · {awayTeam.wins}-{awayTeam.losses}</span>
-                  <span className="font-mono-code text-[9px] text-[var(--text-secondary)]">
-                    犯规 {liveAwayFouls}
-                  </span>
-                  {liveAwayBonus && (
-                    <span className="px-1 rounded bg-[#EAB33D]/25 border border-[#EAB33D]/60 text-[#FEF08A] font-mono-code font-bold text-[9px]">
-                      BONUS
+                {!cinemaMode && (
+                  <div className="text-[10px] text-[var(--text-muted)] flex items-center justify-end gap-1.5">
+                    <span>客队 · {awayTeam.wins}-{awayTeam.losses}</span>
+                    <span className="font-mono-code text-[9px] text-[var(--text-secondary)]">
+                      犯规 {liveAwayFouls}
                     </span>
-                  )}
-                </div>
+                    {liveAwayBonus && (
+                      <span className="px-1 rounded bg-[#EAB33D]/25 border border-[#EAB33D]/60 text-[#FEF08A] font-mono-code font-bold text-[9px]">
+                        BONUS
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
-              <TeamLogo abbr={awayTeam.abbr} name={awayTeam.name} primaryColor={awayTeam.colors.primary} size="md" />
-              <div className="font-display text-4xl font-extrabold tabular-nums text-[var(--text-primary)] w-12 text-center">
+              <TeamLogo
+                abbr={awayTeam.abbr}
+                name={awayTeam.name}
+                primaryColor={awayTeam.colors.primary}
+                size={cinemaMode ? 'sm' : 'md'}
+              />
+              <div
+                className={`font-display font-extrabold tabular-nums text-[var(--text-primary)] text-center ${
+                  cinemaMode ? 'text-2xl w-10' : 'text-4xl w-12'
+                }`}
+              >
                 {displayedAwayScore}
               </div>
             </div>
 
-            <div className="px-3 py-1 rounded-lg bg-[var(--bg-deep)] border border-[var(--border-gold)]/45 text-center min-w-[98px] flex items-center justify-center gap-2.5">
+            <div className="px-3 py-1 rounded-lg bg-[var(--bg-deep)] border border-[var(--border-gold)]/45 text-center min-w-[92px] flex items-center justify-center gap-2">
               <div>
-                <div className="font-display text-sm font-bold text-[var(--accent-gold)] leading-tight">
+                <div className="font-display text-xs font-bold text-[var(--accent-gold)] leading-tight">
                   {isFinished ? 'FINAL' : quarterLabel}
                 </div>
                 <div className="font-mono-code text-xs text-[var(--text-primary)] tabular-nums">
@@ -1307,7 +1337,7 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
               {!isFinished && (
                 <div
                   title="24 秒 / 前场板 14 秒进攻计时器"
-                  className={`px-1.5 py-0.5 rounded font-display text-lg font-extrabold tabular-nums leading-none border ${
+                  className={`px-1.5 py-0.5 rounded font-display text-base font-extrabold tabular-nums leading-none border ${
                     liveShotClock <= 3
                       ? 'bg-[#991B1B]/80 border-[#F43F5E] text-[#FECACA] animate-pulse'
                       : liveShotClock <= 6
@@ -1321,31 +1351,61 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
             </div>
 
             <div className="flex items-center gap-2.5 text-left">
-              <div className="font-display text-4xl font-extrabold tabular-nums text-[var(--text-primary)] w-12 text-center">
+              <div
+                className={`font-display font-extrabold tabular-nums text-[var(--text-primary)] text-center ${
+                  cinemaMode ? 'text-2xl w-10' : 'text-4xl w-12'
+                }`}
+              >
                 {displayedHomeScore}
               </div>
-              <TeamLogo abbr={homeTeam.abbr} name={homeTeam.name} primaryColor={homeTeam.colors.primary} size="md" />
+              <TeamLogo
+                abbr={homeTeam.abbr}
+                name={homeTeam.name}
+                primaryColor={homeTeam.colors.primary}
+                size={cinemaMode ? 'sm' : 'md'}
+              />
               <div>
                 <div className="text-xs font-semibold text-[var(--text-primary)]">
                   {homeTeam.city}
                   {homeTeam.name}
                 </div>
-                <div className="text-[10px] text-[var(--text-muted)] flex items-center gap-1.5">
-                  <span>主队 · {homeTeam.wins}-{homeTeam.losses}</span>
-                  <span className="font-mono-code text-[9px] text-[var(--text-secondary)]">
-                    犯规 {liveHomeFouls}
-                  </span>
-                  {liveHomeBonus && (
-                    <span className="px-1 rounded bg-[#EAB33D]/25 border border-[#EAB33D]/60 text-[#FEF08A] font-mono-code font-bold text-[9px]">
-                      BONUS
+                {!cinemaMode && (
+                  <div className="text-[10px] text-[var(--text-muted)] flex items-center gap-1.5">
+                    <span>主队 · {homeTeam.wins}-{homeTeam.losses}</span>
+                    <span className="font-mono-code text-[9px] text-[var(--text-secondary)]">
+                      犯规 {liveHomeFouls}
                     </span>
-                  )}
-                </div>
+                    {liveHomeBonus && (
+                      <span className="px-1 rounded bg-[#EAB33D]/25 border border-[#EAB33D]/60 text-[#FEF08A] font-mono-code font-bold text-[9px]">
+                        BONUS
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           </div>
 
           <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                if (timeoutOpen) {
+                  cancelTimeoutDraft();
+                  setTimeoutOpen(false);
+                }
+                setCinemaMode((v) => !v);
+              }}
+              title={cinemaMode ? '退出影院模式，恢复双栏数据台 (F)' : '进入影院模式，放大 3D 赛场舞台 (F)'}
+              className={`h-8 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-[11px] font-medium border cursor-pointer transition-colors ${
+                cinemaMode
+                  ? 'bg-[var(--accent-gold)] border-[var(--accent-gold)] text-[#05070B] font-bold'
+                  : 'bg-white/[0.04] border-white/15 text-[var(--text-primary)] hover:bg-white/[0.09]'
+              }`}
+            >
+              {cinemaMode ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+              <span className="hidden md:inline">{cinemaMode ? '双栏视图' : '影院模式'}</span>
+            </button>
             {(() => {
               const totalAuditAnoms =
                 (simAuditBaseline?.summary.simAnomalies ?? 0) +
@@ -1396,116 +1456,148 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
           </div>
         </header>
 
-        {/* 2. 主体双栏 */}
-        <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 overflow-y-auto lg:overflow-hidden">
-          <div className="lg:col-span-7 px-4 pt-4 pb-0 flex flex-col gap-3 min-h-0 lg:overflow-y-auto border-b lg:border-b-0 lg:border-r border-[var(--border-subtle)]">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] px-1">
-              <span className="text-[var(--text-secondary)] truncate">
-                战术博弈：<strong className="text-[var(--accent-gold-hover)]">{simulation.matchupSummary}</strong>
-              </span>
-              <div className="flex items-center gap-3 font-mono-code shrink-0 tabular-nums">
-                <span className={currentEvent.awayAvgStamina < 58 ? 'text-[#F06060]' : 'text-[#3FD085]'}>
-                  {awayTeam.abbr}体能 {currentEvent.awayAvgStamina}%
+        {/* 2. 主体舞台：标准模式为双栏工作台；影院模式全幅展开 3D 舞台并收起右侧数据栏 */}
+        <div
+          className={`flex-1 min-h-0 ${
+            cinemaMode
+              ? 'flex flex-col overflow-hidden'
+              : 'grid grid-cols-1 lg:grid-cols-12 overflow-y-auto lg:overflow-hidden'
+          }`}
+        >
+          <div
+            className={
+              cinemaMode
+                ? 'flex-1 min-h-0 flex flex-col px-2 pt-1.5 pb-0'
+                : 'lg:col-span-7 px-4 pt-4 pb-0 flex flex-col gap-3 min-h-0 lg:overflow-y-auto border-b lg:border-b-0 lg:border-r border-[var(--border-subtle)]'
+            }
+          >
+            {!cinemaMode && (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] px-1">
+                <span className="text-[var(--text-secondary)] truncate">
+                  战术博弈：<strong className="text-[var(--accent-gold-hover)]">{simulation.matchupSummary}</strong>
                 </span>
-                <span className={currentEvent.homeAvgStamina < 58 ? 'text-[#F06060]' : 'text-[#3FD085]'}>
-                  {homeTeam.abbr}体能 {currentEvent.homeAvgStamina}%
-                </span>
+                <div className="flex items-center gap-3 font-mono-code shrink-0 tabular-nums">
+                  <span className={currentEvent.awayAvgStamina < 58 ? 'text-[#F06060]' : 'text-[#3FD085]'}>
+                    {awayTeam.abbr}体能 {currentEvent.awayAvgStamina}%
+                  </span>
+                  <span className={currentEvent.homeAvgStamina < 58 ? 'text-[#F06060]' : 'text-[#3FD085]'}>
+                    {homeTeam.abbr}体能 {currentEvent.homeAvgStamina}%
+                  </span>
+                </div>
               </div>
-            </div>
+            )}
 
-            {tacticToast && (
+            {tacticToast && !cinemaMode && (
               <div className="rounded-lg bg-[#3FD085]/15 border border-[#3FD085]/40 px-3 py-1.5 text-xs text-[#A7F3D0]">
                 {tacticToast}
               </div>
             )}
 
-            {/* 实时 Three.js 3D 动态赛场播报监视器 + 底部独立解说条（绝不遮挡底线球员、暂停板展开时不挤压画布！） */}
-            <div className="shrink-0 rounded-xl overflow-hidden border border-[var(--border-strong)] bg-[#070A12] w-full shadow-inner flex flex-col">
-              {spatialMatch ? (
-                <SimCastCourt3D
-                  event={courtEvent}
-                  spatialPossession={spatialMatch.possessions[courtEvent.index]}
-                  homeTeam={homeTeam}
-                  awayTeam={awayTeam}
-                  seasonYear={league.seasonYear}
-                  playing={
-                    playing &&
-                    !exitConfirmOpen &&
-                    !auditDrawerOpen &&
-                    (replayEventIdx !== null || !isFinished)
-                  }
-                  timeScale={replayEventIdx !== null ? 0.85 : SPEED_OPTIONS[speedIdx].scale}
-                  awayGrade={simulation.awayTacticsReport.overallGrade}
-                  homeGrade={simulation.homeTacticsReport.overallGrade}
-                  replayMode={replayEventIdx !== null}
-                  replayNonce={replayNonce}
-                  onExitReplay={handleExitReplay}
-                  cameraCycleSignal={cameraCycleSignal}
-                  isRevealed={isCourtRevealed}
-                  onPlayImpact={handlePlayImpact}
-                  onFoulWhistle={handleFoulWhistle}
-                  onFreeThrowShot={handleFreeThrowShot}
-                  onAnkleBreak={handleAnkleBreak}
-                  onPossessionComplete={handlePossessionComplete}
-                  onShotClockTick={handleShotClockTick}
-                  onAuditSample={handleAuditSample}
-                />
-              ) : (
-                <div className="relative w-full aspect-[16/9] max-h-[42vh] xl:max-h-[46vh] min-h-[240px] bg-[#070A12] flex flex-col items-center justify-center gap-2.5 text-xs">
-                  <div className="flex items-center gap-2 font-mono-code tracking-wider text-[var(--accent-gold-hover)]">
-                    <span className="w-2 h-2 rounded-full bg-[var(--accent-gold)] animate-pulse" />
-                    <span>INITIALIZING RAPIER3D 72Hz & 24Hz SPATIAL TIMELINE...</span>
-                  </div>
-                  <div className="text-[11px] text-[var(--text-muted)]">
-                    正在预热刚体物理与 3D 球场资产，即将切入直播信号
-                  </div>
-                </div>
-              )}
-
-              {/* Hawkes 互激势头拔河条 + 连续攻击波 + NBA 2K27 Active Takeover 统治状态条 */}
-              <div className="px-3 py-1.5 bg-[#0A0E18] border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-[10px]">
-                <div className="flex items-center gap-2 min-w-0 flex-1">
-                  <span className="font-mono-code text-[var(--text-muted)] shrink-0">
-                    {awayTeam.abbr}
-                  </span>
-                  <div className="relative h-2 flex-1 max-w-[190px] rounded-full bg-white/10 overflow-hidden">
-                    <div className="absolute left-1/2 top-0 bottom-0 w-px bg-white/30 z-10" />
-                    <div
-                      className="absolute top-0 bottom-0 transition-all duration-300"
-                      style={{
-                        left: liveMomentum >= 0 ? '50%' : `${50 + liveMomentum / 2}%`,
-                        width: `${Math.abs(liveMomentum) / 2}%`,
-                        backgroundColor:
-                          liveMomentum >= 0 ? homeTeam.colors.primary : awayTeam.colors.primary,
-                      }}
-                    />
-                  </div>
-                  <span className="font-mono-code text-[var(--text-muted)] shrink-0">
-                    {homeTeam.abbr}
-                  </span>
-                  {liveRunPoints >= 6 && liveRunTeamId && (
-                    <span className="px-1.5 py-0.5 rounded bg-[#991B1B]/65 border border-[#F43F5E]/60 text-[#FECACA] font-bold font-mono-code shrink-0">
-                      🔥 {league.teams[liveRunTeamId]?.abbr} {liveRunPoints}-0 RUN
-                    </span>
-                  )}
-                </div>
-
-                {liveTakeovers.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1 shrink-0">
-                    {liveTakeovers.slice(0, 2).map((tk) => (
-                      <span
-                        key={tk.playerId}
-                        className="px-1.5 py-0.5 rounded-full bg-[#991B1B]/80 border border-[#F43F5E] text-[#FECACA] font-semibold"
-                      >
-                        🔥 {tk.name} · {tk.label} ({tk.remaining})
-                      </span>
-                    ))}
+            {/* 实时 Three.js 3D 动态赛场播报监视器 + 底部独立解说条（影院模式下 flex-1 吃满全幅高度！） */}
+            <div
+              className={`rounded-xl overflow-hidden border border-[var(--border-strong)] bg-[#070A12] w-full shadow-inner flex flex-col ${
+                cinemaMode ? 'flex-1 min-h-0' : 'shrink-0'
+              }`}
+            >
+              <div className={cinemaMode ? 'flex-1 min-h-0 w-full' : 'w-full'}>
+                {spatialMatch ? (
+                  <SimCastCourt3D
+                    event={courtEvent}
+                    spatialPossession={spatialMatch.possessions[courtEvent.index]}
+                    homeTeam={homeTeam}
+                    awayTeam={awayTeam}
+                    seasonYear={league.seasonYear}
+                    playing={
+                      playing &&
+                      !exitConfirmOpen &&
+                      !auditDrawerOpen &&
+                      (replayEventIdx !== null || !isFinished)
+                    }
+                    timeScale={replayEventIdx !== null ? 0.85 : SPEED_OPTIONS[speedIdx].scale}
+                    awayGrade={simulation.awayTacticsReport.overallGrade}
+                    homeGrade={simulation.homeTacticsReport.overallGrade}
+                    replayMode={replayEventIdx !== null}
+                    replayNonce={replayNonce}
+                    onExitReplay={handleExitReplay}
+                    cameraCycleSignal={cameraCycleSignal}
+                    isRevealed={isCourtRevealed}
+                    onPlayImpact={handlePlayImpact}
+                    onFoulWhistle={handleFoulWhistle}
+                    onFreeThrowShot={handleFreeThrowShot}
+                    onAnkleBreak={handleAnkleBreak}
+                    onPossessionComplete={handlePossessionComplete}
+                    onShotClockTick={handleShotClockTick}
+                    onAuditSample={handleAuditSample}
+                    cinemaMode={cinemaMode}
+                    onToggleCinemaMode={() => setCinemaMode((v) => !v)}
+                  />
+                ) : (
+                  <div
+                    className={`relative w-full bg-[#070A12] flex flex-col items-center justify-center gap-2.5 text-xs ${
+                      cinemaMode
+                        ? 'h-full min-h-[420px]'
+                        : 'aspect-[16/9] max-h-[46vh] xl:max-h-[50vh] min-h-[240px]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 font-mono-code tracking-wider text-[var(--accent-gold-hover)]">
+                      <span className="w-2 h-2 rounded-full bg-[var(--accent-gold)] animate-pulse" />
+                      <span>INITIALIZING RAPIER3D 72Hz & 24Hz SPATIAL TIMELINE...</span>
+                    </div>
+                    <div className="text-[11px] text-[var(--text-muted)]">
+                      正在预热刚体物理与 3D 球场资产，即将切入直播信号
+                    </div>
                   </div>
                 )}
               </div>
 
+              {/* Hawkes 互激势头拔河条（影院模式下折叠，保持画面占屏率优先） */}
+              {!cinemaMode && (
+                <div className="px-3 py-1.5 bg-[#0A0E18] border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                    <span className="font-mono-code text-[var(--text-muted)] shrink-0">
+                      {awayTeam.abbr}
+                    </span>
+                    <div className="relative h-2 flex-1 max-w-[190px] rounded-full bg-white/10 overflow-hidden">
+                      <div className="absolute left-1/2 top-0 bottom-0 w-px bg-white/30 z-10" />
+                      <div
+                        className="absolute top-0 bottom-0 transition-all duration-300"
+                        style={{
+                          left: liveMomentum >= 0 ? '50%' : `${50 + liveMomentum / 2}%`,
+                          width: `${Math.abs(liveMomentum) / 2}%`,
+                          backgroundColor:
+                            liveMomentum >= 0 ? homeTeam.colors.primary : awayTeam.colors.primary,
+                        }}
+                      />
+                    </div>
+                    <span className="font-mono-code text-[var(--text-muted)] shrink-0">
+                      {homeTeam.abbr}
+                    </span>
+                    {liveRunPoints >= 6 && liveRunTeamId && (
+                      <span className="px-1.5 py-0.5 rounded bg-[#991B1B]/65 border border-[#F43F5E]/60 text-[#FECACA] font-bold font-mono-code shrink-0">
+                        🔥 {league.teams[liveRunTeamId]?.abbr} {liveRunPoints}-0 RUN
+                      </span>
+                    )}
+                  </div>
+
+                  {liveTakeovers.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1 shrink-0">
+                      {liveTakeovers.slice(0, 2).map((tk) => (
+                        <span
+                          key={tk.playerId}
+                          className="px-1.5 py-0.5 rounded-full bg-[#991B1B]/80 border border-[#F43F5E] text-[#FECACA] font-semibold"
+                        >
+                          🔥 {tk.name} · {tk.label} ({tk.remaining})
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div
-                className={`px-3.5 py-2.5 flex items-center justify-between gap-2.5 border-t ${
+                className={`flex items-center justify-between gap-2.5 border-t shrink-0 ${
+                  cinemaMode ? 'px-3 py-1.5' : 'px-3.5 py-2.5'
+                } ${
                   replayEventIdx !== null
                     ? 'bg-[#082F49]/65 border-[#38BDF8]/60'
                     : isCourtRevealed && courtEvent.type === 'injury'
@@ -1565,8 +1657,8 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
                 </div>
               </div>
 
-              {/* 实时场上 5v5 轮换阵容条（回放态同步展示该回放回合场上 5v5，与 3D 球衣号码一一对应！） */}
-              {(() => {
+              {/* 实时场上 5v5 轮换阵容条（影院模式下折叠让位给全幅 3D 舞台） */}
+              {!cinemaMode && (() => {
                 const activeSubs = courtEvent.substitutions ?? [];
                 const justSubbedInIds = new Set(activeSubs.map((s) => s.inPlayer.id));
                 const awayFive = courtEvent.awayOnCourt ?? [];
@@ -1696,7 +1788,8 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
               })()}
             </div>
 
-            <div className="rounded-lg bg-[var(--bg-deep)]/85 border border-[var(--border-subtle)] p-2.5">
+            {!cinemaMode && (
+              <div className="rounded-lg bg-[var(--bg-deep)]/85 border border-[var(--border-subtle)] p-2.5">
               <div className="flex items-center justify-between text-[11px] mb-1">
                 <span className="text-[var(--text-secondary)]">实时胜率动量（主队 {homeTeam.name}）</span>
                 <span className="font-display text-sm font-bold text-[var(--accent-gold)] tabular-nums">
@@ -1721,6 +1814,7 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
                 </ResponsiveContainer>
               </div>
             </div>
+            )}
 
             {/* 临场暂停实时改战术 + 重算剩余回合 */}
             {timeoutOpen && userInGame && !isFinished && (
@@ -1893,7 +1987,11 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
               </div>
             )}
 
-            <div className="sticky bottom-0 z-20 -mx-4 px-4 pt-2 pb-2.5 mt-auto bg-[#0B101D]/96 backdrop-blur-md border-t border-white/10 space-y-1">
+            <div
+              className={`sticky bottom-0 z-20 bg-[#0B101D]/96 backdrop-blur-md border-t border-white/10 shrink-0 ${
+                cinemaMode ? '-mx-2 px-3 py-1.5 mt-1' : '-mx-4 px-4 pt-2 pb-2.5 mt-auto space-y-1'
+              }`}
+            >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1.5">
                 {!isFinished ? (
@@ -1928,6 +2026,7 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
                         cancelTimeoutDraft();
                         setTimeoutOpen(false);
                       } else {
+                        setCinemaMode(false);
                         setReplayEventIdx(null);
                         const freshTeam = useGameStore.getState().league.teams[league.userTeamId];
                         if (freshTeam) {
@@ -2016,13 +2115,16 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
                 )}
               </div>
             </div>
-            <div className="text-[10px] text-[var(--text-muted)] px-1 flex flex-wrap items-center justify-between gap-2">
-              <span>快捷键：空格暂停 · 1-4 倍速 · C 切机位 · R 即时回放 · M 静音</span>
-              <span>点击右侧播报流 / 投篮热区点均可 3D 慢镜回放</span>
-            </div>
+            {!cinemaMode && (
+              <div className="text-[10px] text-[var(--text-muted)] px-1 flex flex-wrap items-center justify-between gap-2">
+                <span>快捷键：空格暂停 · 1-4 倍速 · C 切机位 · F 影院模式 · R 即时回放 · M 静音</span>
+                <span>点击右侧播报流 / 投篮热区点均可 3D 慢镜回放</span>
+              </div>
+            )}
             </div>
           </div>
 
+          {!cinemaMode && (
           <div className="lg:col-span-5 p-4 flex flex-col gap-3 min-h-0 overflow-y-auto">
             {isFinished && (() => {
               const mvpPlayer = league.players[simulation.mvp.playerId];
@@ -2482,6 +2584,7 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
               )}
             </div>
           </div>
+          )}
         </div>
       </div>
 

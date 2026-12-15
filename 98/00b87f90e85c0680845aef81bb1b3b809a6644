@@ -1,0 +1,14 @@
+src/utils/cn.ts
+  h_6984196a933a03 1-15
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "9800b87f90e85c0680845aef81bb1b3b809a6644",
+  "prompts": {},
+  "humans": {
+    "h_6984196a933a03": {
+      "author": "qiyi <1724747604@qq.com>"
+    }
+  }
+}

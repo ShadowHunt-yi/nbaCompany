@@ -1,0 +1,16 @@
+package.json
+  h_6984196a933a03 12
+scripts/visual_regression_audit.mjs
+  h_6984196a933a03 1-156
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "32a234d9afdaf2f9fe486cb45291155dd10907c4",
+  "prompts": {},
+  "humans": {
+    "h_6984196a933a03": {
+      "author": "qiyi <1724747604@qq.com>"
+    }
+  }
+}

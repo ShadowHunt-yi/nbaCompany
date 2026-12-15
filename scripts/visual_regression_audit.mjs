@@ -112,22 +112,38 @@ async function startTempServer(useDevServer, port = 4179) {
   if (!useDevServer && basePath !== '/') {
     viteEnv.VITE_BASE_PATH = basePath;
   }
-  const viteCmd = useDevServer
-    ? ['vite', '--port', String(port), '--strictPort']
-    : ['vite', 'preview', '--port', String(port), '--strictPort'];
-  const child = spawn('npx', viteCmd, {
-    stdio: 'pipe',
+  const viteBin = path.resolve('node_modules/vite/bin/vite.js');
+  const viteArgs = useDevServer
+    ? [viteBin, '--port', String(port), '--strictPort']
+    : [viteBin, 'preview', '--port', String(port), '--strictPort'];
+  const child = spawn(process.execPath, viteArgs, {
+    stdio: 'ignore',
     env: viteEnv,
   });
+  child.unref();
   const targetUrl = `http://localhost:${port}${basePath}`;
   for (let i = 0; i < 48; i++) {
     if (await isUrlReachable(targetUrl)) {
-      return { url: targetUrl, stop: () => child.kill('SIGTERM') };
+      console.log(`[visual-audit] preview server ready: ${targetUrl}`);
+      return {
+        url: targetUrl,
+        stop: () => {
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // ignore
+          }
+        },
+      };
     }
     await new Promise((r) => setTimeout(r, 250));
   }
-  child.kill('SIGTERM');
-  throw new Error(`Failed to start temporary server (${viteCmd.join(' ')}) on ${targetUrl}`);
+  try {
+    child.kill('SIGKILL');
+  } catch {
+    // ignore
+  }
+  throw new Error(`Failed to start temporary server (${viteArgs.join(' ')}) on ${targetUrl}`);
 }
 
 async function computePngDiffInPage(page, baseBuf, curBuf, channelTolerance = 18) {
@@ -484,7 +500,9 @@ async function main() {
         2
       )
     );
-    if (!summary.passed) process.exit(1);
+    await browser.close();
+    tempServer?.stop();
+    process.exit(summary.passed ? 0 : 1);
   } catch (err) {
     // 异常退出时务必落盘错误截图与诊断 JSON，确保 CI Artifact 始终有迹可循
     if (page) {
@@ -507,10 +525,9 @@ async function main() {
         'utf8'
       )
       .catch(() => {});
-    throw err;
-  } finally {
-    await browser.close();
+    await browser.close().catch(() => {});
     tempServer?.stop();
+    throw err;
   }
 }
 

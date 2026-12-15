@@ -53,6 +53,7 @@ jobs:
         run: npx playwright-core install chromium --with-deps
 
       - name: Run 3D SimCast visual regression audit
+        timeout-minutes: 8
         env:
           VITE_BASE_PATH: ${{ steps.pages.outputs.base_path }}/
         run: npm run audit:visual -- --auto-server --ci-software-gl

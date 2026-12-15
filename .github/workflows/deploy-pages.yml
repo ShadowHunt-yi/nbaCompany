@@ -49,6 +49,19 @@ jobs:
           VITE_BASE_PATH: ${{ steps.pages.outputs.base_path }}/
         run: npm run build
 
+      - name: Install Chromium for visual regression audit
+        run: npx playwright-core install chromium --with-deps
+
+      - name: Run 3D SimCast visual regression audit
+        run: npm run audit:visual -- --auto-server --ci-software-gl
+
+      - name: Upload visual audit diffs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: simcast-visual-audit
+          path: tmp/simcast-visual-audit
+
       - name: Add SPA 404 fallback & disable Jekyll
         run: |
           cp dist/index.html dist/404.html

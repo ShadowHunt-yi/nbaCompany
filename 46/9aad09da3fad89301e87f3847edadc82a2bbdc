@@ -1,0 +1,16 @@
+src/features/simcast/proceduralAnimEngine.ts
+  h_6984196a933a03 397-399,403-405,409-411,413,416-417,419,422-423,427-433,532-534,536
+src/features/simcast/scultaAssetLoader.ts
+  h_6984196a933a03 383-385
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "469aad09da3fad89301e87f3847edadc82a2bbdc",
+  "prompts": {},
+  "humans": {
+    "h_6984196a933a03": {
+      "author": "qiyi <1724747604@qq.com>"
+    }
+  }
+}

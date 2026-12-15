@@ -1,0 +1,14 @@
+src/features/simcast/SimCastModal.tsx
+  h_6984196a933a03 202-300,1569,1584,1859,1871,2036,2055,2067-2070,2166,2334,2336,2362,2369,2460,2515,2565,2607,2609,2638
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "2c995d2c784dbb9e30f5073d6996b395b9ea4fb9",
+  "prompts": {},
+  "humans": {
+    "h_6984196a933a03": {
+      "author": "qiyi <1724747604@qq.com>"
+    }
+  }
+}

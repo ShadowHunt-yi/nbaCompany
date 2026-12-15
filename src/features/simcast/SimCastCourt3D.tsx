@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { Camera, Maximize2, Minimize2, Sparkles } from 'lucide-react';
+import { Camera, Lock, Maximize2, Minimize2, Sparkles, Unlock } from 'lucide-react';
+import { cn } from '@/utils/cn';
 import type { Team } from '@/domain';
 import type { SimPlayCall, SimPossessionEvent } from '@/engine/simEngine';
 import {
@@ -164,6 +165,8 @@ interface SimCastCourt3DProps {
   cinemaMode?: boolean;
   /** 切换影院模式回调 */
   onToggleCinemaMode?: () => void;
+  /** 视觉回归审计专用：切回指定回合索引以便冻结复现同一帧 */
+  onAuditSeekEvent?: (eventIndex: number) => void;
 }
 
 const PLAY_CALL_LABELS: Record<SimPlayCall, string> = {
@@ -180,6 +183,45 @@ const PLAY_CALL_LABELS: Record<SimPlayCall, string> = {
 interface BroadcastCallout {
   text: string;
   tone: 'gold' | 'green' | 'red' | 'cyan' | 'orange' | 'purple';
+}
+
+export interface SimCastAuditControlApi {
+  setCameraMode: (mode: SimCameraMode) => void;
+  setQualityTier: (tier: SimQualityTier, auto?: boolean) => void;
+  freezeAtSec: (sec: number) => void;
+  unfreeze: () => void;
+  setCinemaMode?: (enabled: boolean) => void;
+  seekEventIndex?: (eventIndex: number) => void;
+}
+
+declare global {
+  interface Window {
+    __SIMCAST_AUDIT_CONTROL__?: SimCastAuditControlApi;
+  }
+}
+
+const CALLOUT_TONE_CLASSES: Readonly<Record<BroadcastCallout['tone'], string>> = {
+  red: 'bg-[#7F1D1D]/90 border-[#F87171]/75 text-[#FEE2E2]',
+  orange: 'bg-[#7C2D12]/90 border-[#FB923C]/75 text-[#FFEDD5]',
+  cyan: 'bg-[#0C4A6E]/90 border-[#38BDF8]/75 text-[#E0F2FE]',
+  green: 'bg-[#064E3B]/90 border-[#34D399]/75 text-[#D1FAE5]',
+  purple: 'bg-[#4C1D95]/90 border-[#C084FC]/75 text-[#F3E8FF]',
+  gold: 'bg-[#713F12]/90 border-[#FACC15]/75 text-[#FEF08A]',
+};
+
+const BADGE_TIER_CLASSES: Readonly<Record<string, string>> = {
+  legend: 'bg-[#7F1D1D]/90 text-[#FEF2F2] border-[#FB7185]',
+  hof: 'bg-[#581C87]/90 text-[#F3E8FF] border-[#C084FC]',
+  gold: 'bg-[#713F12]/90 text-[#FEF9C3] border-[#FACC15]',
+  silver: 'bg-[#1E293B]/90 text-[#F1F5F9] border-[#94A3B8]',
+  bronze: 'bg-[#431407]/90 text-[#FFEDD5] border-[#D97706]',
+};
+
+function courtStageContainerClass(cinemaMode: boolean): string {
+  return cn(
+    'relative w-full bg-[#070A12] overflow-hidden',
+    cinemaMode ? 'h-full min-h-[420px]' : 'aspect-[16/9] max-h-[46vh] xl:max-h-[50vh]'
+  );
 }
 
 function wrapDeltaAngle(target: number, current: number): number {
@@ -218,10 +260,12 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
   onAuditSample,
   cinemaMode = false,
   onToggleCinemaMode,
+  onAuditSeekEvent,
 }) => {
   const mountRef = useRef<HTMLDivElement>(null);
   const [cameraMode, setCameraMode] = useState<SimCameraMode>('broadcast');
   const [qualityTier, setQualityTier] = useState<SimQualityTier>(() => resolveInitialQualityTier());
+  const [autoQualityEnabled, setAutoQualityEnabled] = useState<boolean>(true);
   const [qualityNotice, setQualityNotice] = useState<{
     fromTier: SimQualityTier;
     toTier: SimQualityTier;
@@ -249,8 +293,11 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
   const timeScaleRef = useRef(timeScale);
   const camModeRef = useRef<SimCameraMode>(cameraMode);
   const qualityTierRef = useRef<SimQualityTier>(qualityTier);
-  const userLockedQualityRef = useRef<boolean>(false);
+  const autoQualityRef = useRef<boolean>(autoQualityEnabled);
+  const auditFreezeSecRef = useRef<number | null>(null);
   const cinemaModeRef = useRef<boolean>(cinemaMode);
+  const onToggleCinemaRef = useRef(onToggleCinemaMode);
+  const onAuditSeekEventRef = useRef(onAuditSeekEvent);
   const replayModeRef = useRef(replayMode);
   const replayNonceRef = useRef(replayNonce);
   const isRevealedRef = useRef(isRevealed);
@@ -269,7 +316,10 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
   timeScaleRef.current = timeScale;
   camModeRef.current = cameraMode;
   qualityTierRef.current = qualityTier;
+  autoQualityRef.current = autoQualityEnabled;
   cinemaModeRef.current = cinemaMode;
+  onToggleCinemaRef.current = onToggleCinemaMode;
+  onAuditSeekEventRef.current = onAuditSeekEvent;
   replayModeRef.current = replayMode;
   replayNonceRef.current = replayNonce;
   isRevealedRef.current = isRevealed;
@@ -1342,6 +1392,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       renderer.shadowMap.enabled = preset.enableShadows;
       lightingRig.mainSpot.castShadow = preset.enableShadows;
       if (preset.enableShadows && preset.shadowMapSize > 0) {
+        lightingRig.mainSpot.shadow.radius = preset.shadowRadius;
         if (lightingRig.mainSpot.shadow.mapSize.x !== preset.shadowMapSize) {
           lightingRig.mainSpot.shadow.mapSize.set(preset.shadowMapSize, preset.shadowMapSize);
           if (lightingRig.mainSpot.shadow.map) {
@@ -1403,8 +1454,8 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       const dtSec = Math.min(0.05, Math.max(0.001, rawFrameMs / 1000));
       lastTs = now;
 
-      // 实时响应画质档位切换
-      autoDowngradeState.userLockedTier = userLockedQualityRef.current;
+      // 实时响应画质档位与自动/手动自适应开关
+      autoDowngradeState.autoEnabled = autoQualityRef.current;
       if (qualityTierRef.current !== appliedQualityTier) {
         applyLiveQualityTier(qualityTierRef.current);
       }
@@ -1566,7 +1617,9 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       const fxDt = isPausedFrozen ? 0 : dtSec;
       const canRevealOutcomeFx =
         impactFired || (isRevealedRef.current && !replayModeRef.current);
-      if (playingRef.current) {
+      if (auditFreezeSecRef.current !== null) {
+        playbackSec = THREE.MathUtils.clamp(auditFreezeSecRef.current, 0, pos.durationSec);
+      } else if (playingRef.current) {
         playbackSec = Math.min(pos.durationSec, playbackSec + dtSim);
         simSecSinceLastAudit += dtSim;
       } else if (!isPausedFrozen) {
@@ -2243,6 +2296,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           mode: effectiveCamMode,
           replayMode: replayModeRef.current,
           fovDeg: camera.fov,
+          aspect: camera.aspect,
           playbackSec,
           tNorm,
           tReleaseSec: tRelSec,
@@ -2271,10 +2325,12 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       }
 
       stadium.jumboGroup.visible = !directorOut.hideJumbotron;
+      // 特写与俯视机位隐藏顶棚体积光锥，防止半透明光柱切过近景镜头造成局部发雾！
+      stadium.beamGroup.visible = effectiveCamMode !== 'closeup' && effectiveCamMode !== 'tactical';
       camDesiredPos.copy(directorOut.desiredPos);
       camDesiredLook.copy(directorOut.desiredLook);
 
-      if (directorOut.shouldSnapCut) {
+      if (directorOut.shouldSnapCut || auditFreezeSecRef.current !== null) {
         camera.position.copy(camDesiredPos);
         camLookTarget.copy(camDesiredLook);
       } else {
@@ -2331,12 +2387,14 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         }
       }
 
-      // 每 ~60 帧（~1 秒）在渲染刚结束时下采样 64×36 像素，审计平均亮度、过曝像素占比与主体对比度
-      if (frameParity % 60 === 15 && !document.hidden) {
+      // 每 ~30 帧（冻结审计态每 5 帧）在渲染刚结束时下采样 64×36 像素，审计平均亮度、过曝像素占比与主体对比度
+      const pixelSampleStride = auditFreezeSecRef.current !== null ? 5 : 45;
+      if (frameParity % pixelSampleStride === 2 && !document.hidden) {
         latestPixelMetrics = sampleWebGLCanvasPixelMetrics(renderer.domElement, pixelScratchCanvas);
       }
 
-      if (frameParity % 15 === 0) {
+      const publishStride = auditFreezeSecRef.current !== null ? 5 : 15;
+      if (frameParity % publishStride === 0) {
         const framing = evaluateFocusScreenFraming(
           camera,
           focusEnt.pos,
@@ -2452,10 +2510,45 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
     };
     document.addEventListener('visibilitychange', handleVisibility);
 
+    // 暴露确定性视觉回归控制接口（仅操作表现层机位/画质/定格帧，绝不修改 24Hz 权威数据）
+    if (typeof window !== 'undefined') {
+      window.__SIMCAST_AUDIT_CONTROL__ = {
+        setCameraMode: (m: SimCameraMode) => {
+          camModeRef.current = m;
+          setCameraMode(m);
+        },
+        setQualityTier: (tier: SimQualityTier, auto = false) => {
+          autoQualityRef.current = auto;
+          setAutoQualityEnabled(auto);
+          qualityTierRef.current = tier;
+          setQualityTier(tier);
+          setQualityNotice(null);
+        },
+        freezeAtSec: (sec: number) => {
+          auditFreezeSecRef.current = Math.max(0, sec);
+          latestPixelMetrics = null;
+        },
+        unfreeze: () => {
+          auditFreezeSecRef.current = null;
+        },
+        setCinemaMode: (enabled: boolean) => {
+          if (enabled !== cinemaModeRef.current) {
+            onToggleCinemaRef.current?.();
+          }
+        },
+        seekEventIndex: (idx: number) => {
+          onAuditSeekEventRef.current?.(idx);
+        },
+      };
+    }
+
     rafId = requestAnimationFrame(animate);
 
     return () => {
       disposed = true;
+      if (typeof window !== 'undefined') {
+        delete window.__SIMCAST_AUDIT_CONTROL__;
+      }
       cancelCourtLogo();
       setSlowMoBadge(false);
       setCallout(null);
@@ -2542,31 +2635,36 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
 
   const activePlayLabel = event.playCall ? PLAY_CALL_LABELS[event.playCall] : null;
   const homeArenaTheme = resolveTeamArenaTheme(homeTeam);
+  const activeQualityPreset = SIM_QUALITY_PRESETS[qualityTier];
   const cleanBroadcastHud = cinemaMode || cameraMode === 'closeup';
 
   const handleCycleQualityTier = () => {
     const idx = SIM_QUALITY_ORDER.indexOf(qualityTier);
     const next = SIM_QUALITY_ORDER[(idx + 1) % SIM_QUALITY_ORDER.length];
-    userLockedQualityRef.current = true;
+    autoQualityRef.current = false;
+    setAutoQualityEnabled(false);
     setQualityNotice(null);
     setQualityTier(next);
   };
 
+  const handleToggleAutoQuality = () => {
+    setAutoQualityEnabled((prev) => {
+      const next = !prev;
+      autoQualityRef.current = next;
+      return next;
+    });
+  };
+
   const handleRestoreQualityTier = () => {
     if (!qualityNotice) return;
-    userLockedQualityRef.current = true;
+    autoQualityRef.current = false;
+    setAutoQualityEnabled(false);
     setQualityTier(qualityNotice.fromTier);
     setQualityNotice(null);
   };
 
   return (
-    <div
-      className={`relative w-full bg-[#070A12] overflow-hidden ${
-        cinemaMode
-          ? 'h-full min-h-[420px]'
-          : 'aspect-[16/9] max-h-[46vh] xl:max-h-[50vh]'
-      }`}
-    >
+    <div className={courtStageContainerClass(cinemaMode)} data-testid="simcast-3d-stage">
       {!webglFailed ? (
         <div ref={mountRef} className="w-full h-full" />
       ) : (
@@ -2575,13 +2673,25 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         </div>
       )}
 
+      {/* 零 GPU 额外开销的轻量 CSS 广播暗角层（仅 High / Ultra 启用，彻底替代为暗角跑整套 HDR EffectComposer！） */}
+      {!webglFailed && activeQualityPreset.enableVignette && activeQualityPreset.vignetteStrength > 0 && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0"
+          style={{
+            background: `radial-gradient(ellipse at center, transparent 58%, rgba(4, 6, 12, ${activeQualityPreset.vignetteStrength.toFixed(2)}) 100%)`,
+          }}
+        />
+      )}
+
       {/* 左上角：克制广播演播标识 + 当前战术与多机位回放剪辑标签 */}
       <div className="absolute top-2.5 left-3 flex flex-wrap items-center gap-1.5 pointer-events-none max-w-[52%]">
         <div className="px-2 py-0.5 rounded bg-[#070A12]/78 border border-[var(--border-gold)]/40 text-[10px] font-mono-code text-[var(--accent-gold-hover)] flex items-center gap-1.5 backdrop-blur-md">
           <span
-            className={`w-1.5 h-1.5 rounded-full animate-pulse ${
+            className={cn(
+              'w-1.5 h-1.5 rounded-full animate-pulse',
               replayMode ? 'bg-[#38BDF8]' : 'bg-[#3FD085]'
-            }`}
+            )}
           />
           <span>{replayMode ? 'INSTANT REPLAY' : `3D LIVE · ${SPATIAL_HZ}Hz`}</span>
           {!cleanBroadcastHud && (
@@ -2628,26 +2738,17 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         )}
         {callout && (
           <div
-            className={`px-3 py-1 rounded-full text-[11px] font-semibold border backdrop-blur-md shadow-lg truncate ${
-              callout.tone === 'red'
-                ? 'bg-[#7F1D1D]/90 border-[#F87171]/75 text-[#FEE2E2]'
-                : callout.tone === 'orange'
-                  ? 'bg-[#7C2D12]/90 border-[#FB923C]/75 text-[#FFEDD5]'
-                  : callout.tone === 'cyan'
-                    ? 'bg-[#0C4A6E]/90 border-[#38BDF8]/75 text-[#E0F2FE]'
-                    : callout.tone === 'green'
-                      ? 'bg-[#064E3B]/90 border-[#34D399]/75 text-[#D1FAE5]'
-                      : callout.tone === 'purple'
-                        ? 'bg-[#4C1D95]/90 border-[#C084FC]/75 text-[#F3E8FF]'
-                        : 'bg-[#713F12]/90 border-[#FACC15]/75 text-[#FEF08A]'
-            }`}
+            className={cn(
+              'px-3 py-1 rounded-full text-[11px] font-semibold border backdrop-blur-md shadow-lg truncate',
+              CALLOUT_TONE_CLASSES[callout.tone]
+            )}
           >
             {callout.text}
           </div>
         )}
       </div>
 
-      {/* 右上角：3D 转播机位 + 画质档位 + 一键影院模式切换 */}
+      {/* 右上角：3D 转播机位 + 画质档位（含明确自动/手动状态切换）+ 一键影院模式切换 */}
       {!webglFailed && (
         <div className="absolute top-2.5 right-3 flex flex-col items-end gap-1">
           <div className="flex items-center gap-1.5">
@@ -2657,38 +2758,64 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
                 <button
                   key={cm.id}
                   type="button"
+                  data-testid={`simcast-camera-${cm.id}`}
                   onClick={() => setCameraMode(cm.id)}
-                  className={`px-2 py-0.5 rounded text-[10px] font-medium transition-colors cursor-pointer ${
+                  className={cn(
+                    'px-2 py-0.5 rounded text-[10px] font-medium transition-colors cursor-pointer',
                     cameraMode === cm.id
                       ? 'bg-[var(--accent-gold)] text-[#05070B] font-bold'
                       : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                  }`}
+                  )}
                 >
                   {cm.label}
                 </button>
               ))}
             </div>
 
-            <button
-              type="button"
-              onClick={handleCycleQualityTier}
-              title={`切换 3D 画质档位（当前：${SIM_QUALITY_PRESETS[qualityTier].label} / ${qualityTier.toUpperCase()}）`}
-              className="h-[26px] px-2 rounded-lg bg-[#070A12]/80 hover:bg-[#0F172A]/90 border border-white/15 text-[10px] font-mono-code text-[#CBD5E1] hover:text-white inline-flex items-center gap-1 backdrop-blur-md cursor-pointer transition-colors"
-            >
-              <Sparkles className="w-3 h-3 text-[var(--accent-gold)]" />
-              <span>{SIM_QUALITY_PRESETS[qualityTier].label}</span>
-            </button>
+            <div className="inline-flex items-center h-[26px] rounded-lg bg-[#070A12]/80 border border-white/15 backdrop-blur-md overflow-hidden">
+              <button
+                type="button"
+                data-testid="simcast-quality-btn"
+                onClick={handleCycleQualityTier}
+                title={`切换 3D 画质档位（当前：${activeQualityPreset.label} / ${qualityTier.toUpperCase()}）`}
+                className="h-full px-2 hover:bg-[#0F172A]/90 text-[10px] font-mono-code text-[#CBD5E1] hover:text-white inline-flex items-center gap-1 cursor-pointer transition-colors"
+              >
+                <Sparkles className="w-3 h-3 text-[var(--accent-gold)]" />
+                <span>{activeQualityPreset.label}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="simcast-quality-auto-btn"
+                onClick={handleToggleAutoQuality}
+                title={
+                  autoQualityEnabled
+                    ? '当前为自适应画质（持续低帧率将自动降档），点击切换为手动锁定'
+                    : '当前为手动锁定画质，点击恢复自适应自动降档'
+                }
+                className={cn(
+                  'h-full px-1.5 border-l border-white/12 text-[9px] font-mono-code inline-flex items-center gap-0.5 cursor-pointer transition-colors',
+                  autoQualityEnabled
+                    ? 'text-[#6EE7B7] hover:bg-white/10'
+                    : 'text-[#FDE68A] bg-[#78350F]/45 hover:bg-[#78350F]/65'
+                )}
+              >
+                {autoQualityEnabled ? <Unlock className="w-2.5 h-2.5" /> : <Lock className="w-2.5 h-2.5" />}
+                <span>{autoQualityEnabled ? '自动' : '锁定'}</span>
+              </button>
+            </div>
 
             {onToggleCinemaMode && (
               <button
                 type="button"
+                data-testid="simcast-cinema-btn"
                 onClick={onToggleCinemaMode}
                 title={cinemaMode ? '退出影院模式，恢复双栏工作台 (F)' : '开启全幅影院模式，放大 3D 赛场画面 (F)'}
-                className={`h-[26px] px-2 rounded-lg border text-[10px] font-medium inline-flex items-center gap-1 backdrop-blur-md cursor-pointer transition-colors ${
+                className={cn(
+                  'h-[26px] px-2 rounded-lg border text-[10px] font-medium inline-flex items-center gap-1 backdrop-blur-md cursor-pointer transition-colors',
                   cinemaMode
                     ? 'bg-[var(--accent-gold)] border-[var(--accent-gold)] text-[#05070B] font-bold'
                     : 'bg-[#070A12]/80 hover:bg-[#0F172A]/90 border-white/15 text-[#E2E8F0]'
-                }`}
+                )}
               >
                 {cinemaMode ? <Minimize2 className="w-3 h-3" /> : <Maximize2 className="w-3 h-3" />}
                 <span>{cinemaMode ? '双栏' : '影院'}</span>
@@ -2720,7 +2847,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
                 onClick={handleRestoreQualityTier}
                 className="px-1.5 py-0.5 rounded bg-[#F59E0B]/25 hover:bg-[#F59E0B]/40 border border-[#F59E0B]/60 text-[#FDE68A] font-semibold cursor-pointer"
               >
-                恢复{SIM_QUALITY_PRESETS[qualityNotice.fromTier].label}
+                锁定{SIM_QUALITY_PRESETS[qualityNotice.fromTier].label}
               </button>
               <button
                 type="button"
@@ -2744,17 +2871,10 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
             return (
               <span
                 key={`${event.index}-${b.id}`}
-                className={`inline-flex items-center gap-1 text-[10px] pl-1 pr-2 py-0.5 rounded-full font-semibold border backdrop-blur-md shadow-md ${
-                  b.tier === 'legend'
-                    ? 'bg-[#7F1D1D]/90 text-[#FEF2F2] border-[#FB7185]'
-                    : b.tier === 'hof'
-                      ? 'bg-[#581C87]/90 text-[#F3E8FF] border-[#C084FC]'
-                      : b.tier === 'gold'
-                        ? 'bg-[#713F12]/90 text-[#FEF9C3] border-[#FACC15]'
-                        : b.tier === 'silver'
-                          ? 'bg-[#1E293B]/90 text-[#F1F5F9] border-[#94A3B8]'
-                          : 'bg-[#431407]/90 text-[#FFEDD5] border-[#D97706]'
-                }`}
+                className={cn(
+                  'inline-flex items-center gap-1 text-[10px] pl-1 pr-2 py-0.5 rounded-full font-semibold border backdrop-blur-md shadow-md',
+                  BADGE_TIER_CLASSES[b.tier] ?? BADGE_TIER_CLASSES.bronze
+                )}
               >
                 <BadgeEmblem2K badgeId={b.id} category={cat} tier={b.tier} size="xs" />
                 <span>{b.name}</span>

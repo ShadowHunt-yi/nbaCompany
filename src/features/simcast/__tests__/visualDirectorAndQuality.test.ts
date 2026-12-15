@@ -22,6 +22,7 @@ import {
   evaluateFocusScreenFraming,
   evaluateForegroundPlayerAreaPct,
 } from '../visualAudit';
+import { cn } from '@/utils/cn';
 import { createPersistentPlayer } from '../simcastSceneBuilders';
 import {
   createSharedRigGeometries,
@@ -64,20 +65,24 @@ describe('SimCast 2.0 Visual Quality Tiers, Anti-Overexposure Gates, Predictive 
     expect(SIM_QUALITY_PRESETS.medium.enableShadows).toBe(true);
     expect(SIM_QUALITY_PRESETS.medium.enablePmremEnv).toBe(true);
 
-    // P0 过曝防护门禁：High 档禁用全屏 Bloom；Ultra 档必须使用线性 HDR 高阈值 (>= 2.0) 与极低强度 (<= 0.12)
-    expect(SIM_QUALITY_PRESETS.high.enablePostFx).toBe(true);
+    // P0/P2 过曝与性能门禁：High/Ultra 均关闭全屏 Bloom 与无谓 EffectComposer，改用零 GPU 开销 CSS 暗角
+    expect(SIM_QUALITY_PRESETS.high.enablePostFx).toBe(false);
     expect(SIM_QUALITY_PRESETS.high.enableBloom).toBe(false);
     expect(SIM_QUALITY_PRESETS.high.bloomStrength).toBe(0);
-    expect(SIM_QUALITY_PRESETS.ultra.enableBloom).toBe(true);
-    expect(SIM_QUALITY_PRESETS.ultra.bloomThreshold).toBeGreaterThanOrEqual(2.0);
-    expect(SIM_QUALITY_PRESETS.ultra.bloomStrength).toBeLessThanOrEqual(0.12);
+    expect(SIM_QUALITY_PRESETS.high.enableVignette).toBe(true);
+    expect(SIM_QUALITY_PRESETS.ultra.enablePostFx).toBe(false);
+    expect(SIM_QUALITY_PRESETS.ultra.enableBloom).toBe(false);
+    expect(SIM_QUALITY_PRESETS.ultra.bloomStrength).toBe(0);
+    expect(SIM_QUALITY_PRESETS.ultra.maxPixelRatio).toBeGreaterThan(
+      SIM_QUALITY_PRESETS.high.maxPixelRatio
+    );
 
     expect(downgradeQualityTier('ultra')).toBe('high');
     expect(downgradeQualityTier('high')).toBe('medium');
     expect(downgradeQualityTier('medium')).toBe('low');
     expect(downgradeQualityTier('low')).toBe('low');
 
-    // P1 自动降档稳定性门禁：预热期间、仅单次慢窗口、或用户手动锁定时绝不误降档；必须连续 3 窗口持续偏慢才降档
+    // P1 自动降档稳定性门禁：预热期间、仅单次慢窗口、或切换手动锁定时绝不误降档；必须连续 3 窗口持续偏慢才降档
     const fastFrames = Array.from({ length: 80 }, () => 12.5);
     const slowFrames = Array.from({ length: 80 }, () => 27.0);
     const spikeOnlyFrames = Array.from({ length: 80 }, (_, i) => (i < 74 ? 13.0 : 32.0));
@@ -97,9 +102,26 @@ describe('SimCast 2.0 Visual Quality Tiers, Anti-Overexposure Gates, Predictive 
     // 连续第 3 个慢窗口才触发降档
     expect(shouldAutoDowngradeQuality(slowFrames, 'high', state, 3)).toBe(true);
 
-    // 用户手动锁定画质后绝不再自动降档
-    state.userLockedTier = true;
+    // 手动锁定后绝不自动降档；切回自动模式后可再次响应降档
+    state.autoEnabled = false;
     expect(shouldAutoDowngradeQuality(slowFrames, 'high', state, 1)).toBe(false);
+    state.autoEnabled = true;
+    expect(shouldAutoDowngradeQuality(slowFrames, 'high', state, 1)).toBe(true);
+
+    // 极端低帧率（<12fps，连续 100–200ms 帧）不得被丢弃，必须可靠触发自动降档保护！
+    const extremeTracker = new SimCastVisualAuditTracker();
+    for (let i = 0; i < 24; i++) {
+      extremeTracker.recordFrame(110 + (i % 5) * 20, false);
+    }
+    expect(extremeTracker.getRecentFrameTimes().length).toBeGreaterThanOrEqual(20);
+    expect(extremeTracker.getP95FrameTimeMs()).toBeGreaterThanOrEqual(110);
+    const extremeState = createAutoDowngradeState(0);
+    expect(shouldAutoDowngradeQuality(extremeTracker.getRecentFrameTimes(), 'high', extremeState, 1)).toBe(
+      true
+    );
+
+    // 共享 cn 工具基本校验
+    expect(cn('a', false && 'b', undefined, null, 'c')).toBe('a c');
   });
 
   it('enforces pixel-level brightness, overexposure, and contrast gates that catch bloom whiteout and black frames', () => {
@@ -218,6 +240,7 @@ describe('SimCast 2.0 Visual Quality Tiers, Anti-Overexposure Gates, Predictive 
     const avoided = evaluateCameraDirector(
       makeBaseDirectorInput({
         mode: 'closeup',
+        aspect: 1248 / 542,
         focusPos: focusMid,
         actorPos: focusMid,
         ballPos: new THREE.Vector3(4.2, 1.0, 0.1),

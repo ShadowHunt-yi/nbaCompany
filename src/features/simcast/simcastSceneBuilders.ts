@@ -388,6 +388,7 @@ export interface StadiumAtmosphere {
   benchHeadMat: THREE.MeshStandardMaterial;
   benchChairAnchors: Array<{ x: number; z: number; teamHex: string }>;
   jumboGroup: THREE.Group;
+  beamGroup: THREE.Group;
   jumboFallbackBox: THREE.Mesh;
   jumboScreenMat: THREE.MeshBasicMaterial;
   updateLedText: (msg: string, accentHex: string) => void;
@@ -704,11 +705,13 @@ export function buildStadiumAtmosphere(homeTeam: Team, awayTeam: Team): StadiumA
     [-4.2, 2.2],
     [4.2, 2.2],
   ];
+  const beamGroup = new THREE.Group();
   for (const [bx, bz] of beamPositions) {
     const beam = new THREE.Mesh(coneGeo, coneMat);
     beam.position.set(bx, 10.5, bz);
-    group.add(beam);
+    beamGroup.add(beam);
   }
+  group.add(beamGroup);
 
   if (arenaTheme.architectureProp === 'msg-halo') {
     // 麦迪逊广场花园标志性穹顶同心发光圆环天幕
@@ -1041,6 +1044,7 @@ export function buildStadiumAtmosphere(homeTeam: Team, awayTeam: Team): StadiumA
     benchHeadMat,
     benchChairAnchors,
     jumboGroup,
+    beamGroup,
     jumboFallbackBox: jumboBox,
     jumboScreenMat: jumboMat,
     updateLedText,

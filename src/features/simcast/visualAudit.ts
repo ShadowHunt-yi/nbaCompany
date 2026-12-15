@@ -204,12 +204,28 @@ export class SimCastVisualAuditTracker {
   private readonly frameTimes: number[] = [];
   private totalSamples = 0;
   private occludedSamples = 0;
+  private lastRawFrameMs = 16.7;
+  private consecutiveSpikeCount = 0;
   private readonly maxWindow = 120;
 
   recordFrame(frameMs: number, occluded: boolean): void {
-    // 忽略极端单帧毛刺（切后台/截图/GC > 85ms），避免污染真实 GPU 帧率统计
-    if (frameMs > 85) return;
-    const clamped = Math.max(0.5, frameMs);
+    const safeMs = Math.max(0.5, frameMs);
+    // 仅过滤孤立的单帧毛刺（如截图/GC/切标签造成的单次 > 120ms 尖峰，且上一帧流畅 < 45ms）；
+    // 若连续出现高耗时帧（极端低配设备持续 < 12fps，100–200ms/帧），绝不丢弃，钳制上限 200ms 并计入样本以触发降档保护！
+    if (safeMs > 120 && this.lastRawFrameMs < 45 && this.consecutiveSpikeCount === 0) {
+      this.consecutiveSpikeCount = 1;
+      this.lastRawFrameMs = safeMs;
+      return;
+    }
+
+    if (safeMs > 85) {
+      this.consecutiveSpikeCount += 1;
+    } else {
+      this.consecutiveSpikeCount = 0;
+    }
+    this.lastRawFrameMs = safeMs;
+
+    const clamped = Math.min(200, safeMs);
     this.frameTimes.push(clamped);
     if (this.frameTimes.length > this.maxWindow) {
       this.frameTimes.shift();
@@ -242,6 +258,8 @@ export class SimCastVisualAuditTracker {
 
   resetFrameWindow(): void {
     this.frameTimes.length = 0;
+    this.consecutiveSpikeCount = 0;
+    this.lastRawFrameMs = 16.7;
   }
 
   publishSnapshot(snapshot: SimCastVisualAuditSnapshot): void {

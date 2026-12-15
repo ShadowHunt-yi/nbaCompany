@@ -37,6 +37,8 @@ export interface CameraDirectorInput {
   mode: SimCameraMode;
   replayMode: boolean;
   fovDeg: number;
+  /** 实际视口宽高比（camera.aspect），用于精确计算水平视场与前景遮挡投影，避免写死 16:9 */
+  aspect?: number;
   playbackSec: number;
   tNorm: number;
   tReleaseSec: number | null;
@@ -191,8 +193,9 @@ function resolveSafeCloseupPosition(
   let bestScore = -Infinity;
 
   const camY = THREE.MathUtils.clamp(2.35 + input.focusJumpY * 0.42, 2.05, 3.65);
+  const safeAspect = THREE.MathUtils.clamp(input.aspect ?? 16 / 9, 0.75, 3.2);
   const halfFovTan = Math.tan(THREE.MathUtils.degToRad(input.fovDeg * 0.5));
-  const halfHFovTan = halfFovTan * (16 / 9);
+  const halfHFovTan = halfFovTan * safeAspect;
   const scratchFwd = new THREE.Vector3();
   const scratchRight = new THREE.Vector3();
   const scratchToOther = new THREE.Vector3();

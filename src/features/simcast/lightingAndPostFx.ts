@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
@@ -60,7 +59,51 @@ export interface BroadcastLightingRig {
 }
 
 /**
- * 构建 3D 球馆广播级三点灯光 + Three.js 0.187 PCFShadowMap 柔和阴影 + PMREM 环境反射贴图
+ * 构建柔和 NBA 球馆专属 PMREM 环境穹顶（替代 Three.js 内置的刺眼高爆摄影棚 RoomEnvironment）：
+ * - 暗色穹顶 + 柔和暖白顶棚灯带（低过曝风险，彻底消除木地板特写反光白斑！）
+ * - 底部暖木色漫反射补光，让球员下巴与球衣阴影面过渡更自然
+ */
+function buildSoftArenaEnvScene(arenaTheme: TeamArenaTheme): THREE.Scene {
+  const envScene = new THREE.Scene();
+  envScene.background = new THREE.Color(arenaTheme.sceneBgHex);
+
+  const ceilingLightMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(arenaTheme.mainSpotHex).multiplyScalar(1.15),
+  });
+  // 4 条温和的球馆高顶灯槽（非刺眼白箱），提供干净细腻的金属/清漆反射轮廓
+  const stripGeo = new THREE.PlaneGeometry(14, 2.2);
+  const stripOffsets: Array<[number, number, number]> = [
+    [-7, 14, -5],
+    [7, 14, -5],
+    [-7, 14, 5],
+    [7, 14, 5],
+  ];
+  for (const [sx, sy, sz] of stripOffsets) {
+    const strip = new THREE.Mesh(stripGeo, ceilingLightMat);
+    strip.position.set(sx, sy, sz);
+    strip.rotation.x = Math.PI / 2;
+    envScene.add(strip);
+  }
+
+  // 四周低亮看台漫反射墙 + 暖色木地板地面反弹
+  const wallMat = new THREE.MeshBasicMaterial({ color: 0x161b26, side: THREE.BackSide });
+  const dome = new THREE.Mesh(new THREE.BoxGeometry(42, 28, 30), wallMat);
+  dome.position.y = 7;
+  envScene.add(dome);
+
+  const bounceFloor = new THREE.Mesh(
+    new THREE.PlaneGeometry(36, 22),
+    new THREE.MeshBasicMaterial({ color: 0x3b2c1d })
+  );
+  bounceFloor.rotation.x = -Math.PI / 2;
+  bounceFloor.position.y = -4;
+  envScene.add(bounceFloor);
+
+  return envScene;
+}
+
+/**
+ * 构建 3D 球馆广播级三点灯光 + Three.js 0.187 PCFShadowMap 柔和阴影 + 柔和球馆 PMREM 环境反射贴图
  */
 export function buildBroadcastLightingRig(
   renderer: THREE.WebGLRenderer,
@@ -97,7 +140,7 @@ export function buildBroadcastLightingRig(
     mainSpot.shadow.camera.bottom = -12.5;
     mainSpot.shadow.bias = -0.0005;
     mainSpot.shadow.normalBias = 0.025;
-    mainSpot.shadow.radius = 2.8;
+    mainSpot.shadow.radius = preset.shadowRadius;
   }
   scene.add(mainSpot);
 
@@ -118,17 +161,23 @@ export function buildBroadcastLightingRig(
   rimLightR.position.set(12, 8.5, -4);
   scene.add(rimLightR);
 
-  // PMREM 环境反射贴图（克制强度，仅赋能木地板清漆/篮筐金属，不漂白皮肤和球衣）
+  // 柔和球馆 PMREM 环境反射贴图（告别 RoomEnvironment 强白箱在特写地板上反射出刺眼过曝白斑！）
   let envRenderTarget: THREE.WebGLRenderTarget | null = null;
   if (preset.enablePmremEnv) {
     try {
       const pmrem = new THREE.PMREMGenerator(renderer);
       pmrem.compileEquirectangularShader();
-      const roomEnv = new RoomEnvironment();
-      envRenderTarget = pmrem.fromScene(roomEnv, 0.045);
+      const arenaEnvScene = buildSoftArenaEnvScene(arenaTheme);
+      envRenderTarget = pmrem.fromScene(arenaEnvScene, 0.06);
       scene.environment = envRenderTarget.texture;
       scene.environmentIntensity = preset.envMapIntensity;
-      roomEnv.dispose();
+      arenaEnvScene.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.geometry.dispose();
+          if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
+          else obj.material.dispose();
+        }
+      });
       pmrem.dispose();
     } catch {
       envRenderTarget = null;
@@ -206,7 +255,9 @@ export function createBroadcastPostFx(
 
   const setupComposer = (preset: SimQualityPreset, w: number, h: number) => {
     disposeComposer();
-    if (!preset.enablePostFx) return;
+    // 仅当明确启用全屏后处理且开启 Bloom 时才构建 EffectComposer；
+    // High/Ultra 的暗角通过零 GPU 成本的 CSS overlay 叠加，避免为轻微暗角付出整屏 HDR Pass 成本！
+    if (!preset.enablePostFx || !preset.enableBloom || preset.bloomStrength <= 0.001) return;
     try {
       const safeW = Math.max(1, w);
       const safeH = Math.max(1, h);
@@ -280,12 +331,13 @@ export function createBroadcastPostFx(
       }
     },
     applyPreset: (preset: SimQualityPreset, w: number, h: number) => {
-      if (!preset.enablePostFx) {
+      const needComposer =
+        preset.enablePostFx && preset.enableBloom && preset.bloomStrength > 0.001;
+      if (!needComposer) {
         disposeComposer();
         return;
       }
-      const wantBloom = preset.enableBloom && preset.bloomStrength > 0.001;
-      if (!composer || wantBloom !== activeBloomFlag) {
+      if (!composer || !activeBloomFlag) {
         setupComposer(preset, w, h);
         return;
       }

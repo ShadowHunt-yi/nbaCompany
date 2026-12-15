@@ -10,14 +10,13 @@ import type { TeamArenaTheme } from './arenaThemes';
 import type { SimQualityPreset } from './qualityTiers';
 
 /**
- * 广播级暗角 + 克制对比度/色温胶片调色 Shader（只微调氛围与前后景层次，绝不糊屏或过曝）
+ * 广播级暗角 + 微调对比度 Shader（严格运行在 OutputPass 之后的 sRGB [0,1] 空间，绝不拉爆线性 HDR 亮度！）
  */
 const BroadcastGradeShader = {
   uniforms: {
     tDiffuse: { value: null as THREE.Texture | null },
-    uVignetteStrength: { value: 0.24 },
-    uContrast: { value: 1.04 },
-    uWarmth: { value: 0.018 },
+    uVignetteStrength: { value: 0.16 },
+    uContrast: { value: 1.025 },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -30,25 +29,22 @@ const BroadcastGradeShader = {
     uniform sampler2D tDiffuse;
     uniform float uVignetteStrength;
     uniform float uContrast;
-    uniform float uWarmth;
     varying vec2 vUv;
 
     void main() {
       vec4 texel = texture2D(tDiffuse, vUv);
       vec3 col = texel.rgb;
 
-      // 轻微 S-Curve 广播对比度 + 顶棚暖光色温微调
-      col = (col - 0.5) * uContrast + 0.5;
-      col.r *= (1.0 + uWarmth);
-      col.b *= (1.0 - uWarmth * 0.7);
+      // 在已 Tone-Mapped 的 sRGB 空间做极轻微中心锚定对比度微调，不抬高整体曝光
+      col = clamp((col - 0.5) * uContrast + 0.5, 0.0, 1.0);
 
-      // 柔和光学暗角：聚焦中心球场，抑制边缘杂乱
-      vec2 centered = (vUv - 0.5) * vec2(1.18, 1.0);
+      // 柔和光学暗角：仅压暗四角边缘，保持球场中心木地板与球员亮度完全忠实
+      vec2 centered = (vUv - 0.5) * vec2(1.12, 1.0);
       float dist = dot(centered, centered);
-      float vig = clamp(1.0 - dist * uVignetteStrength * 1.45, 0.58, 1.0);
+      float vig = clamp(1.0 - dist * uVignetteStrength * 1.25, 0.72, 1.0);
       col *= vig;
 
-      gl_FragColor = vec4(max(col, vec3(0.0)), texel.a);
+      gl_FragColor = vec4(col, texel.a);
     }
   `,
 };
@@ -64,7 +60,7 @@ export interface BroadcastLightingRig {
 }
 
 /**
- * 构建 3D 球馆广播级三点灯光 + 真实 PCF 软阴影 + PMREM 环境反射贴图
+ * 构建 3D 球馆广播级三点灯光 + Three.js 0.187 PCFShadowMap 柔和阴影 + PMREM 环境反射贴图
  */
 export function buildBroadcastLightingRig(
   renderer: THREE.WebGLRenderer,
@@ -76,18 +72,18 @@ export function buildBroadcastLightingRig(
 ): BroadcastLightingRig {
   const isTheater = arenaTheme.lightingStyle === 'lights-out-theater';
 
-  // 压低环境底光，让主光与轮廓背光建立真正的前后景立体层次（告别“平光展厅”！）
+  // 适度压低环境底光，保证明暗对比与色彩饱和度，杜绝高画质发白
   const hemiLight = new THREE.HemisphereLight(
     arenaTheme.hemiSkyHex,
     arenaTheme.hemiGroundHex,
-    arenaTheme.hemiIntensity * (isTheater ? 0.68 : 0.76)
+    arenaTheme.hemiIntensity * (isTheater ? 0.62 : 0.68)
   );
   scene.add(hemiLight);
 
-  // 主顶灯：开启紧凑覆盖球场的真实软阴影（PCFSoftShadowMap）
+  // 主顶灯：使用 Three.js 0.187 标准 PCFShadowMap + shadow.radius 柔化边缘（0 弃用告警）
   const mainSpot = new THREE.DirectionalLight(
     arenaTheme.mainSpotHex,
-    arenaTheme.mainSpotIntensity * 1.12
+    arenaTheme.mainSpotIntensity * 0.96
   );
   mainSpot.position.set(2.5, 22.5, 11.5);
   mainSpot.castShadow = preset.enableShadows;
@@ -101,28 +97,28 @@ export function buildBroadcastLightingRig(
     mainSpot.shadow.camera.bottom = -12.5;
     mainSpot.shadow.bias = -0.0005;
     mainSpot.shadow.normalBias = 0.025;
-    mainSpot.shadow.radius = 2.6;
+    mainSpot.shadow.radius = 2.8;
   }
   scene.add(mainSpot);
 
-  // 轮廓背光：从远侧看台斜照，勾勒球员肩背高光，把人物从深色背景里“抠”出来
+  // 轮廓背光：从远侧看台斜照，勾勒球员肩背轮廓
   const rimBackLight = new THREE.DirectionalLight(
     arenaTheme.rimBackHex,
-    arenaTheme.rimBackIntensity * 1.18
+    arenaTheme.rimBackIntensity * 0.92
   );
   rimBackLight.position.set(-4.5, 14.5, -17.5);
   scene.add(rimBackLight);
 
-  // 两侧球馆低饱和队色氛围补光（比旧版更克制，避免把木地板染花）
-  const rimLightL = new THREE.PointLight(new THREE.Color(awayTeam.colors.primary), 11, 26, 1.55);
+  // 两侧球馆低饱和队色氛围补光（克制强度，避免冲淡地板和球衣颜色）
+  const rimLightL = new THREE.PointLight(new THREE.Color(awayTeam.colors.primary), 8, 25, 1.6);
   rimLightL.position.set(-12, 8.5, -4);
   scene.add(rimLightL);
 
-  const rimLightR = new THREE.PointLight(new THREE.Color(homeTeam.colors.primary), 13, 26, 1.55);
+  const rimLightR = new THREE.PointLight(new THREE.Color(homeTeam.colors.primary), 10, 25, 1.6);
   rimLightR.position.set(12, 8.5, -4);
   scene.add(rimLightR);
 
-  // PMREM 环境反射贴图（驱动木地板 clearcoat、篮球皮革、金属篮筐与球员微高光）
+  // PMREM 环境反射贴图（克制强度，仅赋能木地板清漆/篮筐金属，不漂白皮肤和球衣）
   let envRenderTarget: THREE.WebGLRenderTarget | null = null;
   if (preset.enablePmremEnv) {
     try {
@@ -172,8 +168,10 @@ export interface BroadcastPostFxPipeline {
 }
 
 /**
- * 广播级选择性后处理管线：
- * - High / Ultra：RenderPass -> 高阈值选择性 UnrealBloomPass（只让 LED/篮筐高光/高光火花发亮）-> 胶片暗角调色 -> OutputPass
+ * 广播级无过曝后处理管线：
+ * - 使用 HalfFloatType 线性 HDR RenderTarget，避免 8-bit 截断与阈值失效
+ * - High：RenderPass -> OutputPass (ACES + sRGB) -> 轻度暗角调色（无全屏 Bloom，色彩忠实零发白！）
+ * - Ultra：RenderPass -> 高阈值局部 UnrealBloomPass (threshold >= 2.1, strength 0.08) -> OutputPass -> 轻度暗角调色
  * - Low / Medium：零开销直通 renderer.render(scene, camera)
  */
 export function createBroadcastPostFx(
@@ -185,52 +183,79 @@ export function createBroadcastPostFx(
   initialPreset: SimQualityPreset
 ): BroadcastPostFxPipeline {
   let composer: EffectComposer | null = null;
+  let hdrTarget: THREE.WebGLRenderTarget | null = null;
   let bloomPass: UnrealBloomPass | null = null;
   let gradePass: ShaderPass | null = null;
   let activeEnabled = false;
+  let activeBloomFlag = false;
 
   const disposeComposer = () => {
     if (composer) {
       composer.dispose();
       composer = null;
     }
+    if (hdrTarget) {
+      hdrTarget.dispose();
+      hdrTarget = null;
+    }
     bloomPass = null;
     gradePass = null;
     activeEnabled = false;
+    activeBloomFlag = false;
   };
 
   const setupComposer = (preset: SimQualityPreset, w: number, h: number) => {
     disposeComposer();
     if (!preset.enablePostFx) return;
     try {
-      const nextComposer = new EffectComposer(renderer);
-      nextComposer.setPixelRatio(Math.min(window.devicePixelRatio || 1, preset.maxPixelRatio));
-      nextComposer.setSize(Math.max(1, w), Math.max(1, h));
+      const safeW = Math.max(1, w);
+      const safeH = Math.max(1, h);
+      const dpr = Math.min(window.devicePixelRatio || 1, preset.maxPixelRatio);
+      // 线性 HDR HalfFloat 渲染目标，确保 >1.0 的高光仅在真正高阈值下触发 Bloom
+      hdrTarget = new THREE.WebGLRenderTarget(
+        Math.max(1, Math.floor(safeW * dpr)),
+        Math.max(1, Math.floor(safeH * dpr)),
+        {
+          type: THREE.HalfFloatType,
+          minFilter: THREE.LinearFilter,
+          magFilter: THREE.LinearFilter,
+        }
+      );
+
+      const nextComposer = new EffectComposer(renderer, hdrTarget);
+      nextComposer.setPixelRatio(dpr);
+      nextComposer.setSize(safeW, safeH);
 
       const renderPass = new RenderPass(scene, camera);
       nextComposer.addPass(renderPass);
 
-      const nextBloom = new UnrealBloomPass(
-        new THREE.Vector2(Math.max(1, w), Math.max(1, h)),
-        preset.bloomStrength,
-        preset.bloomRadius,
-        preset.bloomThreshold
-      );
-      nextComposer.addPass(nextBloom);
+      const wantBloom = preset.enableBloom && preset.bloomStrength > 0.001;
+      if (wantBloom) {
+        const nextBloom = new UnrealBloomPass(
+          new THREE.Vector2(safeW, safeH),
+          preset.bloomStrength,
+          preset.bloomRadius,
+          preset.bloomThreshold
+        );
+        nextComposer.addPass(nextBloom);
+        bloomPass = nextBloom;
+      }
 
-      const nextGrade = new ShaderPass(BroadcastGradeShader);
-      nextGrade.uniforms.uVignetteStrength.value = preset.enableVignette
-        ? preset.vignetteStrength
-        : 0;
-      nextComposer.addPass(nextGrade);
-
+      // 先完成 ACES Filmic ToneMapping + Linear->sRGB 输出转换
       const outputPass = new OutputPass();
       nextComposer.addPass(outputPass);
 
+      // 再在 sRGB [0, 1] 空间叠加克制暗角与轻微对比度（避免在线性空间错误偏置导致画面发雾）
+      if (preset.enableVignette && preset.vignetteStrength > 0.001) {
+        const nextGrade = new ShaderPass(BroadcastGradeShader);
+        nextGrade.uniforms.uVignetteStrength.value = preset.vignetteStrength;
+        nextComposer.addPass(nextGrade);
+        gradePass = nextGrade;
+      }
+
       composer = nextComposer;
-      bloomPass = nextBloom;
-      gradePass = nextGrade;
       activeEnabled = true;
+      activeBloomFlag = wantBloom;
     } catch {
       disposeComposer();
     }
@@ -259,7 +284,8 @@ export function createBroadcastPostFx(
         disposeComposer();
         return;
       }
-      if (!composer) {
+      const wantBloom = preset.enableBloom && preset.bloomStrength > 0.001;
+      if (!composer || wantBloom !== activeBloomFlag) {
         setupComposer(preset, w, h);
         return;
       }

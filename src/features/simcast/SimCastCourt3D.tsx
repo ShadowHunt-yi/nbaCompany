@@ -96,6 +96,7 @@ import { resolveTeamArenaTheme } from './arenaThemes';
 import {
   SIM_QUALITY_ORDER,
   SIM_QUALITY_PRESETS,
+  createAutoDowngradeState,
   downgradeQualityTier,
   resolveInitialQualityTier,
   shouldAutoDowngradeQuality,
@@ -115,6 +116,9 @@ import {
 import {
   SimCastVisualAuditTracker,
   evaluateFocusScreenFraming,
+  evaluateForegroundPlayerAreaPct,
+  sampleWebGLCanvasPixelMetrics,
+  type PixelLuminanceMetrics,
 } from './visualAudit';
 
 export type SimCameraMode = 'broadcast' | 'director' | '2k-cam' | 'closeup' | 'tactical';
@@ -218,6 +222,10 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
   const mountRef = useRef<HTMLDivElement>(null);
   const [cameraMode, setCameraMode] = useState<SimCameraMode>('broadcast');
   const [qualityTier, setQualityTier] = useState<SimQualityTier>(() => resolveInitialQualityTier());
+  const [qualityNotice, setQualityNotice] = useState<{
+    fromTier: SimQualityTier;
+    toTier: SimQualityTier;
+  } | null>(null);
   const [webglFailed, setWebglFailed] = useState(false);
   const [slowMoBadge, setSlowMoBadge] = useState(false);
   const [callout, setCallout] = useState<BroadcastCallout | null>(null);
@@ -241,6 +249,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
   const timeScaleRef = useRef(timeScale);
   const camModeRef = useRef<SimCameraMode>(cameraMode);
   const qualityTierRef = useRef<SimQualityTier>(qualityTier);
+  const userLockedQualityRef = useRef<boolean>(false);
   const cinemaModeRef = useRef<boolean>(cinemaMode);
   const replayModeRef = useRef(replayMode);
   const replayNonceRef = useRef(replayNonce);
@@ -355,9 +364,10 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, initialPreset.maxPixelRatio));
     renderer.setSize(w, h, false);
     renderer.shadowMap.enabled = initialPreset.enableShadows;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // Three.js 0.187 已移除 PCFSoftShadowMap，使用标准 PCFShadowMap + shadow.radius 柔化边缘（0 控制台告警）
+    renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.08;
+    renderer.toneMappingExposure = 1.0;
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
     renderer.domElement.style.display = 'block';
@@ -402,7 +412,11 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
     const postFx = createBroadcastPostFx(renderer, scene, camera, w, h, initialPreset);
     const contactShadowTex = createContactShadowTexture();
     const visualAudit = new SimCastVisualAuditTracker();
+    const pixelScratchCanvas = document.createElement('canvas');
+    let latestPixelMetrics: PixelLuminanceMetrics | null = null;
     let appliedQualityTier: SimQualityTier = qualityTierRef.current;
+    let autoDowngradeCount = 0;
+    const autoDowngradeState = createAutoDowngradeState(120);
 
     const { texture: courtTex, cancel: cancelCourtLogo } = createCourtCanvasTexture(
       homeTeam,
@@ -1350,6 +1364,9 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       postFx.applyPreset(preset, rw, rh);
       appliedQualityTier = tier;
       visualAudit.resetFrameWindow();
+      autoDowngradeState.warmupFramesRemaining = 90;
+      autoDowngradeState.consecutiveSlowWindows = 0;
+      latestPixelMetrics = null;
     };
 
     const handleResize = () => {
@@ -1371,7 +1388,6 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
     let lastReplayMode = replayModeRef.current;
     let lastIsRevealed = isRevealedRef.current;
     let prevReplayCut: ReplayCameraCut | null = null;
-    let autoDowngradeCooldown = 0;
     const otherPlayerPosScratch: THREE.Vector3[] = Array.from({ length: 10 }, () => new THREE.Vector3());
 
     const animate = (now: number) => {
@@ -1388,11 +1404,12 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       lastTs = now;
 
       // 实时响应画质档位切换
+      autoDowngradeState.userLockedTier = userLockedQualityRef.current;
       if (qualityTierRef.current !== appliedQualityTier) {
         applyLiveQualityTier(qualityTierRef.current);
       }
-      if (autoDowngradeCooldown > 0) {
-        autoDowngradeCooldown = Math.max(0, autoDowngradeCooldown - dtSec);
+      if (autoDowngradeState.cooldownSec > 0) {
+        autoDowngradeState.cooldownSec = Math.max(0, autoDowngradeState.cooldownSec - dtSec);
       }
 
       const ev = eventRef.current;
@@ -2301,11 +2318,23 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       camera.updateMatrixWorld();
       postFx.render();
 
-      // 8b. 实时视觉与性能门禁采样（帧时间 p95 / 遮挡率 / 焦点安全框占比 / 自动降档保护）
+      // 8b. 实时像素级画质与性能门禁采样（仅在播放态、前台且预热完成后统计真实 GPU 帧时间，杜绝暂停/后台/截图毛刺误降档）
       const liveCenterOccluded =
         (effectiveCamMode === 'closeup' || effectiveCamMode === 'director' || replayModeRef.current) &&
         findCameraSightlineOccluder(camera.position, camLookTarget) !== null;
-      visualAudit.recordFrame(rawFrameMs, liveCenterOccluded);
+
+      if (playingRef.current && !document.hidden) {
+        if (autoDowngradeState.warmupFramesRemaining > 0) {
+          autoDowngradeState.warmupFramesRemaining -= 1;
+        } else {
+          visualAudit.recordFrame(rawFrameMs, liveCenterOccluded);
+        }
+      }
+
+      // 每 ~60 帧（~1 秒）在渲染刚结束时下采样 64×36 像素，审计平均亮度、过曝像素占比与主体对比度
+      if (frameParity % 60 === 15 && !document.hidden) {
+        latestPixelMetrics = sampleWebGLCanvasPixelMetrics(renderer.domElement, pixelScratchCanvas);
+      }
 
       if (frameParity % 15 === 0) {
         const framing = evaluateFocusScreenFraming(
@@ -2313,6 +2342,11 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           focusEnt.pos,
           focusEnt.jumpY,
           focusHeightMeters
+        );
+        const fgAreaPct = evaluateForegroundPlayerAreaPct(
+          camera,
+          focusEnt.pos,
+          otherPlayerPosScratch
         );
         const curPreset = SIM_QUALITY_PRESETS[appliedQualityTier];
         visualAudit.publishSnapshot({
@@ -2325,30 +2359,45 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           replayCut: prevReplayCut,
           qualityTier: appliedQualityTier,
           shadowsEnabled: renderer.shadowMap.enabled,
+          shadowMapType: renderer.shadowMap.enabled ? 'PCFShadowMap' : 'disabled',
           postFxEnabled: curPreset.enablePostFx,
+          bloomEnabled: curPreset.enablePostFx && curPreset.enableBloom && curPreset.bloomStrength > 0,
           permanentFootRingsVisible: effectiveCamMode === 'tactical',
           focusScreenHeightRatio: framing.heightRatio,
           focusHeadroomRatio: framing.headroomRatio,
           focusInSafeFrame: framing.inSafeFrame,
+          foregroundPlayerAreaPct: fgAreaPct,
           centerOcclusionDetected: liveCenterOccluded,
           occlusionRatePct: visualAudit.getOcclusionRatePct(),
           p95FrameTimeMs: visualAudit.getP95FrameTimeMs(),
           avgFrameTimeMs: visualAudit.getAvgFrameTimeMs(),
+          autoDowngradeCount,
           drawCalls: renderer.info.render.calls,
           triangles: renderer.info.render.triangles,
+          pixelMetrics: latestPixelMetrics,
         });
 
-        // 低配设备性能保护：连续帧 p95 超预算自动降一档（每 8 秒最多降一次）
+        // 持续性能保护：仅在直播播放态、非用户手动锁定、经过预热且连续 3 个窗口均偏慢时降一档，并给出明确界面提示
         if (
-          autoDowngradeCooldown <= 0 &&
-          shouldAutoDowngradeQuality(visualAudit.getRecentFrameTimes(), appliedQualityTier)
+          playingRef.current &&
+          !document.hidden &&
+          frameParity % 60 === 0 &&
+          shouldAutoDowngradeQuality(
+            visualAudit.getRecentFrameTimes(),
+            appliedQualityTier,
+            autoDowngradeState,
+            3
+          )
         ) {
+          const prevTier = appliedQualityTier;
           const nextTier = downgradeQualityTier(appliedQualityTier);
           if (nextTier !== appliedQualityTier) {
-            autoDowngradeCooldown = 8.0;
+            autoDowngradeCount += 1;
+            autoDowngradeState.cooldownSec = 20.0;
             qualityTierRef.current = nextTier;
             applyLiveQualityTier(nextTier);
             setQualityTier(nextTier);
+            setQualityNotice({ fromTier: prevTier, toTier: nextTier });
           }
         }
       }
@@ -2390,9 +2439,15 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
     };
 
     const handleVisibility = () => {
-      if (!document.hidden && !disposed && rafId === 0) {
-        lastTs = performance.now();
-        rafId = requestAnimationFrame(animate);
+      if (!document.hidden && !disposed) {
+        // 切回前台时重置帧率窗口与预热计数，避免后台节流触发误降档
+        visualAudit.resetFrameWindow();
+        autoDowngradeState.warmupFramesRemaining = 90;
+        autoDowngradeState.consecutiveSlowWindows = 0;
+        if (rafId === 0) {
+          lastTs = performance.now();
+          rafId = requestAnimationFrame(animate);
+        }
       }
     };
     document.addEventListener('visibilitychange', handleVisibility);
@@ -2492,7 +2547,16 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
   const handleCycleQualityTier = () => {
     const idx = SIM_QUALITY_ORDER.indexOf(qualityTier);
     const next = SIM_QUALITY_ORDER[(idx + 1) % SIM_QUALITY_ORDER.length];
+    userLockedQualityRef.current = true;
+    setQualityNotice(null);
     setQualityTier(next);
+  };
+
+  const handleRestoreQualityTier = () => {
+    if (!qualityNotice) return;
+    userLockedQualityRef.current = true;
+    setQualityTier(qualityNotice.fromTier);
+    setQualityNotice(null);
   };
 
   return (
@@ -2643,6 +2707,29 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
               </span>
               <span className="text-white/30">·</span>
               <span className="text-[#CBD5E1]">{homeArenaTheme.themeBadge}</span>
+            </div>
+          )}
+
+          {qualityNotice && (
+            <div className="pointer-events-auto px-2.5 py-1 rounded-lg bg-[#0F172A]/92 border border-[#F59E0B]/55 text-[10px] text-[#FEF3C7] backdrop-blur-md flex items-center gap-2 shadow-lg">
+              <span>
+                帧率偏低，已自动切换为「{SIM_QUALITY_PRESETS[qualityNotice.toTier].label}」
+              </span>
+              <button
+                type="button"
+                onClick={handleRestoreQualityTier}
+                className="px-1.5 py-0.5 rounded bg-[#F59E0B]/25 hover:bg-[#F59E0B]/40 border border-[#F59E0B]/60 text-[#FDE68A] font-semibold cursor-pointer"
+              >
+                恢复{SIM_QUALITY_PRESETS[qualityNotice.fromTier].label}
+              </button>
+              <button
+                type="button"
+                onClick={() => setQualityNotice(null)}
+                aria-label="关闭画质提示"
+                className="text-[#94A3B8] hover:text-white cursor-pointer"
+              >
+                ×
+              </button>
             </div>
           )}
         </div>

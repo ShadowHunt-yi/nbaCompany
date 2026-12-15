@@ -1,0 +1,26 @@
+src/features/simcast/SimCastCourt3D.tsx
+  h_6984196a933a03 3-4,168-169,188-226,263,268,296-297,299-300,319,321-322,1395,1457-1458,1620-1622,2299,2328-2329,2333,2390-2392,2396-2397,2513-2544,2549-2551,2638,2644-2645,2650-2657,2660-2661,2667,2676-2686,2691-2692,2694,2741-2744,2751,2761,2763-2764,2768,2775-2805,2810,2813-2814,2818,2850,2874-2877
+src/features/simcast/__tests__/visualDirectorAndQuality.test.ts
+  h_6984196a933a03 25,68-69,72-78,85,105-106,108-124,243
+src/features/simcast/cameraDirector.ts
+  h_6984196a933a03 40-41,196,198
+src/features/simcast/lightingAndPostFx.ts
+  h_6984196a933a03 62-106,143,164,170-171,174-180,258-260,334-336,340
+src/features/simcast/qualityTiers.ts
+  h_6984196a933a03 9,14,20,35,55,57-59,75,77-81,84-85,96,98-107,109,131,139,144-146,154-166,182
+src/features/simcast/simcastSceneBuilders.ts
+  h_6984196a933a03 391,708,712,714,1047
+src/features/simcast/visualAudit.ts
+  h_6984196a933a03 207-208,212-228,261-262
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "11cfe2814688e2265298970370c75ac539360892",
+  "prompts": {},
+  "humans": {
+    "h_6984196a933a03": {
+      "author": "qiyi <1724747604@qq.com>"
+    }
+  }
+}

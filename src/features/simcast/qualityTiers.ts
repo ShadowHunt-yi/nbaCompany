@@ -1,4 +1,4 @@
-export type SimQualityTier = 'low' | 'medium' | 'high' | 'ultra';
+export type SimQualityTier = 'low' | 'medium' | 'high';
 
 export interface SimQualityPreset {
   readonly tier: SimQualityTier;
@@ -11,19 +11,13 @@ export interface SimQualityPreset {
   readonly envMapIntensity: number;
   readonly floorClearcoat: number;
   readonly floorClearcoatRoughness: number;
-  /** 是否启用 Three.js EffectComposer 后处理管线（仅当未来具备材质/图层局部 Bloom 遮罩时开启） */
-  readonly enablePostFx: boolean;
-  readonly enableBloom: boolean;
-  readonly bloomStrength: number;
-  readonly bloomRadius: number;
-  readonly bloomThreshold: number;
   /** 零 GPU 额外 Pass 开销的轻量 CSS 广播暗角强度（0 表示关闭） */
   readonly enableVignette: boolean;
   readonly vignetteStrength: number;
   readonly targetFrameMs: number;
 }
 
-export const SIM_QUALITY_ORDER: readonly SimQualityTier[] = ['low', 'medium', 'high', 'ultra'];
+export const SIM_QUALITY_ORDER: readonly SimQualityTier[] = ['low', 'medium', 'high'];
 
 export const SIM_QUALITY_PRESETS: Readonly<Record<SimQualityTier, SimQualityPreset>> = {
   low: {
@@ -37,11 +31,6 @@ export const SIM_QUALITY_PRESETS: Readonly<Record<SimQualityTier, SimQualityPres
     envMapIntensity: 0.0,
     floorClearcoat: 0.0,
     floorClearcoatRoughness: 0.58,
-    enablePostFx: false,
-    enableBloom: false,
-    bloomStrength: 0,
-    bloomRadius: 0,
-    bloomThreshold: 2.5,
     enableVignette: false,
     vignetteStrength: 0,
     targetFrameMs: 16.7,
@@ -55,13 +44,8 @@ export const SIM_QUALITY_PRESETS: Readonly<Record<SimQualityTier, SimQualityPres
     shadowRadius: 2.2,
     enablePmremEnv: true,
     envMapIntensity: 0.28,
-    floorClearcoat: 0.14,
+    floorClearcoat: 0.12,
     floorClearcoatRoughness: 0.54,
-    enablePostFx: false,
-    enableBloom: false,
-    bloomStrength: 0,
-    bloomRadius: 0,
-    bloomThreshold: 2.5,
     enableVignette: false,
     vignetteStrength: 0,
     targetFrameMs: 16.7,
@@ -69,44 +53,16 @@ export const SIM_QUALITY_PRESETS: Readonly<Record<SimQualityTier, SimQualityPres
   high: {
     tier: 'high',
     label: '高画质',
-    maxPixelRatio: 1.5,
+    maxPixelRatio: 1.75,
     enableShadows: true,
     shadowMapSize: 2048,
-    shadowRadius: 2.6,
+    shadowRadius: 2.8,
     enablePmremEnv: true,
-    envMapIntensity: 0.34,
-    floorClearcoat: 0.18,
-    floorClearcoatRoughness: 0.5,
-    // 直通原生 WebGL MSAA 渲染 + 轻量 CSS 暗角（无需为了暗角跑整套 HalfFloat EffectComposer！）
-    enablePostFx: false,
-    enableBloom: false,
-    bloomStrength: 0,
-    bloomRadius: 0,
-    bloomThreshold: 2.5,
+    envMapIntensity: 0.36,
+    floorClearcoat: 0.2,
+    floorClearcoatRoughness: 0.48,
     enableVignette: true,
-    vignetteStrength: 0.16,
-    targetFrameMs: 16.7,
-  },
-  ultra: {
-    tier: 'ultra',
-    label: '影院',
-    maxPixelRatio: 2.0,
-    enableShadows: true,
-    shadowMapSize: 2048,
-    shadowRadius: 3.0,
-    enablePmremEnv: true,
-    envMapIntensity: 0.38,
-    floorClearcoat: 0.22,
-    floorClearcoatRoughness: 0.46,
-    // 在实现真正的材质/图层局部自发光遮罩前，关闭全屏 UnrealBloomPass（杜绝 Ultra 灰雾/黄绿泛光），
-    // 以原生 2x 高清锐利渲染 + 最高级软阴影 + 细腻清漆反射 + 影院暗角作为 Ultra 视觉优势
-    enablePostFx: false,
-    enableBloom: false,
-    bloomStrength: 0,
-    bloomRadius: 0,
-    bloomThreshold: 2.5,
-    enableVignette: true,
-    vignetteStrength: 0.22,
+    vignetteStrength: 0.18,
     targetFrameMs: 16.7,
   },
 };
@@ -124,16 +80,23 @@ export function downgradeQualityTier(current: SimQualityTier): SimQualityTier {
   return SIM_QUALITY_ORDER[idx - 1];
 }
 
+/**
+ * 基于真实流逝时间（秒）的自适应降档状态：
+ * - 彻底摒弃按“帧数”预热与按“每 60 帧”检查（在 5fps 低配设备上会拖延 18–36 秒！）
+ * - 预热严格控制在 1.5s，每 1.0s 评估一次；极端 5fps 设备可在 ~3.5–4.5s 内可靠降档保护！
+ */
 export interface AutoDowngradeState {
-  warmupFramesRemaining: number;
+  warmupSecRemaining: number;
+  evalElapsedSec: number;
   consecutiveSlowWindows: number;
   cooldownSec: number;
   autoEnabled: boolean;
 }
 
-export function createAutoDowngradeState(warmupFrames = 120): AutoDowngradeState {
+export function createAutoDowngradeState(warmupSec = 1.5): AutoDowngradeState {
   return {
-    warmupFramesRemaining: warmupFrames,
+    warmupSecRemaining: warmupSec,
+    evalElapsedSec: 0,
     consecutiveSlowWindows: 0,
     cooldownSec: 0,
     autoEnabled: true,
@@ -142,52 +105,68 @@ export function createAutoDowngradeState(warmupFrames = 120): AutoDowngradeState
 
 /**
  * 评估持续低帧率窗口：
- * - 普通偏慢设备：需要 p95 > 24.5ms 且 中位数 p50 > 19.5ms（过滤偶发单帧抖动）
- * - 极端低帧率设备（< 12fps，单帧 85–200ms）：即使样本较少（>= 15 帧）只要持续慢帧占比 >= 70% 同样立刻判定偏慢！
+ * - 极端低帧率快判通道（例如 5–12fps，单帧 >= 70ms）：仅需 >= 6 帧且占比 >= 70% 即判定持续卡顿
+ * - 普通偏慢设备：需要 >= 45 帧且 p95 > 24.5ms 且中位数 p50 > 19.5ms（过滤偶发抖动）
  */
 export function evaluateSustainedSlowWindow(
   frameTimesMs: readonly number[],
   p95BudgetMs = 24.5,
   medianBudgetMs = 19.5,
-  minSamples = 60
-): boolean {
-  if (frameTimesMs.length === 0) return false;
+  minSamples = 45
+): { isSlow: boolean; isSevere: boolean } {
+  if (frameTimesMs.length === 0) return { isSlow: false, isSevere: false };
 
-  // 极端低帧率快判通道（例如 5–10fps，100–200ms/帧，避免等待 60 帧长达 10 秒才响应）
-  if (frameTimesMs.length >= 15) {
+  if (frameTimesMs.length >= 6) {
     let severeSlowCount = 0;
     for (let i = 0; i < frameTimesMs.length; i++) {
       if (frameTimesMs[i] >= 70) severeSlowCount += 1;
     }
     if (severeSlowCount / frameTimesMs.length >= 0.7) {
-      return true;
+      return { isSlow: true, isSevere: true };
     }
   }
 
-  if (frameTimesMs.length < minSamples) return false;
+  if (frameTimesMs.length < minSamples) return { isSlow: false, isSevere: false };
   const sorted = [...frameTimesMs].sort((a, b) => a - b);
   const p50 = sorted[Math.floor(sorted.length * 0.5)];
   const p95 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))];
-  return p95 > p95BudgetMs && p50 > medianBudgetMs;
+  const slow = p95 > p95BudgetMs && p50 > medianBudgetMs;
+  return { isSlow: slow, isSevere: false };
 }
 
-export function shouldAutoDowngradeQuality(
+/**
+ * 按真实时钟步进自动降档状态机（每 ~1.0s 评估一次；极端卡顿连续 2 秒即降档，普通偏慢连续 3 秒降档）
+ */
+export function stepAutoDowngradeClock(
+  state: AutoDowngradeState,
+  elapsedSec: number,
   frameTimesMs: readonly number[],
   currentTier: SimQualityTier,
-  state?: AutoDowngradeState,
-  requiredConsecutiveWindows = 3
+  evalIntervalSec = 1.0
 ): boolean {
-  if (currentTier === 'low') return false;
-  if (state) {
-    if (!state.autoEnabled || state.warmupFramesRemaining > 0 || state.cooldownSec > 0) {
-      return false;
-    }
+  const safeDt = Math.max(0, Math.min(0.5, elapsedSec));
+  if (state.cooldownSec > 0) {
+    state.cooldownSec = Math.max(0, state.cooldownSec - safeDt);
   }
-  const isSlow = evaluateSustainedSlowWindow(frameTimesMs);
-  if (!state) return isSlow;
+  if (state.warmupSecRemaining > 0) {
+    state.warmupSecRemaining = Math.max(0, state.warmupSecRemaining - safeDt);
+    return false;
+  }
+  if (!state.autoEnabled || currentTier === 'low' || state.cooldownSec > 0) {
+    return false;
+  }
+
+  state.evalElapsedSec += safeDt;
+  if (state.evalElapsedSec < evalIntervalSec) {
+    return false;
+  }
+  state.evalElapsedSec -= evalIntervalSec;
+
+  const { isSlow, isSevere } = evaluateSustainedSlowWindow(frameTimesMs);
   if (isSlow) {
     state.consecutiveSlowWindows += 1;
-    if (state.consecutiveSlowWindows >= requiredConsecutiveWindows) {
+    const required = isSevere ? 2 : 3;
+    if (state.consecutiveSlowWindows >= required) {
       state.consecutiveSlowWindows = 0;
       return true;
     }

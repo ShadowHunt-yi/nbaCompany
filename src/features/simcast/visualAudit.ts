@@ -7,6 +7,14 @@ export interface PixelLuminanceMetrics {
   readonly avgLuminance: number;
   readonly overexposedPixelPct: number;
   readonly subjectContrastRatio: number;
+  /** 中心球场区域平均饱和度 (0..1)，拦截整体发灰或过饱和失真 */
+  readonly avgSaturation: number;
+  /** 中心区域绿色通道相对红蓝均值的偏移比 G / ((R+B)/2)，精准拦截黄绿偏色/泛光污染 */
+  readonly centerGreenCastRatio: number;
+  /** 背景区域 RGB 通道最大偏差 (0..1)，监测背景灯光异常染色 */
+  readonly bgChannelImbalance: number;
+  readonly centerAvgRgb: readonly [number, number, number];
+  readonly bgAvgRgb: readonly [number, number, number];
   readonly pixelGatePass: boolean;
 }
 
@@ -45,8 +53,10 @@ declare global {
 }
 
 /**
- * 纯函数像素级画质门禁审计（平均亮度、过曝像素占比、中心/背景主体对比度）
- * - 有效拦截高画质 Bloom 过曝、整体发白起雾、全黑渲染失败等回归问题
+ * 纯函数像素级画质与色彩偏移门禁审计：
+ * - 亮度与曝光：avgLuminance、overexposedPixelPct
+ * - 主体层次：subjectContrastRatio
+ * - 色彩偏移与饱和度：centerGreenCastRatio、avgSaturation、bgChannelImbalance（拦截黄绿泛光偏色、整体发灰或异常染色）
  */
 export function computePixelLuminanceMetrics(
   rgba: Uint8ClampedArray | Uint8Array,
@@ -59,8 +69,15 @@ export function computePixelLuminanceMetrics(
   let centerSum = 0;
   let centerSqSum = 0;
   let centerCount = 0;
+  let centerR = 0;
+  let centerG = 0;
+  let centerB = 0;
+  let centerSatSum = 0;
   let bgSum = 0;
   let bgCount = 0;
+  let bgR = 0;
+  let bgG = 0;
+  let bgB = 0;
 
   const cxMin = Math.floor(width * 0.22);
   const cxMax = Math.ceil(width * 0.78);
@@ -78,6 +95,7 @@ export function computePixelLuminanceMetrics(
       lumaSum += luma;
 
       const maxCh = Math.max(r, g, b);
+      const minCh = Math.min(r, g, b);
       if (maxCh >= 245 && luma >= 0.92) {
         overexposedCount += 1;
       }
@@ -85,9 +103,16 @@ export function computePixelLuminanceMetrics(
       if (inCy && x >= cxMin && x < cxMax) {
         centerSum += luma;
         centerSqSum += luma * luma;
+        centerR += r;
+        centerG += g;
+        centerB += b;
+        centerSatSum += maxCh > 0 ? (maxCh - minCh) / maxCh : 0;
         centerCount += 1;
       } else {
         bgSum += luma;
+        bgR += r;
+        bgG += g;
+        bgB += b;
         bgCount += 1;
       }
     }
@@ -95,12 +120,27 @@ export function computePixelLuminanceMetrics(
 
   const avgLuminance = lumaSum / totalPixels;
   const overexposedPixelPct = (overexposedCount / totalPixels) * 100;
-  const centerMean = centerCount > 0 ? centerSum / centerCount : avgLuminance;
-  const bgMean = bgCount > 0 ? bgSum / bgCount : avgLuminance;
-  const centerVariance = Math.max(0, centerSqSum / Math.max(1, centerCount) - centerMean * centerMean);
+  const safeCenter = Math.max(1, centerCount);
+  const safeBg = Math.max(1, bgCount);
+  const centerMean = centerSum / safeCenter;
+  const bgMean = bgSum / safeBg;
+  const centerVariance = Math.max(0, centerSqSum / safeCenter - centerMean * centerMean);
   const centerStd = Math.sqrt(centerVariance);
 
-  // 主体对比度综合衡量中心球场与边缘球馆明暗分离度 + 中心纹理局部反差
+  const avgCenterR = centerR / safeCenter;
+  const avgCenterG = centerG / safeCenter;
+  const avgCenterB = centerB / safeCenter;
+  const avgBgR = bgR / safeBg;
+  const avgBgG = bgG / safeBg;
+  const avgBgB = bgB / safeBg;
+
+  const avgSaturation = centerSatSum / safeCenter;
+  // 中心绿色偏色比：正常暖木地板 + 球衣在 ~0.85–1.18，严重黄绿偏色/绿雾会突破 > 1.28
+  const centerRbAvg = Math.max(12, (avgCenterR + avgCenterB) * 0.5);
+  const centerGreenCastRatio = avgCenterG / centerRbAvg;
+  const bgChannelImbalance =
+    (Math.max(avgBgR, avgBgG, avgBgB) - Math.min(avgBgR, avgBgG, avgBgB)) / 255;
+
   const separationRatio = (Math.max(centerMean, bgMean) + 0.05) / (Math.min(centerMean, bgMean) + 0.05);
   const subjectContrastRatio = separationRatio * (1 + centerStd * 1.4);
 
@@ -108,12 +148,21 @@ export function computePixelLuminanceMetrics(
     avgLuminance >= 0.08 &&
     avgLuminance <= 0.62 &&
     overexposedPixelPct <= 4.0 &&
-    subjectContrastRatio >= 1.12;
+    subjectContrastRatio >= 1.12 &&
+    avgSaturation >= 0.08 &&
+    avgSaturation <= 0.72 &&
+    centerGreenCastRatio <= 1.28 &&
+    bgChannelImbalance <= 0.28;
 
   return {
     avgLuminance: Number(avgLuminance.toFixed(4)),
     overexposedPixelPct: Number(overexposedPixelPct.toFixed(2)),
     subjectContrastRatio: Number(subjectContrastRatio.toFixed(3)),
+    avgSaturation: Number(avgSaturation.toFixed(3)),
+    centerGreenCastRatio: Number(centerGreenCastRatio.toFixed(3)),
+    bgChannelImbalance: Number(bgChannelImbalance.toFixed(3)),
+    centerAvgRgb: [Math.round(avgCenterR), Math.round(avgCenterG), Math.round(avgCenterB)],
+    bgAvgRgb: [Math.round(avgBgR), Math.round(avgBgG), Math.round(avgBgB)],
     pixelGatePass,
   };
 }
@@ -182,7 +231,6 @@ export function evaluateForegroundPlayerAreaPct(
   for (const other of otherPlayerPositions) {
     if (other.distanceToSquared(focusPos) < 0.16) continue;
     const dist = camera.position.distanceTo(other);
-    // 仅统计站在焦点球员前方（更靠近镜头）的非焦点球员
     if (dist >= focusDist - 0.35 || dist < 0.4) continue;
 
     const headNdc = new THREE.Vector3(other.x, 1.98, other.z).project(camera);
@@ -210,8 +258,6 @@ export class SimCastVisualAuditTracker {
 
   recordFrame(frameMs: number, occluded: boolean): void {
     const safeMs = Math.max(0.5, frameMs);
-    // 仅过滤孤立的单帧毛刺（如截图/GC/切标签造成的单次 > 120ms 尖峰，且上一帧流畅 < 45ms）；
-    // 若连续出现高耗时帧（极端低配设备持续 < 12fps，100–200ms/帧），绝不丢弃，钳制上限 200ms 并计入样本以触发降档保护！
     if (safeMs > 120 && this.lastRawFrameMs < 45 && this.consecutiveSpikeCount === 0) {
       this.consecutiveSpikeCount = 1;
       this.lastRawFrameMs = safeMs;

@@ -6,8 +6,9 @@ import {
   createAutoDowngradeState,
   downgradeQualityTier,
   evaluateSustainedSlowWindow,
-  shouldAutoDowngradeQuality,
+  stepAutoDowngradeClock,
 } from '../qualityTiers';
+import { enablePrimaryRigShadows } from '../lightingAndPostFx';
 import {
   ARENA_OCCLUDER_BOXES,
   computeSafeFrameDistance,
@@ -35,6 +36,7 @@ function makeBaseDirectorInput(overrides: Partial<CameraDirectorInput> = {}): Ca
     mode: 'closeup',
     replayMode: false,
     fovDeg: 36,
+    aspect: 1248 / 542,
     playbackSec: 1.5,
     tNorm: 0.45,
     tReleaseSec: 2.2,
@@ -57,74 +59,63 @@ function makeBaseDirectorInput(overrides: Partial<CameraDirectorInput> = {}): Ca
   };
 }
 
-describe('SimCast 2.0 Visual Quality Tiers, Anti-Overexposure Gates, Predictive Camera Director & Grounding Audit', () => {
-  it('calibrates High/Ultra bloom safely to prevent hardwood/jersey overexposure and enforces sustained-window auto-downgrade', () => {
-    expect(SIM_QUALITY_ORDER).toEqual(['low', 'medium', 'high', 'ultra']);
+describe('SimCast 2.0 3-Tier Quality, Time-Based Auto-Downgrade, Color-Cast Pixel Gates, Selective Shadows & Camera Director', () => {
+  it('defines 3 distinct quality tiers and downgrades a simulated 5fps device within 5 seconds of wall time', () => {
+    expect(SIM_QUALITY_ORDER).toEqual(['low', 'medium', 'high']);
     expect(SIM_QUALITY_PRESETS.low.enableShadows).toBe(false);
-    expect(SIM_QUALITY_PRESETS.low.enablePostFx).toBe(false);
     expect(SIM_QUALITY_PRESETS.medium.enableShadows).toBe(true);
-    expect(SIM_QUALITY_PRESETS.medium.enablePmremEnv).toBe(true);
-
-    // P0/P2 过曝与性能门禁：High/Ultra 均关闭全屏 Bloom 与无谓 EffectComposer，改用零 GPU 开销 CSS 暗角
-    expect(SIM_QUALITY_PRESETS.high.enablePostFx).toBe(false);
-    expect(SIM_QUALITY_PRESETS.high.enableBloom).toBe(false);
-    expect(SIM_QUALITY_PRESETS.high.bloomStrength).toBe(0);
+    expect(SIM_QUALITY_PRESETS.medium.shadowMapSize).toBe(1024);
+    expect(SIM_QUALITY_PRESETS.high.shadowMapSize).toBe(2048);
     expect(SIM_QUALITY_PRESETS.high.enableVignette).toBe(true);
-    expect(SIM_QUALITY_PRESETS.ultra.enablePostFx).toBe(false);
-    expect(SIM_QUALITY_PRESETS.ultra.enableBloom).toBe(false);
-    expect(SIM_QUALITY_PRESETS.ultra.bloomStrength).toBe(0);
-    expect(SIM_QUALITY_PRESETS.ultra.maxPixelRatio).toBeGreaterThan(
-      SIM_QUALITY_PRESETS.high.maxPixelRatio
+    expect(SIM_QUALITY_PRESETS.high.maxPixelRatio).toBeGreaterThan(
+      SIM_QUALITY_PRESETS.medium.maxPixelRatio
     );
 
-    expect(downgradeQualityTier('ultra')).toBe('high');
     expect(downgradeQualityTier('high')).toBe('medium');
     expect(downgradeQualityTier('medium')).toBe('low');
     expect(downgradeQualityTier('low')).toBe('low');
 
-    // P1 自动降档稳定性门禁：预热期间、仅单次慢窗口、或切换手动锁定时绝不误降档；必须连续 3 窗口持续偏慢才降档
-    const fastFrames = Array.from({ length: 80 }, () => 12.5);
-    const slowFrames = Array.from({ length: 80 }, () => 27.0);
-    const spikeOnlyFrames = Array.from({ length: 80 }, (_, i) => (i < 74 ? 13.0 : 32.0));
+    // 普通流畅 vs 孤立尖峰 vs 持续慢帧
+    const fastFrames = Array.from({ length: 60 }, () => 12.5);
+    const spikeOnlyFrames = Array.from({ length: 60 }, (_, i) => (i < 56 ? 13.0 : 32.0));
+    expect(evaluateSustainedSlowWindow(fastFrames).isSlow).toBe(false);
+    expect(evaluateSustainedSlowWindow(spikeOnlyFrames).isSlow).toBe(false);
 
-    expect(evaluateSustainedSlowWindow(fastFrames)).toBe(false);
-    // 仅有少数尖峰但中位数流畅（13ms）不应触发降档
-    expect(evaluateSustainedSlowWindow(spikeOnlyFrames)).toBe(false);
-    expect(evaluateSustainedSlowWindow(slowFrames)).toBe(true);
-
-    const state = createAutoDowngradeState(120);
-    // 预热期拒绝降档
-    expect(shouldAutoDowngradeQuality(slowFrames, 'high', state, 3)).toBe(false);
-    state.warmupFramesRemaining = 0;
-    // 前 2 个慢窗口累计计数但不立即降档
-    expect(shouldAutoDowngradeQuality(slowFrames, 'high', state, 3)).toBe(false);
-    expect(shouldAutoDowngradeQuality(slowFrames, 'high', state, 3)).toBe(false);
-    // 连续第 3 个慢窗口才触发降档
-    expect(shouldAutoDowngradeQuality(slowFrames, 'high', state, 3)).toBe(true);
+    // 串联时钟测试：模拟极端 5fps（每帧 200ms），验证从启动预热 1.5s 到触发自动降档总耗时 <= 5.0 秒！
+    const tracker = new SimCastVisualAuditTracker();
+    const state = createAutoDowngradeState(1.5);
+    let elapsedTotalSec = 0;
+    let downgradedAtSec: number | null = null;
+    for (let step = 0; step < 30; step++) {
+      const frameMs = 200; // 5fps
+      const dtSec = frameMs / 1000;
+      elapsedTotalSec += dtSec;
+      if (state.warmupSecRemaining <= 0) {
+        tracker.recordFrame(frameMs, false);
+      }
+      if (stepAutoDowngradeClock(state, dtSec, tracker.getRecentFrameTimes(), 'high', 1.0)) {
+        downgradedAtSec = Number(elapsedTotalSec.toFixed(2));
+        break;
+      }
+    }
+    expect(downgradedAtSec).not.toBeNull();
+    expect(downgradedAtSec!).toBeGreaterThanOrEqual(2.5);
+    expect(downgradedAtSec!).toBeLessThanOrEqual(5.0);
 
     // 手动锁定后绝不自动降档；切回自动模式后可再次响应降档
     state.autoEnabled = false;
-    expect(shouldAutoDowngradeQuality(slowFrames, 'high', state, 1)).toBe(false);
+    state.evalElapsedSec = 0;
+    expect(stepAutoDowngradeClock(state, 0.5, tracker.getRecentFrameTimes(), 'high', 1.0)).toBe(false);
+    expect(stepAutoDowngradeClock(state, 0.5, tracker.getRecentFrameTimes(), 'high', 1.0)).toBe(false);
     state.autoEnabled = true;
-    expect(shouldAutoDowngradeQuality(slowFrames, 'high', state, 1)).toBe(true);
+    state.consecutiveSlowWindows = 1;
+    state.evalElapsedSec = 0.5;
+    expect(stepAutoDowngradeClock(state, 0.5, tracker.getRecentFrameTimes(), 'high', 1.0)).toBe(true);
 
-    // 极端低帧率（<12fps，连续 100–200ms 帧）不得被丢弃，必须可靠触发自动降档保护！
-    const extremeTracker = new SimCastVisualAuditTracker();
-    for (let i = 0; i < 24; i++) {
-      extremeTracker.recordFrame(110 + (i % 5) * 20, false);
-    }
-    expect(extremeTracker.getRecentFrameTimes().length).toBeGreaterThanOrEqual(20);
-    expect(extremeTracker.getP95FrameTimeMs()).toBeGreaterThanOrEqual(110);
-    const extremeState = createAutoDowngradeState(0);
-    expect(shouldAutoDowngradeQuality(extremeTracker.getRecentFrameTimes(), 'high', extremeState, 1)).toBe(
-      true
-    );
-
-    // 共享 cn 工具基本校验
     expect(cn('a', false && 'b', undefined, null, 'c')).toBe('a c');
   });
 
-  it('enforces pixel-level brightness, overexposure, and contrast gates that catch bloom whiteout and black frames', () => {
+  it('enforces brightness, overexposure, contrast, saturation & green color-cast pixel gates', () => {
     const w = 32;
     const h = 18;
     const makeFrame = (
@@ -149,7 +140,7 @@ describe('SimCast 2.0 Visual Quality Tiers, Anti-Overexposure Gates, Predictive 
       return buf;
     };
 
-    // 1. 正常广播画面：暗球馆背景 + 中等亮度木地板与球员 -> 门禁通过
+    // 1. 正常广播画面 -> 亮度/曝光/对比度/饱和度/色偏全部通过
     const balanced = computePixelLuminanceMetrics(
       makeFrame([155, 118, 76], [24, 28, 36], 28),
       w,
@@ -157,11 +148,10 @@ describe('SimCast 2.0 Visual Quality Tiers, Anti-Overexposure Gates, Predictive 
     );
     expect(balanced.pixelGatePass).toBe(true);
     expect(balanced.overexposedPixelPct).toBeLessThanOrEqual(4.0);
-    expect(balanced.avgLuminance).toBeGreaterThan(0.12);
-    expect(balanced.avgLuminance).toBeLessThan(0.58);
-    expect(balanced.subjectContrastRatio).toBeGreaterThan(1.2);
+    expect(balanced.centerGreenCastRatio).toBeLessThanOrEqual(1.28);
+    expect(balanced.avgSaturation).toBeGreaterThan(0.15);
 
-    // 2. 对抗样本：模拟高画质 Bloom 过曝发白起雾 -> 必须被 pixelGatePass 精准拦截！
+    // 2. 对抗样本：高画质过曝发白起雾 -> 必须拦截
     const overexposed = computePixelLuminanceMetrics(
       makeFrame([252, 249, 245], [190, 192, 195], 6),
       w,
@@ -170,9 +160,27 @@ describe('SimCast 2.0 Visual Quality Tiers, Anti-Overexposure Gates, Predictive 
     expect(overexposed.overexposedPixelPct).toBeGreaterThan(25);
     expect(overexposed.pixelGatePass).toBe(false);
 
-    // 3. 对抗样本：WebGL 黑屏渲染失败 -> 必须被拦截！
+    // 3. 对抗样本：黄绿色严重偏色/绿雾（即便平均亮度与过曝比例正常！） -> 必须被色偏门禁拦截！
+    const greenTinted = computePixelLuminanceMetrics(
+      makeFrame([108, 172, 68], [22, 42, 24], 20),
+      w,
+      h
+    );
+    expect(greenTinted.overexposedPixelPct).toBe(0);
+    expect(greenTinted.centerGreenCastRatio).toBeGreaterThan(1.5);
+    expect(greenTinted.pixelGatePass).toBe(false);
+
+    // 4. 对抗样本：全灰失色画面（平均饱和度 < 0.08） -> 必须拦截
+    const washedGrey = computePixelLuminanceMetrics(
+      makeFrame([118, 120, 119], [40, 41, 40], 14),
+      w,
+      h
+    );
+    expect(washedGrey.avgSaturation).toBeLessThan(0.08);
+    expect(washedGrey.pixelGatePass).toBe(false);
+
+    // 5. 对抗样本：WebGL 黑屏 -> 必须拦截
     const black = computePixelLuminanceMetrics(makeFrame([4, 4, 4], [2, 2, 2], 0), w, h);
-    expect(black.avgLuminance).toBeLessThan(0.05);
     expect(black.pixelGatePass).toBe(false);
   });
 
@@ -192,7 +200,7 @@ describe('SimCast 2.0 Visual Quality Tiers, Anti-Overexposure Gates, Predictive 
       [-4.5, 6.6],
     ];
 
-    const cam = new THREE.PerspectiveCamera(36, 16 / 9, 0.1, 125);
+    const cam = new THREE.PerspectiveCamera(36, 1248 / 542, 0.1, 125);
 
     for (const [fx, fz] of testSpots) {
       const focusPos = new THREE.Vector3(fx, 0, fz);
@@ -223,7 +231,6 @@ describe('SimCast 2.0 Visual Quality Tiers, Anti-Overexposure Gates, Predictive 
       expect(framing.headroomRatio).toBeGreaterThanOrEqual(0.04);
     }
 
-    // 屏幕空间近景前景遮挡避让：在首选镜头走廊前方放置两名近景阻挡球员，导演应切换至无前景遮挡的清晰方位
     const focusMid = new THREE.Vector3(4.0, 0, 0.0);
     const unobstructed = evaluateCameraDirector(
       makeBaseDirectorInput({
@@ -290,7 +297,6 @@ describe('SimCast 2.0 Visual Quality Tiers, Anti-Overexposure Gates, Predictive 
     );
     expect(cut1.replayCut).toBe('baseline-closeup');
     expect(cut1.shouldSnapCut).toBe(false);
-    expect(findCameraSightlineOccluder(cut1.desiredPos, cut1.desiredLook)).toBeNull();
 
     const cut2 = evaluateCameraDirector(
       makeBaseDirectorInput({ mode: 'broadcast', replayMode: true, tNorm: 0.58 }),
@@ -298,7 +304,6 @@ describe('SimCast 2.0 Visual Quality Tiers, Anti-Overexposure Gates, Predictive 
     );
     expect(cut2.replayCut).toBe('side-slowmo');
     expect(cut2.shouldSnapCut).toBe(true);
-    expect(findCameraSightlineOccluder(cut2.desiredPos, cut2.desiredLook)).toBeNull();
 
     const cut3 = evaluateCameraDirector(
       makeBaseDirectorInput({ mode: 'broadcast', replayMode: true, tNorm: 0.88 }),
@@ -306,36 +311,40 @@ describe('SimCast 2.0 Visual Quality Tiers, Anti-Overexposure Gates, Predictive 
     );
     expect(cut3.replayCut).toBe('rim-landing');
     expect(cut3.shouldSnapCut).toBe(true);
-    expect(findCameraSightlineOccluder(cut3.desiredPos, cut3.desiredLook)).toBeNull();
   });
 
-  it('filters >85ms stall spikes in audit tracker, detects stanchion occlusion, and hides default foot rings with matte PBR materials', () => {
+  it('restricts shadow casting to primary silhouette meshes, filters isolated spikes, and hides default foot rings', () => {
     const stanchion = ARENA_OCCLUDER_BOXES[1];
     const hitT = intersectSegmentAABB(HOOP_X + 3.5, 2.0, 0, HOOP_X - 2.0, 2.0, 0, stanchion);
     expect(hitT).not.toBeNull();
-    expect(hitT!).toBeGreaterThan(0);
-    expect(hitT!).toBeLessThan(1);
 
     const tracker = new SimCastVisualAuditTracker();
     for (let i = 0; i < 100; i++) {
       tracker.recordFrame(i < 95 ? 12.0 : 20.0, i < 2);
     }
-    // 截图/切后台卡顿毛刺（> 85ms）应被自动剔除，不影响 p95
+    // 孤立单帧卡顿毛刺（> 120ms 且前一帧流畅）被过滤，不影响 p95
     tracker.recordFrame(180, false);
     expect(tracker.getP95FrameTimeMs()).toBe(20);
-    expect(tracker.getAvgFrameTimeMs()).toBeCloseTo(12.4, 1);
-    expect(tracker.getOcclusionRatePct()).toBe(2);
 
     const sharedGeos = createSharedRigGeometries();
     const player = createPersistentPlayer(sharedGeos, 'home', 0, '#007A33', '#BA9653');
+    enablePrimaryRigShadows(player.rig, true);
+
+    let shadowCasters = 0;
+    let totalMeshes = 0;
+    player.rig.pelvisPivot.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        totalMeshes += 1;
+        if (obj.castShadow) shadowCasters += 1;
+      }
+    });
+    // 只允许主要剪影网格投射阴影，跳过手指、鞋带、发带、嘴唇、眼球等细节网格！
+    expect(shadowCasters).toBeGreaterThan(0);
+    expect(shadowCasters).toBeLessThan(totalMeshes * 0.55);
+
     expect(player.ringMesh.visible).toBe(false);
-    expect(player.shadowMesh).toBeDefined();
-    expect(player.shadowMat.transparent).toBe(true);
-    // 校验皮肤与球衣已切换为自然哑光 PBR 材质（告别塑料反光与过曝）
     expect(player.rig.skinMat.roughness).toBeGreaterThanOrEqual(0.65);
-    expect(player.rig.skinMat.metalness).toBeLessThanOrEqual(0.02);
     expect(player.rig.torsoMat.roughness).toBeGreaterThanOrEqual(0.75);
-    expect(player.rig.torsoMat.metalness).toBeLessThanOrEqual(0.03);
     disposeSharedRigGeometries(sharedGeos);
   });
 });

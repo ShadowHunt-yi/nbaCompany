@@ -100,14 +100,14 @@ import {
   createAutoDowngradeState,
   downgradeQualityTier,
   resolveInitialQualityTier,
-  shouldAutoDowngradeQuality,
+  stepAutoDowngradeClock,
   type SimQualityTier,
 } from './qualityTiers';
 import {
   buildBroadcastLightingRig,
-  createBroadcastPostFx,
   createContactShadowTexture,
-  enableMeshShadows,
+  enablePrimaryRigShadows,
+  enablePropShadows,
 } from './lightingAndPostFx';
 import {
   evaluateCameraDirector,
@@ -450,7 +450,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
     const camDesiredPos = new THREE.Vector3(0, 11.4, 17.6);
     const camDesiredLook = new THREE.Vector3(0, 1.35, 0);
 
-    // 30 支球队定制主场广播级三点灯光 + PCF 软阴影 + PMREM 环境反射贴图
+    // 30 支球队定制主场广播级三点灯光 + PCF 软阴影 + 柔和球馆 PMREM 环境反射贴图
     const lightingRig = buildBroadcastLightingRig(
       renderer,
       scene,
@@ -459,14 +459,13 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       awayTeam,
       initialPreset
     );
-    const postFx = createBroadcastPostFx(renderer, scene, camera, w, h, initialPreset);
     const contactShadowTex = createContactShadowTexture();
     const visualAudit = new SimCastVisualAuditTracker();
     const pixelScratchCanvas = document.createElement('canvas');
     let latestPixelMetrics: PixelLuminanceMetrics | null = null;
     let appliedQualityTier: SimQualityTier = qualityTierRef.current;
     let autoDowngradeCount = 0;
-    const autoDowngradeState = createAutoDowngradeState(120);
+    const autoDowngradeState = createAutoDowngradeState(1.5);
 
     const { texture: courtTex, cancel: cancelCourtLogo } = createCourtCanvasTexture(
       homeTeam,
@@ -506,8 +505,8 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
 
     const leftHoop = buildHoopAssembly(-1);
     const rightHoop = buildHoopAssembly(1);
-    enableMeshShadows(leftHoop.group, true, false);
-    enableMeshShadows(rightHoop.group, true, false);
+    enablePropShadows(leftHoop.group, true);
+    enablePropShadows(rightHoop.group, true);
     scene.add(leftHoop.group, rightHoop.group);
 
     const stadium = buildStadiumAtmosphere(homeTeam, awayTeam);
@@ -537,7 +536,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
     );
     const allEntities: PersistentPlayer3D[] = [...homeEntities, ...awayEntities];
     allEntities.forEach((ent) => {
-      enableMeshShadows(ent.bodyGroup, true, false);
+      enablePrimaryRigShadows(ent.rig, true);
       scene.add(ent.root);
     });
     const entityLabelSprites: Array<THREE.Sprite | undefined> = allEntities.map(
@@ -588,7 +587,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
     refBodyGroup.add(refRig.pelvisPivot);
     refBodyGroup.scale.setScalar(0.95);
     refRoot.position.set(0, 0, -7.82);
-    enableMeshShadows(refBodyGroup, true, false);
+    enablePrimaryRigShadows(refRig, true);
     scene.add(refRoot);
     const refSpring = createRigSpringState();
     const refTargetPose = createZeroPose();
@@ -617,10 +616,12 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       if (disposed || !pack) return;
       leftHoop.stanchionFallbackGroup.visible = false;
       rightHoop.stanchionFallbackGroup.visible = false;
+      enablePropShadows(leftHoop.stanchionFallbackGroup, false);
+      enablePropShadows(rightHoop.stanchionFallbackGroup, false);
       const lStanchion = instantiateHoopStanchion(pack, -1, HOOP_X);
       const rStanchion = instantiateHoopStanchion(pack, 1, HOOP_X);
-      enableMeshShadows(lStanchion, true, false);
-      enableMeshShadows(rStanchion, true, false);
+      enablePropShadows(lStanchion, true);
+      enablePropShadows(rStanchion, true);
       leftHoop.group.add(lStanchion);
       rightHoop.group.add(rStanchion);
 
@@ -816,9 +817,9 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         ent.rig.rightShoeSlot.add(instantiateSneaker(pack, upperCol, accentCol, pbr));
         ent.rig.appearance.hasSculptedShoes = true;
 
-        // 立即重新刷一遍外观 DNA，让新挂载的雕塑肢体/发型/袖套/压缩裤瞬间就位并开启软阴影投射！
+        // 立即重新刷一遍外观 DNA，并仅为主要剪影肢体启用阴影（跳过手指/眉毛/眼球/嘴唇/滚边，大幅降低阴影 Pass 负载！）
         applyPlayerAppearanceDNA(ent.rig, ent.bodyGroup, ent.appearanceDNA, ent.teamSide, ent.teamHex);
-        enableMeshShadows(ent.bodyGroup, true, false);
+        enablePrimaryRigShadows(ent.rig, true);
       }
 
       // 场边 3D 主裁判同样装配全套高精度模块化躯干/头雕/双臂/5指手掌/双腿与黑色战靴
@@ -884,7 +885,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       });
       refRig.leftShoeSlot.add(instantiateSneaker(pack, refPantsCol, refTrimCol, pbr));
       refRig.rightShoeSlot.add(instantiateSneaker(pack, refPantsCol, refTrimCol, pbr));
-      enableMeshShadows(refBodyGroup, true, false);
+      enablePrimaryRigShadows(refRig, true);
 
       // InstancedMesh 批渲染替补席 10 张折叠皮椅 + 10 名替补躯干/头雕（140+ Draw Calls → 5 Draw Calls！）
       stadium.benchSeatsFallback.visible = false;
@@ -1412,10 +1413,10 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         scene.environment = null;
       }
       courtMat.needsUpdate = true;
-      postFx.applyPreset(preset, rw, rh);
       appliedQualityTier = tier;
       visualAudit.resetFrameWindow();
-      autoDowngradeState.warmupFramesRemaining = 90;
+      autoDowngradeState.warmupSecRemaining = 1.5;
+      autoDowngradeState.evalElapsedSec = 0;
       autoDowngradeState.consecutiveSlowWindows = 0;
       latestPixelMetrics = null;
     };
@@ -1427,7 +1428,6 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       camera.aspect = rw / Math.max(1, rh);
       camera.updateProjectionMatrix();
       renderer.setSize(rw, rh, false);
-      postFx.setSize(rw, rh);
     };
     const resizeObs =
       typeof ResizeObserver !== 'undefined' ? new ResizeObserver(handleResize) : null;
@@ -1459,14 +1459,11 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       if (qualityTierRef.current !== appliedQualityTier) {
         applyLiveQualityTier(qualityTierRef.current);
       }
-      if (autoDowngradeState.cooldownSec > 0) {
-        autoDowngradeState.cooldownSec = Math.max(0, autoDowngradeState.cooldownSec - dtSec);
-      }
 
       const ev = eventRef.current;
       const pos = spatialRef.current;
       if (!pos || pos.frames.length === 0) {
-        postFx.render();
+        renderer.render(scene, camera);
         return;
       }
 
@@ -2372,22 +2369,41 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
 
       camera.lookAt(camLookTarget);
       camera.updateMatrixWorld();
-      postFx.render();
+      renderer.render(scene, camera);
 
-      // 8b. 实时像素级画质与性能门禁采样（仅在播放态、前台且预热完成后统计真实 GPU 帧时间，杜绝暂停/后台/截图毛刺误降档）
+      // 8b. 实时像素级画质与按时间步进的性能保护（不依赖帧数预热，5fps 设备也可在 ~3.5s 内可靠自动降档）
       const liveCenterOccluded =
         (effectiveCamMode === 'closeup' || effectiveCamMode === 'director' || replayModeRef.current) &&
         findCameraSightlineOccluder(camera.position, camLookTarget) !== null;
 
       if (playingRef.current && !document.hidden) {
-        if (autoDowngradeState.warmupFramesRemaining > 0) {
-          autoDowngradeState.warmupFramesRemaining -= 1;
-        } else {
+        const wallDtSec = Math.min(0.5, rawFrameMs / 1000);
+        if (autoDowngradeState.warmupSecRemaining <= 0) {
           visualAudit.recordFrame(rawFrameMs, liveCenterOccluded);
+        }
+        if (
+          stepAutoDowngradeClock(
+            autoDowngradeState,
+            wallDtSec,
+            visualAudit.getRecentFrameTimes(),
+            appliedQualityTier,
+            1.0
+          )
+        ) {
+          const prevTier = appliedQualityTier;
+          const nextTier = downgradeQualityTier(appliedQualityTier);
+          if (nextTier !== appliedQualityTier) {
+            autoDowngradeCount += 1;
+            autoDowngradeState.cooldownSec = 20.0;
+            qualityTierRef.current = nextTier;
+            applyLiveQualityTier(nextTier);
+            setQualityTier(nextTier);
+            setQualityNotice({ fromTier: prevTier, toTier: nextTier });
+          }
         }
       }
 
-      // 每 ~30 帧（冻结审计态每 5 帧）在渲染刚结束时下采样 64×36 像素，审计平均亮度、过曝像素占比与主体对比度
+      // 每 ~30 帧（冻结审计态每 5 帧）在渲染刚结束时下采样 64×36 像素，审计亮度、过曝、对比度与色彩偏移
       const pixelSampleStride = auditFreezeSecRef.current !== null ? 5 : 45;
       if (frameParity % pixelSampleStride === 2 && !document.hidden) {
         latestPixelMetrics = sampleWebGLCanvasPixelMetrics(renderer.domElement, pixelScratchCanvas);
@@ -2406,7 +2422,6 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           focusEnt.pos,
           otherPlayerPosScratch
         );
-        const curPreset = SIM_QUALITY_PRESETS[appliedQualityTier];
         visualAudit.publishSnapshot({
           timestampMs: Math.round(now),
           canvasCssWidth: container.clientWidth || 0,
@@ -2418,8 +2433,8 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           qualityTier: appliedQualityTier,
           shadowsEnabled: renderer.shadowMap.enabled,
           shadowMapType: renderer.shadowMap.enabled ? 'PCFShadowMap' : 'disabled',
-          postFxEnabled: curPreset.enablePostFx,
-          bloomEnabled: curPreset.enablePostFx && curPreset.enableBloom && curPreset.bloomStrength > 0,
+          postFxEnabled: false,
+          bloomEnabled: false,
           permanentFootRingsVisible: effectiveCamMode === 'tactical',
           focusScreenHeightRatio: framing.heightRatio,
           focusHeadroomRatio: framing.headroomRatio,
@@ -2434,30 +2449,6 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           triangles: renderer.info.render.triangles,
           pixelMetrics: latestPixelMetrics,
         });
-
-        // 持续性能保护：仅在直播播放态、非用户手动锁定、经过预热且连续 3 个窗口均偏慢时降一档，并给出明确界面提示
-        if (
-          playingRef.current &&
-          !document.hidden &&
-          frameParity % 60 === 0 &&
-          shouldAutoDowngradeQuality(
-            visualAudit.getRecentFrameTimes(),
-            appliedQualityTier,
-            autoDowngradeState,
-            3
-          )
-        ) {
-          const prevTier = appliedQualityTier;
-          const nextTier = downgradeQualityTier(appliedQualityTier);
-          if (nextTier !== appliedQualityTier) {
-            autoDowngradeCount += 1;
-            autoDowngradeState.cooldownSec = 20.0;
-            qualityTierRef.current = nextTier;
-            applyLiveQualityTier(nextTier);
-            setQualityTier(nextTier);
-            setQualityNotice({ fromTier: prevTier, toTier: nextTier });
-          }
-        }
       }
 
       // 9. 实时渲染核验采样（仅直播态采样，即时慢镜回放绝不重复写入审计日志或制造虚假瞬移！）
@@ -2498,9 +2489,10 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
 
     const handleVisibility = () => {
       if (!document.hidden && !disposed) {
-        // 切回前台时重置帧率窗口与预热计数，避免后台节流触发误降档
+        // 切回前台时按时间重置 1.5s 预热，避免后台节流触发误降档
         visualAudit.resetFrameWindow();
-        autoDowngradeState.warmupFramesRemaining = 90;
+        autoDowngradeState.warmupSecRemaining = 1.5;
+        autoDowngradeState.evalElapsedSec = 0;
         autoDowngradeState.consecutiveSlowWindows = 0;
         if (rafId === 0) {
           lastTs = performance.now();
@@ -2571,7 +2563,6 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       ballTex.dispose();
       refShirtTex.dispose();
       spotlightTex.dispose();
-      postFx.dispose();
       lightingRig.dispose();
       leftHoop.shotClockTex.dispose();
       rightHoop.shotClockTex.dispose();

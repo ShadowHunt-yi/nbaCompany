@@ -23,6 +23,7 @@ import {
   resolvePlayerAppearanceDNA,
   type PlayerAppearanceDNA,
 } from './playerAppearanceDNA';
+import { resolveTeamArenaTheme } from './arenaThemes';
 
 export const SKIN_TONES = [0xdcb995, 0xc6946b, 0x9c6844, 0x7b4e31, 0xe8c4a2];
 
@@ -54,6 +55,10 @@ export interface PersistentPlayer3D {
   springState: RigSpringState;
   targetPose: RigPose;
   curPose: RigPose;
+  shadowMesh: THREE.Mesh;
+  shadowMat: THREE.MeshBasicMaterial;
+  ringMesh: THREE.Mesh;
+  ringMat: THREE.MeshBasicMaterial;
   haloMesh: THREE.Mesh;
   haloMat: THREE.MeshBasicMaterial;
   spriteMat: THREE.SpriteMaterial;
@@ -88,7 +93,8 @@ export function createPersistentPlayer(
   teamSide: 'home' | 'away',
   slotIndex: number,
   primaryHex: string,
-  secondaryHex: string
+  secondaryHex: string,
+  contactShadowTex?: THREE.Texture
 ): PersistentPlayer3D {
   const root = new THREE.Group();
   const bodyGroup = new THREE.Group();
@@ -97,36 +103,43 @@ export function createPersistentPlayer(
   const primaryColor = new THREE.Color(primaryHex);
   const secondaryColor = new THREE.Color(secondaryHex);
 
-  // 地板投影阴影圆（紧贴地板，不随跳起升高）
+  // 软边接触遮蔽（Contact AO）：紧贴地板，随跳起高度动态扩散与羽化，让双脚真正踩在地板上
+  const shadowMat = contactShadowTex
+    ? new THREE.MeshBasicMaterial({
+        map: contactShadowTex,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+      })
+    : new THREE.MeshBasicMaterial({
+        color: 0x050810,
+        transparent: true,
+        opacity: 0.42,
+        depthWrite: false,
+      });
   const shadowMesh = new THREE.Mesh(
-    new THREE.CircleGeometry(0.38, 18),
-    new THREE.MeshBasicMaterial({
-      color: 0x000000,
-      transparent: true,
-      opacity: 0.44,
-      depthWrite: false,
-    })
+    contactShadowTex ? new THREE.PlaneGeometry(1.22, 1.22) : new THREE.CircleGeometry(0.4, 20),
+    shadowMat
   );
   shadowMesh.rotation.x = -Math.PI / 2;
-  shadowMesh.position.y = 0.02;
+  shadowMesh.position.y = 0.014;
   root.add(shadowMesh);
 
-  // 永久绑定所属球队的脚下光环（收紧至肩宽 0.37m 半径，确保底角与弧顶三分射手脚环完整位于三分线外！）
-  const ringMesh = new THREE.Mesh(
-    new THREE.RingGeometry(0.28, 0.37, 24),
-    new THREE.MeshBasicMaterial({
-      color: primaryColor,
-      transparent: true,
-      opacity: 0.88,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    })
-  );
+  // 球队战术脚环：仅在「俯视战术模式」显示，广播/导演/2K/特写模式下默认隐藏（消除棋盘悬浮感！）
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: primaryColor,
+    transparent: true,
+    opacity: 0.78,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const ringMesh = new THREE.Mesh(new THREE.RingGeometry(0.28, 0.36, 24), ringMat);
   ringMesh.rotation.x = -Math.PI / 2;
-  ringMesh.position.y = 0.04;
+  ringMesh.position.y = 0.024;
+  ringMesh.visible = false;
   root.add(ringMesh);
 
-  // 2K Takeover / 持球焦点外光环
+  // 克制焦点/Takeover 微光环（仅在战术俯视或热手 Takeover 瞬间以低饱和细环呈现）
   const haloMat = new THREE.MeshBasicMaterial({
     color: 0xf5c842,
     transparent: true,
@@ -134,9 +147,9 @@ export function createPersistentPlayer(
     side: THREE.DoubleSide,
     depthWrite: false,
   });
-  const haloMesh = new THREE.Mesh(new THREE.RingGeometry(0.42, 0.56, 28), haloMat);
+  const haloMesh = new THREE.Mesh(new THREE.RingGeometry(0.4, 0.48, 28), haloMat);
   haloMesh.rotation.x = -Math.PI / 2;
-  haloMesh.position.y = 0.05;
+  haloMesh.position.y = 0.03;
   root.add(haloMesh);
 
   // 17 关节层级人形骨架（骨盆 -> 脊柱 -> 头颈 / 双肩 -> 双肘 -> 双手世界挂点 / 双髋 -> 双膝 -> 双脚）
@@ -185,6 +198,10 @@ export function createPersistentPlayer(
     springState: createRigSpringState(),
     targetPose: createZeroPose(),
     curPose: createZeroPose(),
+    shadowMesh,
+    shadowMat,
+    ringMesh,
+    ringMat,
     haloMesh,
     haloMat,
     spriteMat,
@@ -383,12 +400,13 @@ export interface StadiumAtmosphere {
  */
 export function buildStadiumAtmosphere(homeTeam: Team, awayTeam: Team): StadiumAtmosphere {
   const group = new THREE.Group();
+  const arenaTheme = resolveTeamArenaTheme(homeTeam);
 
-  // 1. 阶梯式看台底座合批（16 个看台台阶合批为 1 次 Draw Call！）
+  // 1. 阶梯式看台底座合批（按主队球馆灯光主题着色：LAL/NYK/BKN 剧场暗顶 vs 经典明亮看台！）
   const tierMat = new THREE.MeshStandardMaterial({
-    color: 0x0b0f19,
-    roughness: 0.85,
-    metalness: 0.1,
+    color: arenaTheme.tierHex,
+    roughness: 0.86,
+    metalness: 0.12,
   });
   const tierGeos: THREE.BufferGeometry[] = [];
   for (let row = 0; row < 6; row++) {
@@ -413,44 +431,144 @@ export function buildStadiumAtmosphere(homeTeam: Team, awayTeam: Team): StadiumA
     group.add(new THREE.Mesh(mergedTiers, tierMat));
   }
 
-  // 2. 564 名 InstancedMesh 球馆观众（随 Hawkes 势头与十佳球起伏人浪！）
-  const seats: Array<{ x: number; y: number; z: number; phase: number; color: THREE.Color }> = [];
-  const homeCol = new THREE.Color(homeTeam.colors.primary);
-  const awayCol = new THREE.Color(awayTeam.colors.primary);
-  const goldCol = new THREE.Color(0xd4af37);
-  const darkColA = new THREE.Color(0x1f2937);
-  const darkColB = new THREE.Color(0x334155);
+  // 2. 分层去噪观众席（中性深色服装为主 + 局部低饱和队色 + 过道台阶 + 排距明暗衰减 + 差异化体型与肤色）
+  const seats: Array<{
+    x: number;
+    y: number;
+    z: number;
+    phase: number;
+    color: THREE.Color;
+    headColor: THREE.Color;
+    sx: number;
+    sy: number;
+    sz: number;
+    yaw: number;
+    leanX: number;
+  }> = [];
 
-  const pickFanColor = (seed: number) => {
+  const charcoalAnchor = new THREE.Color(
+    arenaTheme.lightingStyle === 'lights-out-theater' ? 0x10141c : 0x181e29
+  );
+  // 将主客队色向炭灰降饱和融合 52%，避免高饱和纯色柱阵抢走场上球员的视觉中心！
+  const homeMuted = new THREE.Color(homeTeam.colors.primary).lerp(charcoalAnchor, 0.54);
+  const homeSecMuted = new THREE.Color(arenaTheme.crowdSecondaryHex).lerp(charcoalAnchor, 0.64);
+  const awayMuted = new THREE.Color(awayTeam.colors.primary).lerp(charcoalAnchor, 0.58);
+  const neutralPalette = [
+    new THREE.Color(arenaTheme.lightingStyle === 'lights-out-theater' ? 0x11151d : 0x1a202c),
+    new THREE.Color(arenaTheme.lightingStyle === 'lights-out-theater' ? 0x181e2a : 0x242c3b),
+    new THREE.Color(0x282d38),
+    new THREE.Color(0x1f2630),
+    new THREE.Color(0x313641),
+    new THREE.Color(0x232028),
+  ];
+  const crowdSkinPalette = SKIN_TONES.map((hex) => new THREE.Color(hex));
+
+  // 控制队色球迷总占比在 ~24%–30%（远低于旧版 62%+16%），让观众退回“会呼吸的背景”
+  const homeCut = Math.min(24, Math.max(16, Math.round(arenaTheme.crowdHomeRatio * 34)));
+  const secCut = homeCut + 7;
+  const awayCut = secCut + 6;
+
+  const pickFanColor = (seed: number, row: number) => {
     const r = (seed * 73 + 19) % 100;
-    if (r < 48) return homeCol;
-    if (r < 58) return awayCol;
-    if (r < 66) return goldCol;
-    return r % 2 === 0 ? darkColA : darkColB;
+    let base: THREE.Color;
+    if (r < homeCut) base = homeMuted;
+    else if (r < secCut) base = homeSecMuted;
+    else if (r < awayCut) base = awayMuted;
+    else base = neutralPalette[(seed * 17 + row * 5) % neutralPalette.length];
+
+    // 排距亮度衰减：前排清晰、后排逐级压暗入影，拉出球馆纵深层次！
+    const rowFade = Math.max(0.42, 1.0 - row * 0.115);
+    const jitter = 0.92 + ((seed * 31) % 17) * 0.01;
+    return base.clone().multiplyScalar(rowFade * jitter);
   };
 
-  // 远侧边线 6 排 × 54 人 = 324 人
+  const pickHeadColor = (seed: number, row: number) => {
+    const base = crowdSkinPalette[(seed * 29 + row * 7) % crowdSkinPalette.length];
+    const rowFade = Math.max(0.46, 0.92 - row * 0.105);
+    return base.clone().multiplyScalar(rowFade);
+  };
+
+  // 看台过道微光安全台阶条（打破整齐矩阵，赋予真实球馆分区感）
+  const aisleStepMat = new THREE.MeshBasicMaterial({
+    color: 0xd97706,
+    transparent: true,
+    opacity: 0.24,
+  });
+  const farAisleCols = new Set([12, 13, 26, 27, 40, 41]);
+  const farAisleXs = [-9.2, 0, 9.2];
+  for (const ax of farAisleXs) {
+    for (let row = 0; row < 6; row++) {
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.03, 0.08), aisleStepMat);
+      strip.position.set(ax, 0.48 + row * 0.56, -9.05 - row * 1.05);
+      group.add(strip);
+    }
+  }
+
+  // 远侧边线 6 排 × 54 列（扣除 3 条过道与随机空位）
   for (let row = 0; row < 6; row++) {
     const y = 0.62 + row * 0.56;
     const z = -9.55 - row * 1.05;
     for (let col = 0; col < 54; col++) {
-      const x = -16.8 + (col / 53) * 33.6 + ((row % 2) * 0.25 - 0.12);
-      seats.push({ x, y, z, phase: col * 0.35 + row * 0.7, color: pickFanColor(row * 59 + col) });
+      if (farAisleCols.has(col)) continue;
+      const seed = row * 59 + col;
+      // 约 4% 自然零星离席空位，打破机械满员感
+      if ((seed * 41 + 11) % 27 === 0) continue;
+      const xJitter = (((seed * 19) % 11) - 5) * 0.025;
+      const zJitter = (((seed * 23) % 9) - 4) * 0.022;
+      const x = -16.8 + (col / 53) * 33.6 + ((row % 2) * 0.16 - 0.08) + xJitter;
+      const sx = 0.88 + ((seed * 13) % 9) * 0.03;
+      const sy = 0.86 + ((seed * 17) % 11) * 0.03;
+      const sz = 0.88 + ((seed * 29) % 8) * 0.03;
+      const yaw = Math.atan2(-x, -z) * 0.28 + (((seed * 7) % 9) - 4) * 0.06;
+      const leanX = (((seed * 11) % 7) - 3) * 0.045;
+      seats.push({
+        x,
+        y,
+        z: z + zJitter,
+        phase: col * 0.35 + row * 0.7,
+        color: pickFanColor(seed, row),
+        headColor: pickHeadColor(seed, row),
+        sx,
+        sy,
+        sz,
+        yaw,
+        leanX,
+      });
     }
   }
-  // 左右底线各 5 排 × 24 人 = 240 人
+  // 左右底线各 5 排 × 24 列（中间留出球员/摄影通道过道）
+  const endAisleCols = new Set([11, 12]);
   for (const side of [-1, 1] as const) {
     for (let row = 0; row < 5; row++) {
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.03, 0.96), aisleStepMat);
+      strip.position.set(side * (15.92 + row * 1.02), 0.48 + row * 0.56, -0.4);
+      group.add(strip);
+
       const y = 0.62 + row * 0.56;
       const x = side * (16.4 + row * 1.02);
       for (let col = 0; col < 24; col++) {
-        const z = -8.4 + (col / 23) * 16.0;
+        if (endAisleCols.has(col)) continue;
+        const seed = (side > 0 ? 500 : 200) + row * 31 + col;
+        if ((seed * 37 + 7) % 25 === 0) continue;
+        const zJitter = (((seed * 17) % 9) - 4) * 0.026;
+        const z = -8.4 + (col / 23) * 16.0 + zJitter;
+        const sx = 0.88 + ((seed * 13) % 9) * 0.03;
+        const sy = 0.86 + ((seed * 19) % 11) * 0.03;
+        const sz = 0.88 + ((seed * 23) % 8) * 0.03;
+        const yaw = (side > 0 ? -Math.PI / 2 : Math.PI / 2) + (((seed * 7) % 9) - 4) * 0.08;
+        const leanX = (((seed * 11) % 7) - 3) * 0.04;
         seats.push({
           x,
           y,
           z,
           phase: col * 0.42 + row * 0.9 + (side > 0 ? 1.5 : 0),
-          color: pickFanColor((side > 0 ? 500 : 200) + row * 31 + col),
+          color: pickFanColor(seed, row),
+          headColor: pickHeadColor(seed, row),
+          sx,
+          sy,
+          sz,
+          yaw,
+          leanX,
         });
       }
     }
@@ -461,15 +579,20 @@ export function buildStadiumAtmosphere(homeTeam: Team, awayTeam: Team): StadiumA
   const baseY = new Float32Array(fanCount);
   const baseZ = new Float32Array(fanCount);
   const basePhase = new Float32Array(fanCount);
+  const baseSx = new Float32Array(fanCount);
+  const baseSy = new Float32Array(fanCount);
+  const baseSz = new Float32Array(fanCount);
+  const baseYaw = new Float32Array(fanCount);
+  const baseLeanX = new Float32Array(fanCount);
 
   const bodyInst = new THREE.InstancedMesh(
-    new THREE.CylinderGeometry(0.16, 0.21, 0.54, 6),
-    new THREE.MeshStandardMaterial({ roughness: 0.72, metalness: 0.08 }),
+    new THREE.CylinderGeometry(0.15, 0.22, 0.56, 8),
+    new THREE.MeshStandardMaterial({ roughness: 0.84, metalness: 0.04 }),
     fanCount
   );
   const headInst = new THREE.InstancedMesh(
-    new THREE.SphereGeometry(0.13, 6, 6),
-    new THREE.MeshStandardMaterial({ color: 0xc9a888, roughness: 0.75 }),
+    new THREE.SphereGeometry(0.125, 8, 7),
+    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.82, metalness: 0.02 }),
     fanCount
   );
 
@@ -480,19 +603,30 @@ export function buildStadiumAtmosphere(homeTeam: Team, awayTeam: Team): StadiumA
     baseY[i] = s.y;
     baseZ[i] = s.z;
     basePhase[i] = s.phase;
+    baseSx[i] = s.sx;
+    baseSy[i] = s.sy;
+    baseSz[i] = s.sz;
+    baseYaw[i] = s.yaw;
+    baseLeanX[i] = s.leanX;
 
     dummy.position.set(s.x, s.y, s.z);
+    dummy.rotation.set(s.leanX, s.yaw, 0);
+    dummy.scale.set(s.sx, s.sy, s.sz);
     dummy.updateMatrix();
     bodyInst.setMatrixAt(i, dummy.matrix);
     bodyInst.setColorAt(i, s.color);
 
-    dummy.position.set(s.x, s.y + 0.37, s.z);
+    dummy.position.set(s.x, s.y + 0.36 * s.sy, s.z);
+    dummy.rotation.set(0, s.yaw, 0);
+    dummy.scale.setScalar(0.94 + (s.sy - 0.86) * 0.28);
     dummy.updateMatrix();
     headInst.setMatrixAt(i, dummy.matrix);
+    headInst.setColorAt(i, s.headColor);
   }
   bodyInst.instanceMatrix.needsUpdate = true;
   if (bodyInst.instanceColor) bodyInst.instanceColor.needsUpdate = true;
   headInst.instanceMatrix.needsUpdate = true;
+  if (headInst.instanceColor) headInst.instanceColor.needsUpdate = true;
   group.add(bodyInst, headInst);
 
   // 3. 球场 3 面动态滚动 LED 灯带（远侧技术台 + 左右底线，仅文案变更时重绘 Canvas，日常仅 UV 滚动）
@@ -528,7 +662,10 @@ export function buildStadiumAtmosphere(homeTeam: Team, awayTeam: Team): StadiumA
     ledCtx.fillText(msg, 768, 33);
     ledTex.needsUpdate = true;
   };
-  updateLedText(`${homeTeam.abbr} vs ${awayTeam.abbr} · NBA 2K27 LIVE`, homeTeam.colors.primary);
+  updateLedText(
+    `${arenaTheme.arenaEnglish} · ${homeTeam.abbr} vs ${awayTeam.abbr} · LIVE`,
+    arenaTheme.apronAccentHex
+  );
 
   const ledMat = new THREE.MeshBasicMaterial({ map: ledTex });
   const farLed = new THREE.Mesh(new THREE.PlaneGeometry(28.5, 0.88), ledMat);
@@ -545,12 +682,18 @@ export function buildStadiumAtmosphere(homeTeam: Team, awayTeam: Team): StadiumA
   rightLed.position.set(15.35, 0.45, 0);
   group.add(rightLed);
 
-  // 4. 顶棚 4 道黄金时间柔和聚光体积光束（AdditiveBlending，零性能负担）
-  const coneGeo = new THREE.ConeGeometry(5.6, 20, 18, 1, true);
+  // 4. 球馆定制顶棚聚光体积光束 + 专属球馆地标建筑（MSG 穹顶光环 / 直觉巨蛋 Halo 大屏 / 国王紫光柱 / 霓虹看台灯带！）
+  const coneGeo = new THREE.ConeGeometry(
+    arenaTheme.lightingStyle === 'lights-out-theater' ? 4.8 : 5.8,
+    20,
+    18,
+    1,
+    true
+  );
   const coneMat = new THREE.MeshBasicMaterial({
-    color: 0xffe8a3,
+    color: arenaTheme.beamColorHex,
     transparent: true,
-    opacity: 0.032,
+    opacity: arenaTheme.beamOpacity,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
@@ -565,6 +708,95 @@ export function buildStadiumAtmosphere(homeTeam: Team, awayTeam: Team): StadiumA
     const beam = new THREE.Mesh(coneGeo, coneMat);
     beam.position.set(bx, 10.5, bz);
     group.add(beam);
+  }
+
+  if (arenaTheme.architectureProp === 'msg-halo') {
+    // 麦迪逊广场花园标志性穹顶同心发光圆环天幕
+    const outerRing = new THREE.Mesh(
+      new THREE.TorusGeometry(13.5, 0.24, 10, 48),
+      new THREE.MeshBasicMaterial({ color: 0xf58426, transparent: true, opacity: 0.72 })
+    );
+    outerRing.rotation.x = Math.PI / 2;
+    outerRing.position.set(0, 12.8, -1.6);
+    const innerRing = new THREE.Mesh(
+      new THREE.TorusGeometry(8.8, 0.18, 10, 40),
+      new THREE.MeshBasicMaterial({ color: 0x3b82f6, transparent: true, opacity: 0.68 })
+    );
+    innerRing.rotation.x = Math.PI / 2;
+    innerRing.position.set(0, 12.6, -1.6);
+    group.add(outerRing, innerRing);
+  } else if (arenaTheme.architectureProp === 'intuit-halo-board') {
+    // 快船直觉巨蛋标志性 360° 环形 Halo-Board 巨幕光环！
+    const haloBoard = new THREE.Mesh(
+      new THREE.CylinderGeometry(11.6, 11.6, 1.55, 40, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: 0x3b82f6,
+        transparent: true,
+        opacity: 0.42,
+        side: THREE.DoubleSide,
+      })
+    );
+    haloBoard.position.set(0, 11.4, -1.6);
+    const haloTrim = new THREE.Mesh(
+      new THREE.TorusGeometry(11.6, 0.14, 8, 40),
+      new THREE.MeshBasicMaterial({ color: 0xe03a4e, transparent: true, opacity: 0.85 })
+    );
+    haloTrim.rotation.x = Math.PI / 2;
+    haloTrim.position.set(0, 10.62, -1.6);
+    group.add(haloBoard, haloTrim);
+  } else if (arenaTheme.architectureProp === 'purple-beam') {
+    // 国王黄金一号中心招牌「LIGHT THE BEAM」垂直紫色激光柱！
+    const purpleBeam = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.45, 0.92, 18, 16, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: 0xa855f7,
+        transparent: true,
+        opacity: 0.24,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      })
+    );
+    purpleBeam.position.set(0, 17.5, -10.5);
+    const coreBeam = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.16, 0.24, 18, 12, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: 0xe9d5ff,
+        transparent: true,
+        opacity: 0.48,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      })
+    );
+    coreBeam.position.set(0, 17.5, -10.5);
+    group.add(purpleBeam, coreBeam);
+  } else if (arenaTheme.architectureProp === 'vice-neon-ribbons') {
+    // 热火 Vice / 太阳山谷 / 黄蜂蜂巢 / 森林狼极光：上层看台双色霓虹灯带！
+    const upperRibbonMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(arenaTheme.apronAccentHex),
+      transparent: true,
+      opacity: 0.82,
+    });
+    const upperRibbon2Mat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(arenaTheme.paintBorderHex),
+      transparent: true,
+      opacity: 0.72,
+    });
+    const farRibbon = new THREE.Mesh(new THREE.BoxGeometry(36, 0.22, 0.16), upperRibbonMat);
+    farRibbon.position.set(0, 4.15, -14.8);
+    const farRibbon2 = new THREE.Mesh(new THREE.BoxGeometry(36, 0.16, 0.16), upperRibbon2Mat);
+    farRibbon2.position.set(0, 3.85, -14.8);
+    group.add(farRibbon, farRibbon2);
+  } else if (arenaTheme.architectureProp === 'lights-out-truss') {
+    // 湖人 / 公牛 / 篮网 剧场暗顶钢架灯光桁架环
+    const truss = new THREE.Mesh(
+      new THREE.TorusGeometry(12.2, 0.16, 8, 36),
+      new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.82, roughness: 0.28 })
+    );
+    truss.rotation.x = Math.PI / 2;
+    truss.position.set(0, 12.4, -1.6);
+    group.add(truss);
   }
 
   // 5. 场边技术台 + 双方替补席长椅与坐席替补队员（为真实换人提供清晰空间来源！）
@@ -610,6 +842,21 @@ export function buildStadiumAtmosphere(homeTeam: Team, awayTeam: Team): StadiumA
     benchTorsoMeshes.push(ht);
     benchHeadMeshes.push(hh);
     benchChairAnchors.push({ x: hx, z: -8.25, teamHex: homeTeam.colors.primary });
+  }
+
+  // 场边双方主教练立姿剪影（西装/教练服站在替补席前，增加真实赛场纵深）
+  const coachSuitMat = new THREE.MeshStandardMaterial({ color: 0x161b24, roughness: 0.78, metalness: 0.08 });
+  for (const cx of [-3.6, 3.6]) {
+    const coachGroup = new THREE.Group();
+    const coachLegs = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.14, 0.86, 8), coachSuitMat);
+    coachLegs.position.y = 0.43;
+    const coachTorso = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.15, 0.62, 8), coachSuitMat);
+    coachTorso.position.y = 1.15;
+    const coachHead = new THREE.Mesh(benchHeadGeo, benchHeadMat);
+    coachHead.position.y = 1.59;
+    coachGroup.add(coachLegs, coachTorso, coachHead);
+    coachGroup.position.set(cx, 0, -7.88);
+    group.add(coachGroup);
   }
 
   // 6. 球馆中央悬吊四面实时高清大屏（Jumbotron）
@@ -697,11 +944,11 @@ export function buildStadiumAtmosphere(homeTeam: Team, awayTeam: Team): StadiumA
       c.width = 192;
       c.height = 280;
       const bctx = c.getContext('2d')!;
-      bctx.fillStyle = item.kind === 'champ' ? '#120F08' : '#0B1220';
+      bctx.fillStyle = item.kind === 'champ' ? arenaTheme.bannerBgHex : '#0B1220';
       bctx.fillRect(0, 0, 192, 280);
-      bctx.fillStyle = item.kind === 'champ' ? '#D4AF37' : homeTeam.colors.primary;
+      bctx.fillStyle = item.kind === 'champ' ? arenaTheme.bannerStripeHex : homeTeam.colors.primary;
       bctx.fillRect(0, 0, 192, 22);
-      bctx.strokeStyle = item.kind === 'champ' ? '#F5D061' : '#E2E8F0';
+      bctx.strokeStyle = item.kind === 'champ' ? arenaTheme.bannerBorderHex : '#E2E8F0';
       bctx.lineWidth = 8;
       bctx.strokeRect(8, 8, 176, 264);
       bctx.textAlign = 'center';
@@ -746,9 +993,13 @@ export function buildStadiumAtmosphere(homeTeam: Team, awayTeam: Team): StadiumA
         wasExcited = false;
         for (let i = 0; i < fanCount; i++) {
           dummy.position.set(baseX[i], baseY[i], baseZ[i]);
+          dummy.rotation.set(baseLeanX[i], baseYaw[i], 0);
+          dummy.scale.set(baseSx[i], baseSy[i], baseSz[i]);
           dummy.updateMatrix();
           bodyInst.setMatrixAt(i, dummy.matrix);
-          dummy.position.set(baseX[i], baseY[i] + 0.37, baseZ[i]);
+          dummy.position.set(baseX[i], baseY[i] + 0.36 * baseSy[i], baseZ[i]);
+          dummy.rotation.set(0, baseYaw[i], 0);
+          dummy.scale.setScalar(0.94 + (baseSy[i] - 0.86) * 0.28);
           dummy.updateMatrix();
           headInst.setMatrixAt(i, dummy.matrix);
         }
@@ -759,13 +1010,17 @@ export function buildStadiumAtmosphere(homeTeam: Team, awayTeam: Team): StadiumA
     }
     if (frameParity % 2 !== 0) return;
     wasExcited = true;
-    const amp = Math.min(0.36, 0.1 + energy * 0.26);
+    const amp = Math.min(0.32, 0.08 + energy * 0.22);
     for (let i = 0; i < fanCount; i++) {
-      const hop = Math.abs(Math.sin(nowSec * 7.5 + basePhase[i])) * amp;
+      const hop = Math.abs(Math.sin(nowSec * 7.2 + basePhase[i])) * amp;
       dummy.position.set(baseX[i], baseY[i] + hop, baseZ[i]);
+      dummy.rotation.set(baseLeanX[i], baseYaw[i], 0);
+      dummy.scale.set(baseSx[i], baseSy[i], baseSz[i]);
       dummy.updateMatrix();
       bodyInst.setMatrixAt(i, dummy.matrix);
-      dummy.position.set(baseX[i], baseY[i] + 0.37 + hop, baseZ[i]);
+      dummy.position.set(baseX[i], baseY[i] + 0.36 * baseSy[i] + hop, baseZ[i]);
+      dummy.rotation.set(0, baseYaw[i], 0);
+      dummy.scale.setScalar(0.94 + (baseSy[i] - 0.86) * 0.28);
       dummy.updateMatrix();
       headInst.setMatrixAt(i, dummy.matrix);
     }

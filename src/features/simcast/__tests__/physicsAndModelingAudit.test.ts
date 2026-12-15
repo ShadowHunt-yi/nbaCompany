@@ -37,8 +37,12 @@ import {
   buildDualEngineAuditReport,
   type Render3DFrameSample,
 } from '@/engine/engineAuditLog';
+import { auditPoseAnatomyBounds } from '../rigPoseTypes';
+import { ALL_30_ARENA_TEAM_IDS, resolveTeamArenaTheme } from '../arenaThemes';
 import { createInitialLeagueState } from '@/data/initialLeague';
 import { simulateFullGame } from '@/engine/simEngine';
+import { compileSpatialMatch } from '@/engine/spatialMatchEngine';
+import { HOOP_X } from '@/engine/courtGeometry';
 
 const ALL_42_ACTIONS: BasketballAction[] = [
   'idle',
@@ -86,9 +90,9 @@ const ALL_42_ACTIONS: BasketballAction[] = [
 ];
 
 describe('Round 1-3 Physics Continuity, 24-Joint Combinatorial Modeling & NBA 2K Motion Packages Audit', () => {
-  it('upgrades skeleton to 24 anatomical joints with 36 spring channels (incl. pelvisX) and evaluates all 42 actions cleanly', () => {
-    expect(RIG_JOINT_COUNT).toBe(24);
-    expect(POSE_KEYS.length).toBe(36);
+  it('upgrades skeleton to 30 anatomical joints with 46 spring channels (incl. forearmTwist, fingers, hipY, ankleZ, toeX) and evaluates all 42 actions cleanly', () => {
+    expect(RIG_JOINT_COUNT).toBe(30);
+    expect(POSE_KEYS.length).toBe(46);
 
     const geos = createSharedRigGeometries();
     const rig = buildArticulatedRig(
@@ -104,10 +108,16 @@ describe('Round 1-3 Physics Continuity, 24-Joint Combinatorial Modeling & NBA 2K
     expect(rig.neckPivot).toBeDefined();
     expect(rig.leftClaviclePivot).toBeDefined();
     expect(rig.rightClaviclePivot).toBeDefined();
+    expect(rig.leftForearmTwistPivot).toBeDefined();
+    expect(rig.rightForearmTwistPivot).toBeDefined();
     expect(rig.leftWristPivot).toBeDefined();
     expect(rig.rightWristPivot).toBeDefined();
+    expect(rig.leftFingersPivot).toBeDefined();
+    expect(rig.rightFingersPivot).toBeDefined();
     expect(rig.leftAnklePivot).toBeDefined();
     expect(rig.rightAnklePivot).toBeDefined();
+    expect(rig.leftToePivot).toBeDefined();
+    expect(rig.rightToePivot).toBeDefined();
 
     const curryPkg = resolvePlayerMotionPackage('Stephen Curry', 'PG');
     const pose = createZeroPose();
@@ -674,5 +684,156 @@ describe('Round 1-3 Physics Continuity, 24-Joint Combinatorial Modeling & NBA 2K
     expect(hesiFloat.fakeRise).toBeGreaterThan(0.85);
     expect(hesiDrop.fakeRise).toBeLessThan(0.15);
     expect(hesiDrop.armDrive).toBeGreaterThan(0.6);
+  });
+
+  it('clearly separates Eurostep vs Straight Layup and Turnaround Fadeaway vs Normal Jumper in both 30-joint skeletal poses and 24Hz spatial choreography', () => {
+    const kobePkg = resolvePlayerMotionPackage('Kobe Bryant', 'SG');
+    const step1Euro = createZeroPose();
+    const step2Euro = createZeroPose();
+    const scoopEuro = createZeroPose();
+    const scoopStraight = createZeroPose();
+
+    evaluateBasketballPose(
+      { action: 'layup-eurostep', phase: 0.22, speed: 6.5, stridePhase: 1, nowSec: 1, dribblePhase: 0, jumpY: 0, slotIndex: 1, motionPkg: kobePkg },
+      step1Euro
+    );
+    evaluateBasketballPose(
+      { action: 'layup-eurostep', phase: 0.56, speed: 7.8, stridePhase: 2, nowSec: 1.3, dribblePhase: 0, jumpY: 0, slotIndex: 1, motionPkg: kobePkg },
+      step2Euro
+    );
+    evaluateBasketballPose(
+      { action: 'layup-eurostep', phase: 0.78, speed: 5.5, stridePhase: 3, nowSec: 1.6, dribblePhase: 0, jumpY: 0.62, slotIndex: 1, motionPkg: kobePkg },
+      scoopEuro
+    );
+    evaluateBasketballPose(
+      { action: 'layup-scoop', phase: 0.78, speed: 5.5, stridePhase: 3, nowSec: 1.6, dribblePhase: 0, jumpY: 0.84, slotIndex: 1, motionPkg: kobePkg },
+      scoopStraight
+    );
+
+    // 欧洲步两拍重心与侧倾剧烈反向横摆 + 髋外旋 + 脚踝侧倾，宽臂旋后低手挑篮显著区别于直线高跳挑篮！
+    expect(step1Euro.pelvisX).toBeLessThan(-0.12);
+    expect(step2Euro.pelvisX).toBeGreaterThan(0.12);
+    expect(step1Euro.pelvisRoll).toBeGreaterThan(0.22);
+    expect(step2Euro.pelvisRoll).toBeLessThan(-0.22);
+    expect(Math.abs(step1Euro.lHipY)).toBeGreaterThan(0.35);
+    expect(Math.abs(step1Euro.lAnkleZ)).toBeGreaterThan(0.25);
+    expect(scoopEuro.rShoulderZ).toBeGreaterThan(scoopStraight.rShoulderZ + 0.35);
+    expect(scoopEuro.rForearmY).toBeGreaterThan(scoopStraight.rForearmY + 0.35);
+
+    // 翻身后仰跳投：46° 组合后仰香蕉弧 + 四指鹅颈拨指 + 招牌剪刀/金鸡独立，显著区别于直立普通跳投！
+    const fadeApex = createZeroPose();
+    const jumperApex = createZeroPose();
+    evaluateBasketballPose(
+      { action: 'shoot-fadeaway', phase: 0.66, speed: 1.2, stridePhase: 0, nowSec: 2, dribblePhase: 0, jumpY: 0.84, slotIndex: 1, motionPkg: kobePkg },
+      fadeApex
+    );
+    evaluateBasketballPose(
+      { action: 'shoot-jumper', phase: 0.66, speed: 0.2, stridePhase: 0, nowSec: 2, dribblePhase: 0, jumpY: 0.68, slotIndex: 1, motionPkg: kobePkg },
+      jumperApex
+    );
+    const fadeTotalLean = fadeApex.pelvisPitch + fadeApex.spinePitch + fadeApex.chestPitch;
+    const jumperTotalLean = jumperApex.pelvisPitch + jumperApex.spinePitch + jumperApex.chestPitch;
+    expect(fadeTotalLean).toBeLessThan(jumperTotalLean - 0.45);
+    expect(fadeApex.rFingerCurl).toBeGreaterThan(0.75);
+
+    // 全部新动作全相位 0 解剖越界
+    for (const act of ['layup-scoop', 'layup-eurostep', 'layup-reverse', 'shoot-fadeaway'] as const) {
+      for (let step = 0; step <= 10; step++) {
+        const p = createZeroPose();
+        evaluateBasketballPose(
+          { action: act, phase: step / 10, speed: 5, stridePhase: step, nowSec: step * 0.2, dribblePhase: 0, jumpY: step >= 4 && step <= 8 ? 0.6 : 0, slotIndex: 1, motionPkg: kobePkg },
+          p
+        );
+        expect(auditPoseAnatomyBounds(p)).toEqual([]);
+      }
+    }
+
+    // 24Hz 空间编排实测：真实比赛中验证欧洲步具备地面双步横摆、翻身跳投具备背身→180°翻身+后漂！
+    const league = createInitialLeagueState('BOS');
+    const bos = league.teams.BOS;
+    const lal = league.teams.LAL;
+    const bosRoster = Object.values(league.players).filter((p) => p.teamId === 'BOS');
+    const lalRoster = Object.values(league.players).filter((p) => p.teamId === 'LAL');
+    const sim = simulateFullGame('anim-contrast-check', bos, lal, bosRoster, lalRoster, 202709);
+    const spatial = compileSpatialMatch(sim, bos.id);
+
+    const euroPos = spatial.possessions.find(
+      (pos) => pos.releaseRecord?.action === 'layup-eurostep'
+    );
+    expect(euroPos).toBeDefined();
+    if (euroPos) {
+      const actorId = euroPos.releaseRecord!.actorId;
+      const euroFrames = euroPos.frames
+        .map((f) => f.players.find((p) => p.playerId === actorId))
+        .filter((p): p is NonNullable<typeof p> => Boolean(p && p.action === 'layup-eurostep'));
+      const groundedEuro = euroFrames.filter((p) => p.jumpY < 0.04);
+      const zVals = euroFrames.map((p) => p.z);
+      const latSpan = Math.max(...zVals) - Math.min(...zVals);
+      expect(groundedEuro.length).toBeGreaterThanOrEqual(8);
+      expect(latSpan).toBeGreaterThan(1.1);
+    }
+
+    const fadePos = spatial.possessions.find(
+      (pos) => pos.releaseRecord?.action === 'shoot-fadeaway'
+    );
+    expect(fadePos).toBeDefined();
+    if (fadePos) {
+      const actorId = fadePos.releaseRecord!.actorId;
+      const hoopX = fadePos.offenseIsHome ? HOOP_X : -HOOP_X;
+      const fadeFrames = fadePos.frames
+        .map((f) => f.players.find((p) => p.playerId === actorId))
+        .filter((p): p is NonNullable<typeof p> => Boolean(p && p.action === 'shoot-fadeaway'));
+      expect(fadeFrames.length).toBeGreaterThanOrEqual(12);
+      const first = fadeFrames[0];
+      const hoopYaw0 = Math.atan2(hoopX - first.x, 0 - first.z);
+      let dYaw0 = first.facingYaw - hoopYaw0;
+      while (dYaw0 > Math.PI) dYaw0 -= Math.PI * 2;
+      while (dYaw0 < -Math.PI) dYaw0 += Math.PI * 2;
+      // Beat 1 必须背身面朝篮筐反方向（|angleDiff| > 2.2 rad），而非普通跳投直接面筐！
+      expect(Math.abs(dYaw0)).toBeGreaterThan(2.2);
+      const releaseFrame = fadeFrames.find((p) => p.actionPhase >= 0.58) ?? fadeFrames[fadeFrames.length - 1];
+      const hoopYawRel = Math.atan2(hoopX - releaseFrame.x, 0 - releaseFrame.z);
+      let dYawRel = releaseFrame.facingYaw - hoopYawRel;
+      while (dYawRel > Math.PI) dYawRel -= Math.PI * 2;
+      while (dYawRel < -Math.PI) dYawRel += Math.PI * 2;
+      // 180° 翻身起跳后于出手点精准面朝篮筐！
+      expect(Math.abs(dYawRel)).toBeLessThan(0.35);
+    }
+  });
+
+  it('provides unique customized arena & court themes for all 30 NBA franchises plus historical relocated clubs', () => {
+    expect(ALL_30_ARENA_TEAM_IDS.length).toBe(30);
+    const league = createInitialLeagueState('BOS');
+    const arenaNames = new Set<string>();
+    const baselines = new Set<string>();
+
+    for (const team of Object.values(league.teams)) {
+      const theme = resolveTeamArenaTheme(team);
+      expect(theme.teamId).toBe(team.id);
+      expect(theme.arenaEnglish.length).toBeGreaterThan(4);
+      expect(theme.baselineScript.length).toBeGreaterThan(3);
+      arenaNames.add(theme.arenaEnglish);
+      baselines.add(theme.baselineScript);
+    }
+    expect(arenaNames.size).toBe(30);
+    expect(baselines.size).toBe(30);
+
+    // 核心特色主场逐一校验
+    expect(resolveTeamArenaTheme(league.teams.BOS).floorPattern).toBe('parquet');
+    expect(resolveTeamArenaTheme(league.teams.BKN).floorPattern).toBe('herringbone');
+    expect(resolveTeamArenaTheme(league.teams.CHA).floorPattern).toBe('honeycomb');
+    expect(resolveTeamArenaTheme(league.teams.LAL).lightingStyle).toBe('lights-out-theater');
+    expect(resolveTeamArenaTheme(league.teams.NYK).architectureProp).toBe('msg-halo');
+    expect(resolveTeamArenaTheme(league.teams.LAC).architectureProp).toBe('intuit-halo-board');
+    expect(resolveTeamArenaTheme(league.teams.SAC).architectureProp).toBe('purple-beam');
+    expect(resolveTeamArenaTheme(league.teams.MIA).centerMotif).toBe('vice-neon');
+    expect(resolveTeamArenaTheme(league.teams.SAS).centerMotif).toBe('fiesta-stripes');
+    expect(resolveTeamArenaTheme(league.teams.GSW).centerMotif).toBe('golden-gate');
+    expect(resolveTeamArenaTheme(league.teams.DEN).centerMotif).toBe('rocky-peaks');
+    expect(resolveTeamArenaTheme(league.teams.PHX).centerMotif).toBe('valley-sunset');
+
+    // 历史迁址队（超音速/篮网新泽西/温哥华灰熊）兼容不报错
+    const retroSea = { ...league.teams.BOS, id: 'SEA', abbr: 'SEA', englishName: 'Seattle SuperSonics', arena: '钥匙球馆' };
+    expect(resolveTeamArenaTheme(retroSea).floorPattern).toBe('parquet');
   });
 });

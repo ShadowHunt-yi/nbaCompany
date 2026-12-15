@@ -104,7 +104,9 @@ export type SimShotStyle =
   | 'pullup'
   | 'fadeaway'
   | 'floater'
+  | 'layup'
   | 'eurostep'
+  | 'reverse-layup'
   | 'alley-oop'
   | 'poster-dunk'
   | 'post-hook'
@@ -1750,7 +1752,9 @@ export function simulateFullGame(
             reboundPlayerId = rimProtector.id;
             reboundType = 'defensive';
             rebounderName = rimProtector.name;
-            shotStyle = preSelectedPaintStyle ?? (atRim ? 'eurostep' : 'pullup');
+            shotStyle =
+              preSelectedPaintStyle ??
+              (atRim ? ((events.length * 19 + secLeft) % 10 < 4 ? 'eurostep' : 'layup') : 'pullup');
             isRimAttempt = atRim && !preSelectedPaintStyle;
             isHighlight = true;
             commentary = preSelectedPaintStyle
@@ -1871,10 +1875,24 @@ export function simulateFullGame(
                     ? `${shooter.name} 低位背身晃肩小勾手稳稳打板命中！`
                     : `${shooter.name} 急停抛投越过 ${rimProtector.name} 指尖空心落网！`;
               } else if (atRim) {
-                shotStyle = 'eurostep';
+                const hasEuroCraft =
+                  shooter.traits.some(
+                    (t) => t.id === 'layup_mixmaster' || t.id === 'slasher' || t.id === 'ankle_assassin'
+                  ) || shooter.position === 'PG' || shooter.position === 'SG';
+                // 确定性样式分流（零额外 rand() 消耗，100% 保持同种子比赛数值与轮换复现性！）
+                const layupRoll = ((events.length * 37 + shooter.ovr * 13 + secLeft * 7) % 100) / 100;
+                if (layupRoll < (hasEuroCraft ? 0.44 : 0.24)) {
+                  shotStyle = 'eurostep';
+                  commentary = `${shooter.name} 蛇形欧洲步大幅横摆晃飞协防，低手挑篮打进！`;
+                } else if (layupRoll < (hasEuroCraft ? 0.62 : 0.38)) {
+                  shotStyle = 'reverse-layup';
+                  commentary = `${shooter.name} 沿底线钻入篮下反手拉杆反篮擦板命中！`;
+                } else {
+                  shotStyle = 'layup';
+                  commentary = `${shooter.name} 直线加速切入禁区高举指尖挑篮稳稳入网！`;
+                }
                 playType = 'layup-make';
                 isRimAttempt = true;
-                commentary = `${shooter.name} 欧洲步晃开协防对抗拉杆上篮命中！`;
               } else {
                 playType = 'mid-make';
                 isRimAttempt = false;
@@ -1882,12 +1900,14 @@ export function simulateFullGame(
                 shotStyle = isFade ? 'fadeaway' : 'pullup';
                 commentary =
                   shotStyle === 'fadeaway'
-                    ? `${shooter.name} 翻身后仰跳投美如画空心入网！${isClutch ? '【关键两分！】' : ''}`
+                    ? `${shooter.name} 低位背身假动作晃肩，180° 翻身后仰跳投美如画空心入网！${isClutch ? '【关键两分！】' : ''}`
                     : `${shooter.name} 借掩护急停中距离干拔空心入网！${isClutch ? '【关键两分！】' : ''}`;
               }
             } else {
               playType = 'two-miss';
-              shotStyle = preSelectedPaintStyle ?? (atRim ? 'eurostep' : 'pullup');
+              shotStyle =
+                preSelectedPaintStyle ??
+                (atRim ? ((events.length * 23 + secLeft) % 10 < 4 ? 'eurostep' : 'layup') : 'pullup');
               isRimAttempt = atRim && !preSelectedPaintStyle;
               const orbChance = 0.24 + counter.orbMod;
               const isOrb = rand() < orbChance;

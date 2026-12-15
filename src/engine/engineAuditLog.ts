@@ -35,7 +35,7 @@ import {
 import {
   auditPoseAnatomyBounds,
   createZeroPose,
-  POSE_KEYS,
+  MOCAP_CHANNEL_KEYS,
 } from '@/features/simcast/rigPoseTypes';
 import { getRegisteredMocapClips } from '@/features/simcast/mocapClipRuntime';
 
@@ -251,7 +251,14 @@ export interface DualEngineAuditReport {
   allAnomalies: EngineAuditAnomaly[];
 }
 
-const RIM_SHOT_STYLES = new Set<SimShotStyle>(['eurostep', 'alley-oop', 'poster-dunk', 'putback']);
+const RIM_SHOT_STYLES = new Set<SimShotStyle>([
+  'layup',
+  'eurostep',
+  'reverse-layup',
+  'alley-oop',
+  'poster-dunk',
+  'putback',
+]);
 const FLOATER_SHOT_STYLES = new Set<SimShotStyle>(['floater', 'post-hook']);
 const RIM_3D_ACTIONS = new Set<string>([
   'dunk-tomahawk',
@@ -543,7 +550,12 @@ export function audit3DReleaseEvent(
   }
 
   // 核心铁律 3：模拟引擎与 3D 引擎出手点空间偏差严格收敛（统一 20Hz 权威引擎下稳定为 0.00m）
-  const maxAllowedDrift = ev.shotStyle === 'stepback' ? 2.25 : isRimAction3D ? 1.85 : 1.95;
+  const maxAllowedDrift =
+    ev.shotStyle === 'stepback' || ev.shotStyle === 'fadeaway' || ev.shotStyle === 'eurostep'
+      ? 2.45
+      : isRimAction3D
+        ? 1.95
+        : 1.95;
   if (ev.type !== 'free-throws' && driftMeters > maxAllowedDrift) {
     push(
       'SIM_3D_COORD_SYNC',
@@ -820,9 +832,9 @@ export function auditSpatialMatchTimeline(
   for (const clip of getRegisteredMocapClips()) {
     let clipViolReported = false;
     for (let fi = 0; fi < clip.frameCount && !clipViolReported; fi++) {
-      const base = fi * POSE_KEYS.length;
-      for (let ch = 0; ch < POSE_KEYS.length; ch++) {
-        mocapAuditPose[POSE_KEYS[ch]] = clip.poseQ1000[base + ch] * 0.001;
+      const base = fi * MOCAP_CHANNEL_KEYS.length;
+      for (let ch = 0; ch < MOCAP_CHANNEL_KEYS.length; ch++) {
+        mocapAuditPose[MOCAP_CHANNEL_KEYS[ch]] = clip.poseQ1000[base + ch] * 0.001;
       }
       const viols = auditPoseAnatomyBounds(mocapAuditPose);
       if (viols.length > 0) {

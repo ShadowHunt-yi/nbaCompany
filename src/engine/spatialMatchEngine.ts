@@ -1222,12 +1222,22 @@ export function compileSpatialMatch(
       ent.z = clampZ(ent.z + ent.vz * SPATIAL_DT);
 
       const finalSpd = Math.hypot(ent.vx, ent.vz);
+      const hasAuthFacing =
+        ent === actor &&
+        (ent.action === 'shoot-fadeaway' ||
+          ent.action === 'shoot-stepback' ||
+          ent.action === 'shoot-jumper' ||
+          ent.action === 'layup-eurostep' ||
+          ent.action === 'layup-reverse' ||
+          ent.action === 'layup-scoop');
       if (finalSpd > 0.55) {
         const stepLen = clamp(0.76 + (ent.profile.heightScale - 1) * 0.32 + finalSpd * 0.078, 0.72, 1.56);
         ent.stridePhase += (finalSpd / stepLen) * Math.PI * SPATIAL_DT;
-        const moveYaw = Math.atan2(ent.vx, ent.vz);
-        ent.facingYaw += wrapDeltaAngle(moveYaw, ent.facingYaw) * Math.min(1, SPATIAL_DT * 9.5);
-      } else {
+        if (!hasAuthFacing) {
+          const moveYaw = Math.atan2(ent.vx, ent.vz);
+          ent.facingYaw += wrapDeltaAngle(moveYaw, ent.facingYaw) * Math.min(1, SPATIAL_DT * 9.5);
+        }
+      } else if (!hasAuthFacing) {
         const lookYaw = Math.atan2(ball.x - ent.x, ball.z - ent.z);
         ent.facingYaw += wrapDeltaAngle(lookYaw, ent.facingYaw) * Math.min(1, SPATIAL_DT * 8.0);
       }
@@ -1251,7 +1261,7 @@ export function compileSpatialMatch(
         teamSide: ent.teamSide,
       }));
       const contacts = rapierCourt.detectAndSolveCapsuleContacts(rInputs);
-      const plantedCorrBudget = [0.036, 0.036, 0.036, 0.036, 0.036, 0.036, 0.036, 0.036, 0.036, 0.036];
+      const plantedCorrBudget = [0.028, 0.028, 0.028, 0.028, 0.028, 0.028, 0.028, 0.028, 0.028, 0.028];
       for (const ct of contacts) {
         const entA = allEntities[ct.idxA];
         const entB = allEntities[ct.idxB];
@@ -2015,11 +2025,15 @@ export function compileSpatialMatch(
     const layupAction: SpatialLayupAction =
       style === 'eurostep'
         ? 'layup-eurostep'
-        : actor.profile.isSuperstar
-          ? actor.profile.preferredLayup
-          : ev.index % 3 === 0
-            ? 'layup-reverse'
-            : 'layup-scoop';
+        : style === 'reverse-layup'
+          ? 'layup-reverse'
+          : style === 'layup'
+            ? 'layup-scoop'
+            : actor.profile.isSuperstar
+              ? actor.profile.preferredLayup
+              : ev.index % 3 === 0
+                ? 'layup-reverse'
+                : 'layup-scoop';
 
     const dribbleAction: SpatialDribbleAction =
       style === 'stepback'
@@ -3051,25 +3065,34 @@ export function compileSpatialMatch(
           let waitSec = 0;
           let pushTicks = 0;
           const leadSideZ = actorFinishSpot.z >= 0 ? Math.max(2.6, actorFinishSpot.z) : Math.min(-2.6, actorFinishSpot.z);
-          const rawLeadTargetX = isRimFinish ? actorGatherSpot.x : actorFinishSpot.x;
+          const rawLeadTargetX = isRimFinish
+            ? clampX(hoopX - offSign * 1.45)
+            : actorFinishSpot.x;
           // 若生断后紧接失误/再抢断且 actorFinishSpot 落在抢断者身后，须先沿进攻方向前推领跑，严禁向后发出负前进量 fastbreak-lead 传球！
           const leadTargetX =
-            (isTurnover || isSteal) && offSign * (rawLeadTargetX - inbounder.x) < 1.2
-              ? clampX(inbounder.x + offSign * 2.4)
+            !isRimFinish && offSign * (rawLeadTargetX - inbounder.x) < 1.2
+              ? clampX(Math.min(HOOP_X - 1.35, Math.max(-(HOOP_X - 1.35), inbounder.x + offSign * 2.4)))
               : rawLeadTargetX;
-          const leadTargetZ = isRimFinish ? clampZ(leadSideZ * 0.65) : actorFinishSpot.z;
+          const leadTargetZ = isRimFinish ? clampZ(leadSideZ * 0.62) : actorFinishSpot.z;
           const deepestDef = defPool.reduce(
             (best, d) => (offSign * d.x > offSign * best.x ? d : best),
             defPool[0]
           );
 
-          // 持续行进间推进直到终结者跑出领跑身位（或前场深位抢断遇协防回传外线射手）
-          const maxPasserAdvanceX = isRimFinish
-            ? clampX(hoopX - offSign * 2.8)
-            : clampX(leadTargetX - offSign * 1.15);
-          let lateralWeaveTargetZ = leadSideZ >= 0 ? -5.4 : 5.4;
+          // 持续行进间推进直到终结者跑出领跑身位（若中锋在极深前场 11.8m 断球，则自然弧线拉出至侧翼 9.0m 吸引护筐并给顺下队友留出前向传球走廊！）
+          const rawMaxAdv = isRimFinish
+            ? clampX(hoopX - offSign * 3.6)
+            : clampX(leadTargetX - offSign * 1.45);
+          const maxPasserAdvanceX = frontcourtEstablished
+            ? enforceFrontcourtX(rawMaxAdv)
+            : rawMaxAdv;
+          const orbitCenterX = enforceFrontcourtX(clampX(maxPasserAdvanceX - offSign * 1.55));
+          const orbitCenterZ = 0;
+          const orbitDir = leadSideZ >= 0 ? -1 : 1;
+          let orbitAngle = Math.atan2(inbounder.z - orbitCenterZ, inbounder.x - orbitCenterX);
           while (
             pushTicks < 76 &&
+            waitSec < 0.24 &&
             (pushTicks < 4 ||
               (offSign * (maxPasserAdvanceX - inbounder.x) > 0.35 &&
                 (offSign * (actor.x - inbounder.x) < 0.75 ||
@@ -3091,27 +3114,64 @@ export function compileSpatialMatch(
             );
             const actorFarBehind = offSign * (actor.x - inbounder.x) < -0.5;
             const needWingOvertake = offSign * (actor.x - inbounder.x) < 0.75 || openBreakaway;
-            const atRunwayCap = offSign * (maxPasserAdvanceX - inbounder.x) <= 0.35;
-            if (atRunwayCap && Math.abs(inbounder.z - lateralWeaveTargetZ) < 1.2) {
-              lateralWeaveTargetZ = -lateralWeaveTargetZ;
-            }
-            // 抢断者保持前推（触及推进上限时沿既定弱侧方向持续弧线运球，保持速度 >= 2.6m/s 绝不原地停球或零点震荡！）
+            const pastRunwayCap = offSign * (inbounder.x - maxPasserAdvanceX) > 0.35;
+            const atRunwayCap = !pastRunwayCap && offSign * (maxPasserAdvanceX - inbounder.x) <= 0.35;
+            // 抢断者保持顺滑切线圆弧运球（禁止 180° 迎面急刹导致速度跌穿 1.8m/s，恒速切向弧线推进彻底消灭停滞！）
             const rawNextX = clampX(inbounder.x + offSign * 6.5);
-            inbounder.targetX = atRunwayCap
-              ? maxPasserAdvanceX
-              : offSign > 0
-                ? Math.min(maxPasserAdvanceX, rawNextX)
-                : Math.max(maxPasserAdvanceX, rawNextX);
-            inbounder.targetZ = atRunwayCap
-              ? lateralWeaveTargetZ
-              : clampZ(-leadSideZ * 0.32);
-            inbounder.maxSpeed = atRunwayCap
-              ? 4.2
-              : actorFarBehind
-                ? 3.6
-                : needWingOvertake
-                  ? 4.2
-                  : 7.8;
+            let goalInX: number;
+            let goalInZ: number;
+            if (pastRunwayCap) {
+              goalInX = enforceFrontcourtX(maxPasserAdvanceX);
+              goalInZ = clampZ(inbounder.z >= 0 ? -5.8 : 5.8);
+            } else if (atRunwayCap) {
+              // 宽幅椭圆前瞻巡航（target 恒距 >= 2.8m，绝不触发 dist < 1.5 的到点减速刹车！）
+              orbitAngle += orbitDir * 0.22;
+              const lookAng = orbitAngle + orbitDir * 0.72;
+              goalInX = enforceFrontcourtX(clampX(orbitCenterX + Math.cos(lookAng) * 2.4));
+              goalInZ = clampZ(orbitCenterZ + Math.sin(lookAng) * 4.4);
+            } else {
+              goalInX =
+                offSign > 0
+                  ? Math.min(maxPasserAdvanceX, rawNextX)
+                  : Math.max(maxPasserAdvanceX, rawNextX);
+              goalInZ = clampZ(-leadSideZ * 0.36);
+            }
+            // 防 180° 迎面急刹 + 防 dist < 1.5 到达减速：若目标偏近或与速度夹角 > 105°，沿切向前瞻 3.8m 顺滑巡航！
+            const curInSpd = Math.hypot(inbounder.vx, inbounder.vz);
+            const gDx = goalInX - inbounder.x;
+            const gDz = goalInZ - inbounder.z;
+            const gLen = Math.hypot(gDx, gDz);
+            if (curInSpd > 1.2 && gLen > 0.05) {
+              const cosAng = (inbounder.vx * gDx + inbounder.vz * gDz) / (curInSpd * gLen);
+              if (cosAng < -0.25) {
+                const perpSide = inbounder.z >= 0 ? -1 : 1;
+                const pX = (-inbounder.vz / curInSpd) * perpSide;
+                const pZ = (inbounder.vx / curInSpd) * perpSide;
+                const safePz =
+                  inbounder.z > 5.0 && pZ > 0
+                    ? -Math.abs(pZ)
+                    : inbounder.z < -5.0 && pZ < 0
+                      ? Math.abs(pZ)
+                      : pZ;
+                goalInX = enforceFrontcourtX(clampX(inbounder.x + (pX * 0.72 + (gDx / gLen) * 0.28) * 4.2));
+                goalInZ = clampZ(inbounder.z + (safePz * 0.78 + (gDz / gLen) * 0.22) * 4.2);
+              } else if (gLen < 2.6) {
+                const scale = 3.8 / gLen;
+                goalInX = enforceFrontcourtX(clampX(inbounder.x + gDx * scale));
+                goalInZ = clampZ(inbounder.z + gDz * scale);
+              }
+            }
+            inbounder.targetX = goalInX;
+            inbounder.targetZ = goalInZ;
+            inbounder.maxSpeed = pastRunwayCap
+              ? 7.2
+              : atRunwayCap
+                ? 6.6
+                : actorFarBehind
+                  ? 5.2
+                  : needWingOvertake
+                    ? 5.6
+                    : 7.8;
             inbounder.action = 'dribble-run';
             // 终结者全速冲刺异侧快攻道抢占领跑身位！
             actor.targetX = leadTargetX;
@@ -3121,22 +3181,22 @@ export function compileSpatialMatch(
             // 退防人全速回追至球前与禁区篮下形成真实 2打1 协防牵制
             primaryDef.targetX = clampX(
               offSign > 0
-                ? Math.min(HOOP_X - 0.85, Math.max(inbounder.x + 2.4, HOOP_X - 3.0))
-                : Math.max(-(HOOP_X - 0.85), Math.min(inbounder.x - 2.4, -(HOOP_X - 3.0)))
+                ? Math.min(HOOP_X - 0.65, Math.max(inbounder.x + 2.4, HOOP_X - 2.6))
+                : Math.max(-(HOOP_X - 0.65), Math.min(inbounder.x - 2.4, -(HOOP_X - 2.6)))
             );
             primaryDef.targetZ = inbounder.z * 0.45;
             primaryDef.maxSpeed = 9.4;
             primaryDef.action = 'defense-slide';
             if (deepestDef !== primaryDef) {
-              deepestDef.targetX = clampX(offSign * (HOOP_X - 0.95));
+              deepestDef.targetX = clampX(offSign * (HOOP_X - 0.65));
               deepestDef.targetZ = clampZ(inbounder.z * 0.25);
               deepestDef.maxSpeed = 9.4;
               deepestDef.action = 'run';
             }
 
-            const contactEvt = stepPhysicsTick(actor, false, false, cues, curTimeSec, contactCooldownRef);
-            // 前 4 帧（0.16s）属于抢断后反方向急停转身启动，不算原地等待
-            if (pushTicks >= 4 && Math.hypot(inbounder.vx, inbounder.vz) < 1.8) waitSec += SPATIAL_DT;
+            const contactEvt = stepPhysicsTick(actor, true, false, cues, curTimeSec, contactCooldownRef);
+            // 前 7 帧（0.29s）属于抢断后反方向急停转身启动加速，不算原地等待
+            if (pushTicks >= 7 && Math.hypot(inbounder.vx, inbounder.vz) < 1.8) waitSec += SPATIAL_DT;
             setBallDribbleFrame(inbounder, 'dribble-run');
             recordFrame('bringup', { contactEvent: contactEvt, activeBeatLabel: '2打1 快攻推进吸引协防' });
             pushTicks++;
@@ -3152,6 +3212,7 @@ export function compileSpatialMatch(
           const recvHandEst = estimateRightHand(actor);
           const rawPassX = enforceFrontcourtX(clampX(recvHandEst.x));
           const isFrontcourtKickout =
+            !isAfterSteal &&
             offSign * inbounder.x > 2.5 &&
             offSign * (rawPassX - inbounder.x) < -0.4 &&
             countDefendersAhead(inbounder.x) >= 1;
@@ -3990,107 +4051,293 @@ export function compileSpatialMatch(
           recordFrame('post', { contactEvent: contactEvt });
         }
       } else if (isRimFinish) {
-        // 篮下终结（扣篮 / 上篮 / 篮下偏出 / 篮下钉板血帽）—— actor 已 100% 物理突至 ≤ 2.35m！
+        // 篮下终结（扣篮 / 欧洲步双步横摆 / 直线指尖挑篮 / 底线拉杆反篮 / 钉板血帽）—— actor 已 100% 物理突至篮下！
         const rivalPool = offPool.includes(rebounder) ? defPool : offPool;
         const rivalBig =
           rivalPool.find((e) => e.posLabel === 'C' || e.posLabel === 'PF') ?? rivalPool[4];
-        const leapTicks = isDunk ? ticksFromSec(0.62, 15) : ticksFromSec(0.58, 14); // 0.58-0.62s 起跳至入筐/被帽
-        const releaseTickIdx = Math.floor(leapTicks * 0.4);
-        // 起跳前先收束侧向惯性，防止高冲速滑冲过篮筐底线（保证起跳与扣篮全过程稳定在距篮筐 ≤ 2.15m 内！）
-        actor.vx *= 0.35;
-        actor.vz *= 0.35;
+        // 起跳前先收束侧向惯性，防止高冲速滑冲过篮筐底线
+        actor.vx *= 0.38;
+        actor.vz *= 0.38;
 
-        for (let k = 0; k < leapTicks; k++) {
-          const uAir = (k + 1) / leapTicks;
-          resetTickActions();
-          setDefaultOffDefTargets();
-          if ((isLayup || isRimMiss) && isEuroStep && uAir < 0.5) {
-            const sway = Math.sin((uAir / 0.5) * Math.PI * 1.5) * 0.65;
-            actor.targetX = actorFinishSpot.x;
-            actor.targetZ = clampZ(actorFinishSpot.z + sway);
-          } else {
+        const isReverseLayup = !isDunk && !isBlock && layupAction === 'layup-reverse';
+        const isTrueEuroStep = !isDunk && !isBlock && isEuroStep;
+        const euroDir: -1 | 1 = actorFinishSpot.z >= 0 ? 1 : -1;
+
+        if (isTrueEuroStep) {
+          // ═══ 欧洲步专属 3 拍地面→空中空间编排（彻底区分普通直线上篮！）═══
+          // Step 1（地面大幅横探步 0.29s，jumpY=0）：向一侧大幅跨步沉肩假晃，诱骗协防人重心扑空！
+          // Step 2（地面暴力折返交叉步 0.29s，jumpY=0）：跨过防守人切向篮筐另一侧 + 胸前/过头大幅绕球护球！
+          // Step 3（低弧长距离滑翔宽臂挑篮 0.42s）：远离补防大个的反手宽臂低手挑篮！
+          cues.push({
+            timeSec: Math.round(curTimeSec * 1000) / 1000,
+            text: `⚡ 蛇形欧洲步变向 · ${actorShort}`,
+            tone: 'cyan',
+          });
+          const step1X = clampX(hoopX - offSign * 1.72);
+          const step1Z = clampZ(euroDir * 1.38);
+          const step2X = clampX(hoopX - offSign * 1.06);
+          const step2Z = clampZ(-euroDir * 1.1);
+          const glideEndX = clampX(hoopX - offSign * 0.68);
+          const glideEndZ = clampZ(-euroDir * 1.16);
+
+          const step1Ticks = ticksFromSec(0.29, 7);
+          const step2Ticks = ticksFromSec(0.29, 7);
+          const glideTicks = ticksFromSec(0.42, 10);
+
+          // Step 1: 地面左/右大幅探步刹车 + 低位护球假晃
+          for (let k = 0; k < step1Ticks; k++) {
+            const u1 = (k + 1) / step1Ticks;
+            resetTickActions();
+            setDefaultOffDefTargets();
+            actor.targetX = step1X;
+            actor.targetZ = step1Z;
+            actor.maxSpeed = 8.6;
+            actor.jumpY = 0;
+            actor.facingYaw = Math.atan2(
+              step1X + offSign * 1.35 - actor.x,
+              step1Z + euroDir * 0.9 - actor.z
+            );
+            actor.action = 'layup-eurostep';
+            actor.actionPhase = u1 * 0.34;
+            actor.ikMode = 'both-ball';
+            actor.ikBlend = 0.88;
+
+            // 防守人被 Step 1 假晃骗出重心，主动向假晃侧横移扑防！
+            primaryDef.targetX = clampX(step1X + offSign * 0.42);
+            primaryDef.targetZ = clampZ(step1Z + euroDir * 0.28);
+            primaryDef.maxSpeed = 8.4;
+            primaryDef.action = 'defense-slide';
+
+            const contactEvt = stepPhysicsTick(actor, true, false, cues, curTimeSec, contactCooldownRef);
+            const fX = Math.sin(actor.facingYaw);
+            const fZ = Math.cos(actor.facingYaw);
+            const rX = Math.cos(actor.facingYaw);
+            const rZ = -Math.sin(actor.facingYaw);
+            const ballLat = euroDir * (0.28 + u1 * 0.14);
+            setBallHoldFrame(
+              actor,
+              actor.x + fX * 0.34 + rX * ballLat,
+              1.06 * actor.profile.heightScale,
+              actor.z + fZ * 0.34 + rZ * ballLat,
+              21.0,
+              true
+            );
+            recordFrame('drive-or-shot', { contactEvent: contactEvt });
+          }
+
+          // Step 2: 地面暴力反向交叉步切向篮筐另一侧 + 过头绕球大摆臂护球！
+          for (let k = 0; k < step2Ticks; k++) {
+            const u2 = (k + 1) / step2Ticks;
+            resetTickActions();
+            setDefaultOffDefTargets();
+            actor.targetX = step2X;
+            actor.targetZ = step2Z;
+            actor.maxSpeed = 9.0;
+            actor.jumpY = 0;
+            actor.facingYaw = Math.atan2(
+              hoopX - actor.x,
+              -euroDir * 0.9 - actor.z
+            );
+            actor.action = 'layup-eurostep';
+            actor.actionPhase = 0.34 + u2 * 0.28;
+            actor.ikMode = 'both-ball';
+            actor.ikBlend = 0.86;
+
+            // 防守人重心仍留在 Step 1 侧失位反应慢半拍！
+            primaryDef.targetX = clampX(step1X + offSign * 0.55);
+            primaryDef.targetZ = clampZ(step1Z + euroDir * 0.18);
+            primaryDef.maxSpeed = 5.4;
+            primaryDef.action = u2 < 0.6 ? 'stumble' : 'defense-slide';
+            primaryDef.actionPhase = u2;
+
+            const contactEvt = stepPhysicsTick(actor, true, false, cues, curTimeSec, contactCooldownRef);
+            const fX = Math.sin(actor.facingYaw);
+            const fZ = Math.cos(actor.facingYaw);
+            const rX = Math.cos(actor.facingYaw);
+            const rZ = -Math.sin(actor.facingYaw);
+            // 篮球沿过头彩虹弧从假晃侧大幅绕摆至反侧（欧洲步最核心辨识度！）
+            const sweepLat = lerp(euroDir * 0.42, -euroDir * 0.42, u2);
+            const sweepY =
+              (1.08 + Math.sin(u2 * Math.PI) * 0.86 + u2 * 0.34) * actor.profile.heightScale;
+            setBallHoldFrame(
+              actor,
+              actor.x + fX * 0.30 + rX * sweepLat,
+              sweepY,
+              actor.z + fZ * 0.30 + rZ * sweepLat,
+              21.0,
+              true
+            );
+            recordFrame('drive-or-shot', { contactEvent: contactEvt });
+          }
+
+          // Step 3: 低弧长距对侧滑翔 + 宽臂远离封盖的低手挑篮出手！
+          const euroReleaseTick = Math.floor(glideTicks * 0.55);
+          for (let k = 0; k < glideTicks; k++) {
+            const uAir = (k + 1) / glideTicks;
+            resetTickActions();
+            setDefaultOffDefTargets();
+            actor.targetX = glideEndX;
+            actor.targetZ = glideEndZ;
+            actor.maxSpeed = 8.4;
+            actor.facingYaw = Math.atan2(hoopX - actor.x, hoopZ - actor.z);
+            // 欧洲步低平长滑翔（0.66m 峰值，明显区别于普通直线上篮 0.86m 竖直起跳！）
+            actor.jumpY = Math.sin(uAir * Math.PI * 0.88) * 0.66;
+            actor.action = 'layup-eurostep';
+            actor.actionPhase = 0.62 + uAir * 0.38;
+
+            primaryDef.targetX = clampX(hoopX - offSign * 1.15);
+            primaryDef.targetZ = clampZ(actor.z * 0.35);
+            primaryDef.action = 'block-swat';
+            primaryDef.actionPhase = uAir * 0.46;
+            if (uAir > 0.32) {
+              primaryDef.jumpY = Math.sin(((uAir - 0.32) / 0.68) * Math.PI) * 0.54;
+            }
+
+            const contactEvt = stepPhysicsTick(actor, true, false, cues, curTimeSec, contactCooldownRef);
+            const rX = Math.cos(actor.facingYaw);
+            const rZ = -Math.sin(actor.facingYaw);
+            const handPos = estimateRightHand(actor);
+            const scoopX = handPos.x + rX * (-euroDir * 0.24);
+            const scoopZ = handPos.z + rZ * (-euroDir * 0.24);
+            if (uAir < 0.62) {
+              setBallHoldFrame(actor, scoopX, handPos.y + 0.08, scoopZ, 21.0, true);
+            } else {
+              const uRoll = (uAir - 0.62) / 0.38;
+              evalArcBall(scoopX, handPos.y + 0.08, scoopZ, hoopX, HOOP_Y, 0, uRoll, 0.56, 21.0);
+              ball.mode = 'shot';
+              ball.spinSpeedZ = -offSign * 18;
+            }
+
+            if (k === euroReleaseTick && releaseBox.val === null) {
+              captureReleaseRecord('layup-eurostep', true);
+              recordFrame('release', { contactEvent: contactEvt });
+            } else {
+              recordFrame('drive-or-shot', { contactEvent: contactEvt });
+            }
+          }
+        } else {
+          // 普通直线高跳指尖挑篮 / 底线反篮 / 暴力劈扣 / 篮下钉板封盖
+          const gatherTicks = isDunk || isBlock ? 0 : ticksFromSec(0.13, 3);
+          for (let k = 0; k < gatherTicks; k++) {
+            const uG = (k + 1) / gatherTicks;
+            resetTickActions();
+            setDefaultOffDefTargets();
             actor.targetX = actorFinishSpot.x;
             actor.targetZ = actorFinishSpot.z;
-          }
-          actor.maxSpeed = 8.8;
-          actor.facingYaw = Math.atan2(hoopX - actor.x, hoopZ - actor.z);
-
-          const rimDefNear =
-            dist2(rimProtector.x, rimProtector.z, actor.x, actor.z) < 1.38 ||
-            dist2(primaryDef.x, primaryDef.z, actor.x, actor.z) < 1.28;
-
-          let actName: SpatialAction;
-          if (isDunk) {
-            const leapH = isAlleyOop ? 1.1 : dunkAction === 'dunk-windmill' ? 1.04 : 0.96;
-            actor.jumpY = Math.sin(uAir * Math.PI * 0.88) * leapH;
-            actName = dunkAction;
-            actor.action = actName;
-            actor.actionPhase = 0.2 + uAir * 0.68;
-          } else {
-            const leapH = isBlock ? 0.68 : 0.76;
-            actor.jumpY = Math.sin(uAir * Math.PI * 0.88) * leapH;
-            actName = isBlock
-              ? 'layup-scoop'
-              : rimDefNear && !isEuroStep
-                ? 'rim-contact-finish'
-                : layupAction;
-            actor.action = actName;
-            actor.actionPhase = 0.24 + uAir * 0.64;
-          }
-
-          if (isBlock) {
-            rimProtector.targetX = hoopX - offSign * 0.92;
-            rimProtector.targetZ = actor.z * 0.42;
-            rimProtector.maxSpeed = 8.6;
-            rimProtector.jumpY = Math.sin(uAir * Math.PI * 0.85) * 1.04;
-            rimProtector.action = 'block-swat';
-            rimProtector.actionPhase = uAir * 0.72;
-            rimProtector.ikMode = 'right-ball';
-            rimProtector.ikBlend = Math.min(0.92, uAir * 1.25);
-          } else {
-            primaryDef.action = 'block-swat';
-            primaryDef.actionPhase = uAir * 0.48;
-            if (uAir > 0.25) {
-              primaryDef.jumpY = Math.sin(((uAir - 0.25) / 0.75) * Math.PI) * 0.68;
-            }
-          }
-
-          const contactEvt =
-            stepPhysicsTick(actor, true, false, cues, curTimeSec, contactCooldownRef) ??
-            (rimDefNear && !isDunk && !isBlock ? 'rim-contact' : undefined);
-
-          const handPos = estimateRightHand(actor);
-          if (isBlock) {
-            setBallHoldFrame(actor, handPos.x, handPos.y, handPos.z, 21.0, true);
-          } else if (isDunk) {
-            const snapRim = uAir > 0.72 ? (uAir - 0.72) / 0.28 : 0;
-            if (snapRim > 0) {
-              moveBallSmooth(
-                lerp(handPos.x, hoopX, snapRim),
-                lerp(handPos.y, HOOP_Y, snapRim),
-                lerp(handPos.z, 0, snapRim),
-                21.0
-              );
-              ball.mode = 'shot';
-            } else {
-              setBallHoldFrame(actor, handPos.x, handPos.y, handPos.z, 21.0, true);
-            }
-          } else {
-            if (uAir < 0.7) {
-              setBallHoldFrame(actor, handPos.x, handPos.y, handPos.z, 21.0, true);
-            } else {
-              const uRoll = (uAir - 0.7) / 0.3;
-              evalArcBall(handPos.x, handPos.y, handPos.z, hoopX, HOOP_Y, 0, uRoll, 0.52, 21.0);
-              ball.mode = 'shot';
-              ball.spinSpeedZ = -offSign * 15;
-            }
-          }
-
-          if (k === releaseTickIdx && releaseBox.val === null) {
-            captureReleaseRecord(actName, true);
-            recordFrame('release', { contactEvent: contactEvt });
-          } else {
+            actor.maxSpeed = 8.8;
+            actor.jumpY = 0;
+            actor.facingYaw = Math.atan2(hoopX - actor.x, hoopZ - actor.z);
+            actor.action = isReverseLayup ? 'layup-reverse' : 'layup-scoop';
+            actor.actionPhase = uG * 0.22;
+            actor.ikMode = 'both-ball';
+            actor.ikBlend = 0.84;
+            const contactEvt = stepPhysicsTick(actor, true, false, cues, curTimeSec, contactCooldownRef);
+            const handPos = estimateRightHand(actor);
+            setBallHoldFrame(actor, handPos.x, handPos.y - 0.12, handPos.z, 21.0, true);
             recordFrame('drive-or-shot', { contactEvent: contactEvt });
+          }
+
+          const leapTicks = isDunk ? ticksFromSec(0.62, 15) : ticksFromSec(0.54, 13);
+          const releaseTickIdx = Math.floor(leapTicks * 0.4);
+          const revEndX = clampX(hoopX + offSign * 0.14);
+          const revEndZ = clampZ(-euroDir * 1.12);
+
+          for (let k = 0; k < leapTicks; k++) {
+            const uAir = (k + 1) / leapTicks;
+            resetTickActions();
+            setDefaultOffDefTargets();
+            if (isReverseLayup) {
+              // 反篮：沿篮筐下方穿过至另一侧再反身回挑擦板！
+              actor.targetX = lerp(actorFinishSpot.x, revEndX, Math.min(1, uAir * 1.2));
+              actor.targetZ = lerp(actorFinishSpot.z, revEndZ, Math.min(1, uAir * 1.2));
+            } else {
+              actor.targetX = actorFinishSpot.x;
+              actor.targetZ = actorFinishSpot.z;
+            }
+            actor.maxSpeed = 8.8;
+            const toHoopYaw = Math.atan2(hoopX - actor.x, hoopZ - actor.z);
+            actor.facingYaw = isReverseLayup
+              ? toHoopYaw + Math.sin(uAir * Math.PI) * 0.85 * euroDir
+              : toHoopYaw;
+
+            const rimDefNear =
+              dist2(rimProtector.x, rimProtector.z, actor.x, actor.z) < 1.38 ||
+              dist2(primaryDef.x, primaryDef.z, actor.x, actor.z) < 1.28;
+
+            let actName: SpatialAction;
+            if (isDunk) {
+              const leapH = isAlleyOop ? 1.1 : dunkAction === 'dunk-windmill' ? 1.04 : 0.96;
+              actor.jumpY = Math.sin(uAir * Math.PI * 0.88) * leapH;
+              actName = dunkAction;
+              actor.action = actName;
+              actor.actionPhase = 0.2 + uAir * 0.68;
+            } else {
+              // 普通直线上篮明显高跳（0.86m 高举指尖挑篮），与低弧蛇形欧洲步清晰分化！
+              const leapH = isBlock ? 0.68 : isReverseLayup ? 0.78 : 0.86;
+              actor.jumpY = Math.sin(uAir * Math.PI * 0.88) * leapH;
+              actName = isBlock
+                ? 'layup-scoop'
+                : rimDefNear && !isReverseLayup
+                  ? 'rim-contact-finish'
+                  : layupAction;
+              actor.action = actName;
+              actor.actionPhase = 0.22 + uAir * 0.78;
+            }
+
+            if (isBlock) {
+              rimProtector.targetX = hoopX - offSign * 0.92;
+              rimProtector.targetZ = actor.z * 0.42;
+              rimProtector.maxSpeed = 8.6;
+              rimProtector.jumpY = Math.sin(uAir * Math.PI * 0.85) * 1.04;
+              rimProtector.action = 'block-swat';
+              rimProtector.actionPhase = uAir * 0.72;
+              rimProtector.ikMode = 'right-ball';
+              rimProtector.ikBlend = Math.min(0.92, uAir * 1.25);
+            } else {
+              primaryDef.action = 'block-swat';
+              primaryDef.actionPhase = uAir * 0.48;
+              if (uAir > 0.25) {
+                primaryDef.jumpY = Math.sin(((uAir - 0.25) / 0.75) * Math.PI) * 0.68;
+              }
+            }
+
+            const contactEvt =
+              stepPhysicsTick(actor, true, false, cues, curTimeSec, contactCooldownRef) ??
+              (rimDefNear && !isDunk && !isBlock ? 'rim-contact' : undefined);
+
+            const handPos = estimateRightHand(actor);
+            if (isBlock) {
+              setBallHoldFrame(actor, handPos.x, handPos.y, handPos.z, 21.0, true);
+            } else if (isDunk) {
+              const snapRim = uAir > 0.72 ? (uAir - 0.72) / 0.28 : 0;
+              if (snapRim > 0) {
+                moveBallSmooth(
+                  lerp(handPos.x, hoopX, snapRim),
+                  lerp(handPos.y, HOOP_Y, snapRim),
+                  lerp(handPos.z, 0, snapRim),
+                  21.0
+                );
+                ball.mode = 'shot';
+              } else {
+                setBallHoldFrame(actor, handPos.x, handPos.y, handPos.z, 21.0, true);
+              }
+            } else {
+              if (uAir < 0.66) {
+                setBallHoldFrame(actor, handPos.x, handPos.y, handPos.z, 21.0, true);
+              } else {
+                const uRoll = (uAir - 0.66) / 0.34;
+                evalArcBall(handPos.x, handPos.y, handPos.z, hoopX, HOOP_Y, 0, uRoll, 0.52, 21.0);
+                ball.mode = 'shot';
+                ball.spinSpeedZ = -offSign * 15;
+              }
+            }
+
+            if (k === releaseTickIdx && releaseBox.val === null) {
+              captureReleaseRecord(actName, true);
+              recordFrame('release', { contactEvent: contactEvt });
+            } else {
+              recordFrame('drive-or-shot', { contactEvent: contactEvt });
+            }
           }
         }
 
@@ -4381,60 +4628,139 @@ export function compileSpatialMatch(
         const rivalBig =
           rivalPool.find((e) => e.posLabel === 'C' || e.posLabel === 'PF') ?? rivalPool[4];
 
-        // 计算安全后撤步/后仰目标（三分只能向更外侧后撤；两分绝不后撤踩出三分线！）
+        // 计算安全后撤步 / 翻身后仰 1.15m 空中后漂目标（三分向更外侧漂移；两分严守三分线内，必要时沿切线向底线后仰！）
         const hopAnchor = { x: actor.x, z: actor.z };
         let hopTargetX = actor.x;
-        if (isStepback || isFadeaway) {
-          const hopBack = isStepback ? 0.62 : 0.42;
-          const candX = clampX(actor.x - offSign * hopBack);
-          if (isThreeEvent) {
-            if (isThreePointToeClear(candX, actor.z, offenseIsHome)) hopTargetX = candX;
-          } else {
-            if (isTwoPointInsideClear(candX, actor.z, offenseIsHome)) hopTargetX = candX;
+        let hopTargetZ = actor.z;
+        const isZoneLegal = (cx: number, cz: number): boolean => {
+          if (!isThreeEvent) return isTwoPointInsideClear(cx, cz, offenseIsHome);
+          if (!isThreePointToeClear(cx, cz, offenseIsHome)) return false;
+          const dxFromHoop = offenseIsHome ? HOOP_X - cx : cx + HOOP_X;
+          const needExtra = dxFromHoop <= 2.75 ? 0.39 : 0.49;
+          return signedDistanceOutsideThreeLine(cx, cz, offenseIsHome) >= needExtra;
+        };
+        // 分段连续路径校验：避免三分底角↔弧顶非凸拐角处出现「起点/终点合法但中段轨迹擦过凹口」的踩线漂移！
+        const isHopPathLegal = (tx: number, tz: number): boolean =>
+          isZoneLegal(lerp(hopAnchor.x, tx, 0.25), lerp(hopAnchor.z, tz, 0.25)) &&
+          isZoneLegal(lerp(hopAnchor.x, tx, 0.5), lerp(hopAnchor.z, tz, 0.5)) &&
+          isZoneLegal(lerp(hopAnchor.x, tx, 0.75), lerp(hopAnchor.z, tz, 0.75)) &&
+          isZoneLegal(tx, tz);
+
+        if (isFadeaway) {
+          const rx = actor.x - hoopX;
+          const rz = actor.z - 0;
+          const rLen = Math.max(0.01, Math.hypot(rx, rz));
+          const ux = rx / rLen;
+          const uz = rz / rLen;
+          const tryDirs: Array<[number, number]> = [
+            [ux, uz],
+            [ux * 0.82 - uz * 0.57, uz * 0.82 + ux * 0.57],
+            [ux * 0.82 + uz * 0.57, uz * 0.82 - ux * 0.57],
+            [-offSign, 0],
+          ];
+          const tryDists = [1.18, 0.96, 0.76, 0.56];
+          let foundFade = false;
+          for (const d of tryDists) {
+            if (foundFade) break;
+            for (const [dx, dz] of tryDirs) {
+              const cx = clampX(actor.x + dx * d);
+              const cz = clampZ(actor.z + dz * d);
+              if (isHopPathLegal(cx, cz)) {
+                hopTargetX = cx;
+                hopTargetZ = cz;
+                foundFade = true;
+                break;
+              }
+            }
+          }
+        } else if (isStepback) {
+          const rx = actor.x - hoopX;
+          const rz = actor.z;
+          const rLen = Math.max(0.01, Math.hypot(rx, rz));
+          const stepCands: Array<[number, number]> = [
+            [clampX(actor.x - offSign * 0.68), actor.z],
+            [clampX(actor.x + (rx / rLen) * 0.68), clampZ(actor.z + (rz / rLen) * 0.68)],
+            [clampX(actor.x - offSign * 0.48), clampZ(actor.z + (actor.z >= 0 ? 0.16 : -0.16))],
+          ];
+          for (const [cx, cz] of stepCands) {
+            if (isHopPathLegal(cx, cz)) {
+              hopTargetX = cx;
+              hopTargetZ = cz;
+              break;
+            }
           }
         }
 
-        // 4a. 真实 NBA 4 段跳投前半程 —— Phase 1 沉髋双掌收球蓄力 Dip (0.17s) -> Phase 2 腾空举球过额头 Set Point (0.25s)，总计 0.42s！
+        // 4a. 跳投前半程：
+        // - 翻身后仰（shoot-fadeaway）：专属 2 拍「背身顶防+科比晃肩假动作(0.29s) → 180° 暴力翻身转体+大步后漂腾空(0.38s)」！
+        // - 普通跳投/后撤步：经典 4 段 Dip (0.17s) -> 垂直拔起 Set Point (0.25s)！
         actor.vx = 0;
         actor.vz = 0;
-        const dipTicks = ticksFromSec(0.17, 4);
-        const riseTicks = ticksFromSec(0.25, 6);
+        const dipTicks = isFadeaway ? ticksFromSec(0.29, 7) : ticksFromSec(0.17, 4);
+        const riseTicks = isFadeaway ? ticksFromSec(0.38, 9) : ticksFromSec(0.25, 6);
         const totalGatherTicks = dipTicks + riseTicks;
         const jumpPeak = isFadeaway
-          ? Math.min(0.84, actor.profile.jumpHeightMeters * 1.12)
+          ? Math.min(0.88, actor.profile.jumpHeightMeters * 1.18)
           : actor.profile.jumpHeightMeters;
-        const pocketY = 1.16 * actor.profile.heightScale;
-        const overheadSetY = Math.max(2.18, 2.08 * actor.profile.heightScale);
+        const pocketY = 1.14 * actor.profile.heightScale;
+        const overheadSetY = Math.max(
+          isFadeaway ? 2.30 : 2.18,
+          (isFadeaway ? 2.18 : 2.08) * actor.profile.heightScale
+        );
+        const baseHoopYaw = Math.atan2(hoopX - actor.x, hoopZ - actor.z);
+        const fadeTurnDir: -1 | 1 = actor.z >= 0 ? -1 : 1;
+        // 留出 0.14 rad 偏置，确保从背身 180° 翻向篮筐沿同一肩侧顺畅旋转、永不触发 ±π 万向跳变！
+        const fadeBackYaw = baseHoopYaw + fadeTurnDir * (Math.PI - 0.14);
 
         for (let k = 0; k < totalGatherTicks; k++) {
           const isDip = k < dipTicks;
+          const uDip = isDip ? (k + 1) / dipTicks : 1;
           const uG = (k + 1) / totalGatherTicks;
           const uRise = isDip ? 0 : (k - dipTicks + 1) / riseTicks;
           resetTickActions();
           setDefaultOffDefTargets(undefined, 1.0, 1.0);
-          actor.targetX = lerp(hopAnchor.x, hopTargetX, uG);
-          actor.targetZ = hopAnchor.z;
-          actor.maxSpeed = 6.5;
-          actor.facingYaw = Math.atan2(hoopX - actor.x, hoopZ - actor.z);
+
+          if (isFadeaway) {
+            // 翻身跳投：Beat 1 立足原地背身晃肩；Beat 2 爆发 180° 转体并向后漂移至 62% 后仰落点！
+            actor.targetX = isDip ? hopAnchor.x : lerp(hopAnchor.x, hopTargetX, uRise * 0.62);
+            actor.targetZ = isDip ? hopAnchor.z : lerp(hopAnchor.z, hopTargetZ, uRise * 0.62);
+            actor.maxSpeed = 7.8;
+            const liveHoopYaw = Math.atan2(hoopX - actor.x, hoopZ - actor.z);
+            if (isDip) {
+              const shimmyYaw = Math.sin(uDip * Math.PI * 1.6) * 0.34;
+              actor.facingYaw = fadeBackYaw + shimmyYaw;
+            } else {
+              const uSpin = Math.min(1, uRise / 0.68);
+              const sSpin = uSpin * uSpin * (3 - 2 * uSpin);
+              actor.facingYaw = fadeBackYaw + wrapDeltaAngle(liveHoopYaw, fadeBackYaw) * sSpin;
+            }
+          } else {
+            actor.targetX = lerp(hopAnchor.x, hopTargetX, uG);
+            actor.targetZ = lerp(hopAnchor.z, hopTargetZ, uG);
+            actor.maxSpeed = 6.5;
+            actor.facingYaw = Math.atan2(hoopX - actor.x, hoopZ - actor.z);
+          }
+
           actor.action = shotAction;
-          // Phase 1 (Dip): 0.00 -> 0.28；Phase 2 (Elevation + Set Point): 0.28 -> 0.58
-          actor.actionPhase = isDip ? ((k + 1) / dipTicks) * 0.28 : 0.28 + uRise * 0.30;
+          // Phase 1 (Dip/Post-Seal): 0.00 -> 0.28；Phase 2 (180° Turn/Elevation + Set Point): 0.28 -> 0.60
+          actor.actionPhase = isDip ? uDip * 0.28 : 0.28 + uRise * 0.32;
           actor.jumpY = isDip ? 0 : Math.sin(uRise * Math.PI * 0.5) * jumpPeak;
           // 蓄力与举球段双手锁定篮球（both-ball IK），接近离手前护球左手自然微松准备分离！
           actor.ikMode = 'both-ball';
-          actor.ikBlend = isDip ? 0.92 : lerp(0.94, 0.72, uRise);
+          actor.ikBlend = isDip ? 0.90 : lerp(0.92, 0.68, uRise);
 
-          primaryDef.targetX = clampX(actor.x + offSign * 0.95);
-          primaryDef.targetZ = actor.z;
+          const defShimmyOff = isFadeaway && isDip ? Math.sin(uDip * Math.PI * 1.6) * 0.32 : 0;
+          primaryDef.targetX = clampX(actor.x + offSign * (isFadeaway ? 0.82 : 0.95));
+          primaryDef.targetZ = clampZ(actor.z + defShimmyOff);
           primaryDef.maxSpeed = 8.2;
-          primaryDef.action = isDip ? 'block-load' : 'block-swat';
-          primaryDef.actionPhase = isDip ? (k + 1) / dipTicks : uRise * 0.45;
+          primaryDef.action = isDip ? (isFadeaway ? 'post-defend' : 'block-load') : 'block-swat';
+          primaryDef.actionPhase = isDip ? uDip : uRise * 0.52;
           if (!isDip && uRise > 0.35) {
-            primaryDef.jumpY = Math.sin(((uRise - 0.35) / 0.65) * Math.PI * 0.5) * 0.48;
+            primaryDef.jumpY = Math.sin(((uRise - 0.35) / 0.65) * Math.PI * 0.5) * 0.52;
           }
 
-          // 锁定横向/纵向防漂移（三分绝不可向前滑过线！）
-          const lockPos = !isStepback && !isFadeaway;
+          // 锁定横向/纵向防漂移（普通跳投原地锁定；翻身后仰仅在 Beat 2 起跳后允许向安全后仰点漂移！）
+          const lockPos = isFadeaway ? isDip : !isStepback;
           const contactEvt = stepPhysicsTick(actor, true, lockPos, cues, curTimeSec, contactCooldownRef);
           const fwdX = Math.sin(actor.facingYaw);
           const fwdZ = Math.cos(actor.facingYaw);
@@ -4442,10 +4768,10 @@ export function compileSpatialMatch(
           const rightZ = -Math.sin(actor.facingYaw);
           const smoothRise = uRise * uRise * (3 - 2 * uRise);
           const ballTargetY = isDip
-            ? pocketY - Math.sin(((k + 1) / dipTicks) * Math.PI) * 0.14
+            ? pocketY - Math.sin(uDip * Math.PI) * 0.12
             : lerp(pocketY, overheadSetY + actor.jumpY, smoothRise);
-          const ballFwd = isDip ? 0.34 : lerp(0.34, 0.26, smoothRise);
-          const ballLat = isDip ? 0.12 : lerp(0.12, 0.15, smoothRise);
+          const ballFwd = isDip ? 0.34 : lerp(0.34, isFadeaway ? 0.22 : 0.26, smoothRise);
+          const ballLat = isDip ? 0.14 : lerp(0.14, 0.16, smoothRise);
           setBallHoldFrame(
             actor,
             actor.x + fwdX * ballFwd + rightX * ballLat,
@@ -4459,10 +4785,13 @@ export function compileSpatialMatch(
 
         // 4b. 离手瞬间（Phase 3 Apex Release）—— 冻结 100% 不可跳过权威 releaseRecord，并按真实距筐距离计算抛物线飞行时间！
         captureReleaseRecord(shotAction, false);
-        const relHand = estimateRightHand(actor, Math.max(2.22, overheadSetY + actor.jumpY));
+        const relHand = estimateRightHand(actor, Math.max(2.26, overheadSetY + actor.jumpY));
         const shotDist = dist3(relHand.x, relHand.y, relHand.z, hoopX, HOOP_Y, 0);
         const flightTicks = clamp(Math.ceil(shotDist / 10.6 / SPATIAL_DT), ticksFromSec(0.56, 13), ticksFromSec(1.02, 24));
-        const apexY = Math.min(7.6, (isFloater ? 5.25 : 4.22) + actor.profile.arcPeakBonus + shotDist * 0.21);
+        const apexY = Math.min(
+          7.8,
+          (isFloater ? 5.25 : isFadeaway ? 4.78 : 4.22) + actor.profile.arcPeakBonus + shotDist * 0.21
+        );
         const ctrlX = (relHand.x + hoopX) * 0.5;
         const ctrlZ = (relHand.z + 0) * 0.5;
         const actorOnFire = Boolean(ev.activeTakeovers?.some((tk) => tk.playerId === actor.playerId));
@@ -4472,14 +4801,15 @@ export function compileSpatialMatch(
           resetTickActions();
           setDefaultOffDefTargets(undefined, 1.0, 1.0);
           actor.targetX = hopTargetX;
-          actor.targetZ = hopAnchor.z;
+          actor.targetZ = hopTargetZ;
+          actor.maxSpeed = isFadeaway ? 6.8 : 5.5;
           actor.facingYaw = Math.atan2(hoopX - actor.x, hoopZ - actor.z);
-          // Phase 4 鹅颈随挥定型（Follow-Through Hold）：持续覆盖 86% 飞行时间（含空中下落与落地屈膝后仍高举压腕定型！）
+          // Phase 4 鹅颈随挥定型（Follow-Through Hold）：持续覆盖 86% 飞行时间（翻身后仰在空中下落期继续完成最后 38% 后漂！）
           if (uF < 0.86) {
-            const uLand = Math.min(1, uF / 0.56);
-            actor.jumpY = uF < 0.56 ? Math.cos(uLand * Math.PI * 0.5) * jumpPeak : 0;
+            const uLand = Math.min(1, uF / 0.58);
+            actor.jumpY = uF < 0.58 ? Math.cos(uLand * Math.PI * 0.5) * jumpPeak : 0;
             actor.action = shotAction;
-            actor.actionPhase = Math.min(1, 0.58 + (uF / 0.86) * 0.42);
+            actor.actionPhase = Math.min(1, 0.60 + (uF / 0.86) * 0.40);
           } else {
             actor.action = 'idle';
           }

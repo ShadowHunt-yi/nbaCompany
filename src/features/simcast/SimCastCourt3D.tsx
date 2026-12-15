@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { Camera } from 'lucide-react';
+import { Camera, Maximize2, Minimize2, Sparkles } from 'lucide-react';
 import type { Team } from '@/domain';
 import type { SimPlayCall, SimPossessionEvent } from '@/engine/simEngine';
 import {
@@ -9,7 +9,6 @@ import {
   distanceToHoopMeters,
   HOOP_X,
   HOOP_Y,
-  SPATIAL_CLAMP_X,
   worldToCourtX,
   worldToCourtY,
 } from '@/engine/courtGeometry';
@@ -93,6 +92,30 @@ import {
   createPersistentPlayer,
   type PersistentPlayer3D,
 } from './simcastSceneBuilders';
+import { resolveTeamArenaTheme } from './arenaThemes';
+import {
+  SIM_QUALITY_ORDER,
+  SIM_QUALITY_PRESETS,
+  downgradeQualityTier,
+  resolveInitialQualityTier,
+  shouldAutoDowngradeQuality,
+  type SimQualityTier,
+} from './qualityTiers';
+import {
+  buildBroadcastLightingRig,
+  createBroadcastPostFx,
+  createContactShadowTexture,
+  enableMeshShadows,
+} from './lightingAndPostFx';
+import {
+  evaluateCameraDirector,
+  findCameraSightlineOccluder,
+  type ReplayCameraCut,
+} from './cameraDirector';
+import {
+  SimCastVisualAuditTracker,
+  evaluateFocusScreenFraming,
+} from './visualAudit';
 
 export type SimCameraMode = 'broadcast' | 'director' | '2k-cam' | 'closeup' | 'tactical';
 
@@ -133,6 +156,10 @@ interface SimCastCourt3DProps {
   onShotClockTick?: (seconds: number) => void;
   /** 实时 3D 渲染验证采样回调（校验 3D 网格与 20Hz 权威空间引擎 0.00m 零漂移） */
   onAuditSample?: (sample: Render3DFrameSample) => void;
+  /** 是否处于全幅影院模式（隐藏右侧数据栏，3D 舞台扩展至 ≥ 1180×600） */
+  cinemaMode?: boolean;
+  /** 切换影院模式回调 */
+  onToggleCinemaMode?: () => void;
 }
 
 const PLAY_CALL_LABELS: Record<SimPlayCall, string> = {
@@ -185,14 +212,18 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
   onPossessionComplete,
   onShotClockTick,
   onAuditSample,
+  cinemaMode = false,
+  onToggleCinemaMode,
 }) => {
   const mountRef = useRef<HTMLDivElement>(null);
   const [cameraMode, setCameraMode] = useState<SimCameraMode>('broadcast');
+  const [qualityTier, setQualityTier] = useState<SimQualityTier>(() => resolveInitialQualityTier());
   const [webglFailed, setWebglFailed] = useState(false);
   const [slowMoBadge, setSlowMoBadge] = useState(false);
   const [callout, setCallout] = useState<BroadcastCallout | null>(null);
   const [liveBeatLabel, setLiveBeatLabel] = useState<string | null>(null);
   const [motionHudLabel, setMotionHudLabel] = useState<string | null>(null);
+  const [activeReplayCut, setActiveReplayCut] = useState<ReplayCameraCut | null>(null);
 
   const prevCycleSigRef = useRef(cameraCycleSignal);
   useEffect(() => {
@@ -209,6 +240,8 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
   const playingRef = useRef(playing);
   const timeScaleRef = useRef(timeScale);
   const camModeRef = useRef<SimCameraMode>(cameraMode);
+  const qualityTierRef = useRef<SimQualityTier>(qualityTier);
+  const cinemaModeRef = useRef<boolean>(cinemaMode);
   const replayModeRef = useRef(replayMode);
   const replayNonceRef = useRef(replayNonce);
   const isRevealedRef = useRef(isRevealed);
@@ -226,6 +259,8 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
   playingRef.current = playing;
   timeScaleRef.current = timeScale;
   camModeRef.current = cameraMode;
+  qualityTierRef.current = qualityTier;
+  cinemaModeRef.current = cinemaMode;
   replayModeRef.current = replayMode;
   replayNonceRef.current = replayNonce;
   isRevealedRef.current = isRevealed;
@@ -314,12 +349,15 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       return;
     }
 
+    const initialPreset = SIM_QUALITY_PRESETS[qualityTierRef.current];
     const w = container.clientWidth || 640;
     const h = container.clientHeight || 360;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, initialPreset.maxPixelRatio));
     renderer.setSize(w, h, false);
+    renderer.shadowMap.enabled = initialPreset.enableShadows;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.15;
+    renderer.toneMappingExposure = 1.08;
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
     renderer.domElement.style.display = 'block';
@@ -340,9 +378,10 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
     };
     renderer.domElement.addEventListener('webglcontextlost', handleContextLost, false);
 
+    const arenaTheme = resolveTeamArenaTheme(homeTeam);
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x070a12);
-    scene.fog = new THREE.FogExp2(0x070a12, 0.0155);
+    scene.background = new THREE.Color(arenaTheme.sceneBgHex);
+    scene.fog = new THREE.FogExp2(arenaTheme.sceneBgHex, arenaTheme.fogDensity);
 
     // 36° 广播级长焦压缩机位（对标 NBA ESPN/TNT 主转播镜头，人物剪影与动作幅度扩大 +24%！）
     const camera = new THREE.PerspectiveCamera(36, w / Math.max(1, h), 0.1, 125);
@@ -351,67 +390,92 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
     const camDesiredPos = new THREE.Vector3(0, 11.4, 17.6);
     const camDesiredLook = new THREE.Vector3(0, 1.35, 0);
 
-    // 广播级三点灯光系统
-    scene.add(new THREE.HemisphereLight(0xe2ecff, 0x0b1020, 0.72));
-    const mainSpot = new THREE.DirectionalLight(0xfff4d6, 1.62);
-    mainSpot.position.set(2, 23, 12);
-    scene.add(mainSpot);
-
-    const rimBackLight = new THREE.DirectionalLight(0x93c5fd, 0.76);
-    rimBackLight.position.set(-4, 15, -18);
-    scene.add(rimBackLight);
-
-    const rimLightL = new THREE.PointLight(new THREE.Color(awayTeam.colors.primary), 20, 28, 1.45);
-    rimLightL.position.set(-12, 8.5, -4);
-    scene.add(rimLightL);
-
-    const rimLightR = new THREE.PointLight(new THREE.Color(homeTeam.colors.primary), 20, 28, 1.45);
-    rimLightR.position.set(12, 8.5, -4);
-    scene.add(rimLightR);
+    // 30 支球队定制主场广播级三点灯光 + PCF 软阴影 + PMREM 环境反射贴图
+    const lightingRig = buildBroadcastLightingRig(
+      renderer,
+      scene,
+      arenaTheme,
+      homeTeam,
+      awayTeam,
+      initialPreset
+    );
+    const postFx = createBroadcastPostFx(renderer, scene, camera, w, h, initialPreset);
+    const contactShadowTex = createContactShadowTexture();
+    const visualAudit = new SimCastVisualAuditTracker();
+    let appliedQualityTier: SimQualityTier = qualityTierRef.current;
 
     const { texture: courtTex, cancel: cancelCourtLogo } = createCourtCanvasTexture(
       homeTeam,
       awayTeam,
       () => disposed
     );
-    const courtRoughTex = createCourtRoughnessTexture();
+    const courtRoughTex = createCourtRoughnessTexture(arenaTheme.floorPattern);
+    const courtMat = new THREE.MeshPhysicalMaterial({
+      map: courtTex,
+      roughnessMap: courtRoughTex,
+      roughness: Math.min(0.68, arenaTheme.floorRoughness + 0.06),
+      metalness: 0.04,
+      clearcoat: initialPreset.floorClearcoat,
+      clearcoatRoughness: initialPreset.floorClearcoatRoughness,
+      envMapIntensity: initialPreset.envMapIntensity * 0.72,
+    });
     const courtMesh = new THREE.Mesh(
       new THREE.PlaneGeometry(COURT_LENGTH + 2.6, COURT_WIDTH + 2.2),
-      new THREE.MeshStandardMaterial({
-        map: courtTex,
-        roughnessMap: courtRoughTex,
-        roughness: 0.56,
-        metalness: 0.06,
-      })
+      courtMat
     );
     courtMesh.rotation.x = -Math.PI / 2;
+    courtMesh.receiveShadow = true;
     scene.add(courtMesh);
 
     const apron = new THREE.Mesh(
       new THREE.PlaneGeometry(64, 42),
-      new THREE.MeshBasicMaterial({ color: 0x05070d })
+      new THREE.MeshStandardMaterial({
+        color: arenaTheme.sceneBgHex,
+        roughness: 0.92,
+        metalness: 0.02,
+      })
     );
     apron.rotation.x = -Math.PI / 2;
     apron.position.y = -0.04;
+    apron.receiveShadow = true;
     scene.add(apron);
 
     const leftHoop = buildHoopAssembly(-1);
     const rightHoop = buildHoopAssembly(1);
+    enableMeshShadows(leftHoop.group, true, false);
+    enableMeshShadows(rightHoop.group, true, false);
     scene.add(leftHoop.group, rightHoop.group);
 
     const stadium = buildStadiumAtmosphere(homeTeam, awayTeam);
     scene.add(stadium.group);
 
-    // 10 名持久化 24 关节球队实体（[0..4] 主队，[5..9] 客队，1:1 映射 24Hz 权威帧 players[0..9]！）
+    // 10 名持久化 30 关节球队实体（[0..4] 主队，[5..9] 客队，1:1 映射 24Hz 权威帧 players[0..9]！）
     const sharedRigGeos = createSharedRigGeometries();
     const homeEntities = Array.from({ length: 5 }, (_, idx) =>
-      createPersistentPlayer(sharedRigGeos, 'home', idx, homeTeam.colors.primary, homeTeam.colors.secondary)
+      createPersistentPlayer(
+        sharedRigGeos,
+        'home',
+        idx,
+        homeTeam.colors.primary,
+        homeTeam.colors.secondary,
+        contactShadowTex
+      )
     );
     const awayEntities = Array.from({ length: 5 }, (_, idx) =>
-      createPersistentPlayer(sharedRigGeos, 'away', idx, awayTeam.colors.primary, awayTeam.colors.secondary)
+      createPersistentPlayer(
+        sharedRigGeos,
+        'away',
+        idx,
+        awayTeam.colors.primary,
+        awayTeam.colors.secondary,
+        contactShadowTex
+      )
     );
     const allEntities: PersistentPlayer3D[] = [...homeEntities, ...awayEntities];
-    allEntities.forEach((ent) => scene.add(ent.root));
+    allEntities.forEach((ent) => {
+      enableMeshShadows(ent.bodyGroup, true, false);
+      scene.add(ent.root);
+    });
     const entityLabelSprites: Array<THREE.Sprite | undefined> = allEntities.map(
       (ent) => ent.root.children.find((c) => c instanceof THREE.Sprite) as THREE.Sprite | undefined
     );
@@ -460,18 +524,19 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
     refBodyGroup.add(refRig.pelvisPivot);
     refBodyGroup.scale.setScalar(0.95);
     refRoot.position.set(0, 0, -7.82);
+    enableMeshShadows(refBodyGroup, true, false);
     scene.add(refRoot);
     const refSpring = createRigSpringState();
     const refTargetPose = createZeroPose();
     const refCurPose = createZeroPose();
 
-    // 地面焦点聚光光斑
+    // 地面焦点聚光光斑（克制氛围微光，避免把木地板照成发光白斑）
     const spotlightTex = createSpotlightPoolTexture();
     const spotlightMat = new THREE.MeshBasicMaterial({
       map: spotlightTex,
       color: 0xfde68a,
       transparent: true,
-      opacity: 0.2,
+      opacity: 0.08,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
@@ -488,8 +553,12 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       if (disposed || !pack) return;
       leftHoop.stanchionFallbackGroup.visible = false;
       rightHoop.stanchionFallbackGroup.visible = false;
-      leftHoop.group.add(instantiateHoopStanchion(pack, -1, HOOP_X));
-      rightHoop.group.add(instantiateHoopStanchion(pack, 1, HOOP_X));
+      const lStanchion = instantiateHoopStanchion(pack, -1, HOOP_X);
+      const rStanchion = instantiateHoopStanchion(pack, 1, HOOP_X);
+      enableMeshShadows(lStanchion, true, false);
+      enableMeshShadows(rStanchion, true, false);
+      leftHoop.group.add(lStanchion);
+      rightHoop.group.add(rStanchion);
 
       // 为 3D 篮球注入真实 CC0 Poly Haven 皮革法线与粗糙度贴图
       if (pbr) {
@@ -619,8 +688,18 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         ent.rig.rightHandSlot.children.forEach((c) => {
           c.visible = false;
         });
-        ent.rig.leftHandSlot.add(instantiateModularHand(pack, 'left', ent.rig.skinMat));
-        ent.rig.rightHandSlot.add(instantiateModularHand(pack, 'right', ent.rig.skinMat));
+        ent.rig.leftFingersPivot.children.forEach((c) => {
+          c.visible = false;
+        });
+        ent.rig.rightFingersPivot.children.forEach((c) => {
+          c.visible = false;
+        });
+        const lHandMod = instantiateModularHand(pack, 'left', ent.rig.skinMat);
+        const rHandMod = instantiateModularHand(pack, 'right', ent.rig.skinMat);
+        ent.rig.leftHandSlot.add(lHandMod.palmGroup);
+        ent.rig.leftFingersPivot.add(lHandMod.fingersGroup);
+        ent.rig.rightHandSlot.add(rHandMod.palmGroup);
+        ent.rig.rightFingersPivot.add(rHandMod.fingersGroup);
 
         // 4. 模块化短裤骨盆 + 双段联动短裤裤管/股四头肌大腿 + 腓肠肌/NBA罗纹球袜小腿 + 签名高帮战靴！
         const sculptedShorts = instantiateShorts(pack, shortsCol, teamSecondary, pbr);
@@ -673,8 +752,9 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         ent.rig.rightShoeSlot.add(instantiateSneaker(pack, upperCol, accentCol, pbr));
         ent.rig.appearance.hasSculptedShoes = true;
 
-        // 立即重新刷一遍外观 DNA，让新挂载的雕塑肢体/发型/袖套/压缩裤瞬间就位！
+        // 立即重新刷一遍外观 DNA，让新挂载的雕塑肢体/发型/袖套/压缩裤瞬间就位并开启软阴影投射！
         applyPlayerAppearanceDNA(ent.rig, ent.bodyGroup, ent.appearanceDNA, ent.teamSide, ent.teamHex);
+        enableMeshShadows(ent.bodyGroup, true, false);
       }
 
       // 场边 3D 主裁判同样装配全套高精度模块化躯干/头雕/双臂/5指手掌/双腿与黑色战靴
@@ -713,8 +793,18 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       refRig.rightHandSlot.children.forEach((c) => {
         c.visible = false;
       });
-      refRig.leftHandSlot.add(instantiateModularHand(pack, 'left', refRig.skinMat));
-      refRig.rightHandSlot.add(instantiateModularHand(pack, 'right', refRig.skinMat));
+      refRig.leftFingersPivot.children.forEach((c) => {
+        c.visible = false;
+      });
+      refRig.rightFingersPivot.children.forEach((c) => {
+        c.visible = false;
+      });
+      const refLHand = instantiateModularHand(pack, 'left', refRig.skinMat);
+      const refRHand = instantiateModularHand(pack, 'right', refRig.skinMat);
+      refRig.leftHandSlot.add(refLHand.palmGroup);
+      refRig.leftFingersPivot.add(refLHand.fingersGroup);
+      refRig.rightHandSlot.add(refRHand.palmGroup);
+      refRig.rightFingersPivot.add(refRHand.fingersGroup);
       const refShorts = instantiateShorts(pack, refPantsCol, refTrimCol, pbr);
       if (refShorts) {
         refRig.shortsSlot.children.forEach((c) => {
@@ -730,6 +820,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       });
       refRig.leftShoeSlot.add(instantiateSneaker(pack, refPantsCol, refTrimCol, pbr));
       refRig.rightShoeSlot.add(instantiateSneaker(pack, refPantsCol, refTrimCol, pbr));
+      enableMeshShadows(refBodyGroup, true, false);
 
       // InstancedMesh 批渲染替补席 10 张折叠皮椅 + 10 名替补躯干/头雕（140+ Draw Calls → 5 Draw Calls！）
       stadium.benchSeatsFallback.visible = false;
@@ -775,29 +866,30 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       }
     });
 
-    // 3D 篮球（物理与视觉半径 1:1 锁定 0.19m，零穿地板！）+ 阴影 + 地板拍球波纹 + 速度光带
+    // 3D 篮球（物理与视觉半径 1:1 锁定 0.19m，零穿地板！）+ 软阴影 + 地板拍球波纹 + 速度光带
     const ballTex = createBasketballTexture();
     const ballMesh = new THREE.Mesh(
       new THREE.SphereGeometry(BALL_RADIUS, 24, 24),
       new THREE.MeshStandardMaterial({
         map: ballTex,
-        roughness: 0.36,
-        metalness: 0.06,
+        roughness: 0.38,
+        metalness: 0.04,
         emissive: 0x7c2d12,
-        emissiveIntensity: 0.42,
+        emissiveIntensity: 0.22,
       })
     );
+    ballMesh.castShadow = true;
     scene.add(ballMesh);
 
     const ballShadowMat = new THREE.MeshBasicMaterial({
-      color: 0x000000,
+      map: contactShadowTex,
       transparent: true,
-      opacity: 0.46,
+      opacity: 0.68,
       depthWrite: false,
     });
-    const ballShadow = new THREE.Mesh(new THREE.CircleGeometry(0.25, 20), ballShadowMat);
+    const ballShadow = new THREE.Mesh(new THREE.PlaneGeometry(0.62, 0.62), ballShadowMat);
     ballShadow.rotation.x = -Math.PI / 2;
-    ballShadow.position.y = 0.03;
+    ballShadow.position.y = 0.018;
     scene.add(ballShadow);
 
     // 运球触地白金微涟漪（由 floorImpactPulse 精准驱动，每一次拍球触地一眼可见！）
@@ -1226,6 +1318,40 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       });
     };
 
+    const applyLiveQualityTier = (tier: SimQualityTier) => {
+      if (!renderer || !container) return;
+      const preset = SIM_QUALITY_PRESETS[tier];
+      const rw = container.clientWidth || 640;
+      const rh = container.clientHeight || 360;
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, preset.maxPixelRatio));
+      renderer.setSize(rw, rh, false);
+      renderer.shadowMap.enabled = preset.enableShadows;
+      lightingRig.mainSpot.castShadow = preset.enableShadows;
+      if (preset.enableShadows && preset.shadowMapSize > 0) {
+        if (lightingRig.mainSpot.shadow.mapSize.x !== preset.shadowMapSize) {
+          lightingRig.mainSpot.shadow.mapSize.set(preset.shadowMapSize, preset.shadowMapSize);
+          if (lightingRig.mainSpot.shadow.map) {
+            lightingRig.mainSpot.shadow.map.dispose();
+            lightingRig.mainSpot.shadow.map = null;
+          }
+        }
+      }
+      renderer.shadowMap.needsUpdate = true;
+      courtMat.clearcoat = preset.floorClearcoat;
+      courtMat.clearcoatRoughness = preset.floorClearcoatRoughness;
+      courtMat.envMapIntensity = preset.envMapIntensity * 0.72;
+      if (preset.enablePmremEnv && lightingRig.envRenderTarget) {
+        scene.environment = lightingRig.envRenderTarget.texture;
+        scene.environmentIntensity = preset.envMapIntensity;
+      } else {
+        scene.environment = null;
+      }
+      courtMat.needsUpdate = true;
+      postFx.applyPreset(preset, rw, rh);
+      appliedQualityTier = tier;
+      visualAudit.resetFrameWindow();
+    };
+
     const handleResize = () => {
       if (disposed || !container || !renderer) return;
       const rw = container.clientWidth || 640;
@@ -1233,6 +1359,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       camera.aspect = rw / Math.max(1, rh);
       camera.updateProjectionMatrix();
       renderer.setSize(rw, rh, false);
+      postFx.setSize(rw, rh);
     };
     const resizeObs =
       typeof ResizeObserver !== 'undefined' ? new ResizeObserver(handleResize) : null;
@@ -1243,6 +1370,9 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
     let frameParity = 0;
     let lastReplayMode = replayModeRef.current;
     let lastIsRevealed = isRevealedRef.current;
+    let prevReplayCut: ReplayCameraCut | null = null;
+    let autoDowngradeCooldown = 0;
+    const otherPlayerPosScratch: THREE.Vector3[] = Array.from({ length: 10 }, () => new THREE.Vector3());
 
     const animate = (now: number) => {
       if (disposed || !renderer) return;
@@ -1253,13 +1383,22 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       rafId = requestAnimationFrame(animate);
       frameParity++;
 
-      const dtSec = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
+      const rawFrameMs = Math.max(1, now - lastTs);
+      const dtSec = Math.min(0.05, Math.max(0.001, rawFrameMs / 1000));
       lastTs = now;
+
+      // 实时响应画质档位切换
+      if (qualityTierRef.current !== appliedQualityTier) {
+        applyLiveQualityTier(qualityTierRef.current);
+      }
+      if (autoDowngradeCooldown > 0) {
+        autoDowngradeCooldown = Math.max(0, autoDowngradeCooldown - dtSec);
+      }
 
       const ev = eventRef.current;
       const pos = spatialRef.current;
       if (!pos || pos.frames.length === 0) {
-        renderer.render(scene, camera);
+        postFx.render();
         return;
       }
 
@@ -1574,17 +1713,26 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         enforceGroundedFootContact(ent.rig, ent.bodyGroup, ent.jumpY);
         ent.root.updateMatrixWorld(true);
 
+        // 动态接触阴影：离地越高，地面接触阴影越扩散、越柔和（让球员真正踩在木地板上！）
+        const jumpSpread = 1 + Math.min(0.85, ent.jumpY * 0.55);
+        ent.shadowMesh.scale.set(jumpSpread, jumpSpread, 1);
+        ent.shadowMat.opacity = Math.max(0.18, 0.72 - ent.jumpY * 0.42);
+
+        // 广播/导演/2K/特写彻底取消常驻彩色脚环，仅在「俯视战术」保留球队脚环
+        const isTacticalView = camModeRef.current === 'tactical';
+        ent.ringMesh.visible = isTacticalView;
+
         const inTakeover =
           canRevealOutcomeFx && ev.activeTakeovers?.some((tk) => tk.playerId === ent.playerId);
         if (inTakeover) {
-          const pulse = 1.06 + Math.sin(nowSec * 13) * 0.14;
+          const pulse = 1.04 + Math.sin(nowSec * 10) * 0.08;
           ent.haloMesh.scale.set(pulse, pulse, 1);
-          ent.haloMat.opacity = 0.9;
+          ent.haloMat.opacity = isTacticalView ? 0.78 : 0.34;
           ent.haloMat.color.setHex(0xf43f5e);
-        } else if (i === actorEntIdx) {
-          const pulse = 1 + Math.sin(nowSec * 8) * 0.12;
+        } else if (i === actorEntIdx && isTacticalView) {
+          const pulse = 1 + Math.sin(nowSec * 7) * 0.08;
           ent.haloMesh.scale.set(pulse, pulse, 1);
-          ent.haloMat.opacity = 0.78;
+          ent.haloMat.opacity = 0.65;
           ent.haloMat.color.setHex(
             !canRevealOutcomeFx
               ? 0xf5c842
@@ -1717,11 +1865,18 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       trailGeo.attributes.position.needsUpdate = true;
       prevBallWorldPos.copy(ballMesh.position);
 
-      ballShadow.position.set(ballMesh.position.x, 0.03, ballMesh.position.z);
-      const bounceShadowTighten = 1 - floorImpactPulseLive * 0.22;
-      const shadowScale = Math.max(0.32, (1 - ballMesh.position.y * 0.085) * bounceShadowTighten);
+      ballShadow.position.set(ballMesh.position.x, 0.018, ballMesh.position.z);
+      const bounceShadowTighten = 1 - floorImpactPulseLive * 0.18;
+      const ballHeightLift = Math.max(0, ballMesh.position.y - BALL_RADIUS);
+      const shadowScale = Math.min(
+        1.75,
+        Math.max(0.72, (0.95 + ballHeightLift * 0.24) * bounceShadowTighten)
+      );
       ballShadow.scale.set(shadowScale, shadowScale, 1);
-      ballShadowMat.opacity = 0.44 + floorImpactPulseLive * 0.26;
+      ballShadowMat.opacity = Math.max(
+        0.14,
+        0.68 - ballHeightLift * 0.16 + floorImpactPulseLive * 0.18
+      );
 
       if (!showArc) {
         arcMat.opacity = Math.max(0, arcMat.opacity - fxDt * 3.8);
@@ -1987,7 +2142,15 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       spotlightMat.color.setHex(
         replayModeRef.current ? 0x38bdf8 : focusInTakeover ? 0xfb7185 : 0xd4af37
       );
-      spotlightMat.opacity = replayModeRef.current ? 0.28 : focusInTakeover ? 0.34 : 0.16;
+      // 广播/特写压低地面发光圆斑，避免人物显得“漂浮在光圈上”
+      spotlightMat.opacity =
+        camModeRef.current === 'tactical'
+          ? 0.2
+          : replayModeRef.current
+            ? 0.1
+            : focusInTakeover
+              ? 0.16
+              : 0.05;
 
       if (blockSlashLife > 0) {
         blockSlashLife = Math.max(0, blockSlashLife - fxDt * 3.2);
@@ -2047,98 +2210,148 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         sparkGeo.attributes.position.needsUpdate = true;
       }
 
-      // 8. 5 大 36° 广播长焦转播机位（含投篮合球/体前变向动态轻推进！）
-      const offSign = pos.offSign;
-      const focusX = ballMesh.position.x * 0.58 + offSign * 1.6;
-      const focusZ = ballMesh.position.z * 0.28;
+      // 8. 预知型 3D 虚拟镜头导演（提前 0.4s 预判出手 + 安全框构图 + 球馆遮挡避障 + 3 镜头电影回放剪辑）
       const isIsoDribble =
         bA.mode === 'dribble' &&
         (bA.dribbleAction === 'dribble-crossover' || bA.dribbleAction === 'dribble-sizeup');
-      const isShotFocus =
-        pos.isShotPlay && tRelSec !== null && playbackSec >= tRelSec - 0.52 && playbackSec <= tRelSec + 0.45;
-      const actionZoomBoost = isShotFocus ? 1.65 : isIsoDribble ? 1.15 : 0;
-      const zoomBoost = Math.max(
-        actionZoomBoost,
-        pos.isDunk && tNorm > 0.65 ? 2.2 : ev.isHighlight && tNorm > 0.68 ? 1.25 : 0
-      );
       const effectiveCamMode: SimCameraMode = camModeRef.current;
-      // 2K 底线机位与俯视战术机位隐藏中央悬吊大屏，保证 100% 无遮挡全景视野！
-      stadium.jumboGroup.visible =
-        effectiveCamMode !== '2k-cam' && effectiveCamMode !== 'tactical';
+      const focusHeightMeters = 2.0 * focusEnt.sigProfile.heightScale;
 
-      if (effectiveCamMode === 'director') {
-        const inClimax =
-          playbackSec >= pos.tPlayEndSec - 0.12 &&
-          (pos.isDunk || pos.isBlock || ev.isHighlight || replayModeRef.current);
-        if (inClimax) {
-          const sideZ = actorEnt.pos.z >= 0 ? 7.8 : -7.8;
-          camDesiredPos.set(offSign * (HOOP_X - 5.2), 4.7, sideZ);
-          camDesiredLook.set(
-            THREE.MathUtils.lerp(ballMesh.position.x, offSign * HOOP_X, 0.45),
-            1.95,
-            THREE.MathUtils.lerp(ballMesh.position.z, 0, 0.45)
-          );
-        } else if (isShotFocus || isIsoDribble) {
-          camDesiredPos.set(focusX * 0.72, 9.6, 14.2);
-          camDesiredLook.set(
-            THREE.MathUtils.lerp(focusX * 0.82, focusEnt.pos.x, 0.32),
-            1.5,
-            focusZ * 0.45
-          );
-        } else {
-          camDesiredPos.set(focusX * 0.68, 10.8 - zoomBoost * 0.35, 16.0 - zoomBoost * 0.85);
-          camDesiredLook.set(focusX * 0.78, 1.45, focusZ * 0.42);
-        }
-      } else if (effectiveCamMode === 'broadcast') {
-        camDesiredPos.set(focusX * 0.64, 11.4 - zoomBoost * 0.35, 17.6 - zoomBoost * 0.9);
-        camDesiredLook.set(focusX * 0.78, 1.38, focusZ * 0.38);
-      } else if (effectiveCamMode === '2k-cam') {
-        camDesiredPos.set(-offSign * 15.6, 10.6 - zoomBoost * 0.25, focusZ * 0.45);
-        camDesiredLook.set(offSign * 7.2, 1.45, focusZ * 0.35);
-      } else if (effectiveCamMode === 'closeup') {
-        const sideSignCam = focusEnt.pos.z >= 0 ? -1 : 1;
-        camDesiredPos.set(
-          THREE.MathUtils.clamp(focusEnt.pos.x - offSign * 3.5, -SPATIAL_CLAMP_X, SPATIAL_CLAMP_X),
-          4.15 + focusEnt.jumpY * 0.38,
-          THREE.MathUtils.clamp(focusEnt.pos.z + sideSignCam * 7.2, -10.8, 10.8)
-        );
-        camDesiredLook.set(
-          THREE.MathUtils.lerp(focusEnt.pos.x, ballMesh.position.x, 0.25),
-          1.38 + focusEnt.jumpY * 0.48,
-          THREE.MathUtils.lerp(focusEnt.pos.z, ballMesh.position.z, 0.25)
-        );
-      } else {
-        camDesiredPos.set(focusX * 0.20, 26.8, 5.2);
-        camDesiredLook.set(focusX * 0.20, 0, 0);
+      for (let ei = 0; ei < allEntities.length; ei++) {
+        otherPlayerPosScratch[ei].copy(allEntities[ei].pos);
       }
 
-      const camSmooth = 1 - Math.exp(-dtSec * 3.8);
-      camera.position.lerp(camDesiredPos, camSmooth);
-      camLookTarget.lerp(camDesiredLook, 1 - Math.exp(-dtSec * 4.8));
+      const directorOut = evaluateCameraDirector(
+        {
+          mode: effectiveCamMode,
+          replayMode: replayModeRef.current,
+          fovDeg: camera.fov,
+          playbackSec,
+          tNorm,
+          tReleaseSec: tRelSec,
+          tImpactSec: pos.tImpactSec,
+          tPlayEndSec: pos.tPlayEndSec,
+          offSign: pos.offSign,
+          isShotPlay: pos.isShotPlay,
+          isDunk: pos.isDunk,
+          isBlock: pos.isBlock,
+          isFreeThrow: pos.isFreeThrow,
+          isHighlight: Boolean(ev.isHighlight),
+          isIsoDribble,
+          focusPos: focusEnt.pos,
+          focusJumpY: focusEnt.jumpY,
+          focusHeightMeters,
+          actorPos: actorEnt.pos,
+          ballPos: ballMesh.position,
+          otherPlayerPositions: otherPlayerPosScratch,
+        },
+        prevReplayCut
+      );
+
+      if (directorOut.replayCut !== prevReplayCut) {
+        prevReplayCut = directorOut.replayCut;
+        setActiveReplayCut(directorOut.replayCut);
+      }
+
+      stadium.jumboGroup.visible = !directorOut.hideJumbotron;
+      camDesiredPos.copy(directorOut.desiredPos);
+      camDesiredLook.copy(directorOut.desiredLook);
+
+      if (directorOut.shouldSnapCut) {
+        camera.position.copy(camDesiredPos);
+        camLookTarget.copy(camDesiredLook);
+      } else {
+        const camSmooth = 1 - Math.exp(-dtSec * directorOut.posSmoothRate);
+        camera.position.lerp(camDesiredPos, camSmooth);
+        camLookTarget.lerp(camDesiredLook, 1 - Math.exp(-dtSec * directorOut.lookSmoothRate));
+      }
 
       for (let ei = 0; ei < allEntities.length; ei++) {
         const ent = allEntities[ei];
-        const camDist = camera.position.distanceTo(ent.pos);
-        // 特写机位下自动缩小/淡化头顶号码牌，确保雕塑 CG 面部与发型 100% 无遮挡！（缓存引用零每帧遍历）
         const spriteObj = entityLabelSprites[ei];
+        // 克制悬浮号码牌：特写模式彻底隐藏旁人标签（避免棋盘感）；广播/导演模式缩小淡化，仅战术俯视全显
         if (effectiveCamMode === 'closeup') {
-          if (spriteObj) spriteObj.scale.set(0.62, 0.31, 1);
-          ent.spriteMat.opacity =
-            ent === focusEnt ? 0.82 : THREE.MathUtils.clamp((camDist - 4.2) / 3.8, 0.0, 0.45);
+          if (spriteObj) spriteObj.visible = false;
+          ent.spriteMat.opacity = 0;
+        } else if (effectiveCamMode === 'tactical') {
+          if (spriteObj) {
+            spriteObj.visible = true;
+            spriteObj.scale.set(1.02, 0.51, 1);
+          }
+          ent.spriteMat.opacity = 0.94;
         } else {
-          if (spriteObj) spriteObj.scale.set(1.06, 0.53, 1);
-          ent.spriteMat.opacity = 1.0;
+          const isFocusBadge = ent === focusEnt || ent === actorEnt;
+          if (spriteObj) {
+            spriteObj.visible = isFocusBadge;
+            spriteObj.scale.set(0.76, 0.38, 1);
+          }
+          ent.spriteMat.opacity = isFocusBadge ? 0.72 : 0;
         }
       }
 
       if (shakePower > 0.005 && !isPausedFrozen) {
         shakePower = Math.max(0, shakePower - fxDt * 1.4);
-        camera.position.x += (Math.random() - 0.5) * shakePower;
-        camera.position.y += (Math.random() - 0.5) * shakePower;
+        // 克制镜头微震（不超过 0.14m，避免画面发晕）
+        const clampedShake = Math.min(0.14, shakePower * 0.45);
+        camera.position.x += (Math.random() - 0.5) * clampedShake;
+        camera.position.y += (Math.random() - 0.5) * clampedShake;
       }
 
       camera.lookAt(camLookTarget);
-      renderer.render(scene, camera);
+      camera.updateMatrixWorld();
+      postFx.render();
+
+      // 8b. 实时视觉与性能门禁采样（帧时间 p95 / 遮挡率 / 焦点安全框占比 / 自动降档保护）
+      const liveCenterOccluded =
+        (effectiveCamMode === 'closeup' || effectiveCamMode === 'director' || replayModeRef.current) &&
+        findCameraSightlineOccluder(camera.position, camLookTarget) !== null;
+      visualAudit.recordFrame(rawFrameMs, liveCenterOccluded);
+
+      if (frameParity % 15 === 0) {
+        const framing = evaluateFocusScreenFraming(
+          camera,
+          focusEnt.pos,
+          focusEnt.jumpY,
+          focusHeightMeters
+        );
+        const curPreset = SIM_QUALITY_PRESETS[appliedQualityTier];
+        visualAudit.publishSnapshot({
+          timestampMs: Math.round(now),
+          canvasCssWidth: container.clientWidth || 0,
+          canvasCssHeight: container.clientHeight || 0,
+          cinemaMode: cinemaModeRef.current,
+          cameraMode: effectiveCamMode,
+          replayMode: replayModeRef.current,
+          replayCut: prevReplayCut,
+          qualityTier: appliedQualityTier,
+          shadowsEnabled: renderer.shadowMap.enabled,
+          postFxEnabled: curPreset.enablePostFx,
+          permanentFootRingsVisible: effectiveCamMode === 'tactical',
+          focusScreenHeightRatio: framing.heightRatio,
+          focusHeadroomRatio: framing.headroomRatio,
+          focusInSafeFrame: framing.inSafeFrame,
+          centerOcclusionDetected: liveCenterOccluded,
+          occlusionRatePct: visualAudit.getOcclusionRatePct(),
+          p95FrameTimeMs: visualAudit.getP95FrameTimeMs(),
+          avgFrameTimeMs: visualAudit.getAvgFrameTimeMs(),
+          drawCalls: renderer.info.render.calls,
+          triangles: renderer.info.render.triangles,
+        });
+
+        // 低配设备性能保护：连续帧 p95 超预算自动降一档（每 8 秒最多降一次）
+        if (
+          autoDowngradeCooldown <= 0 &&
+          shouldAutoDowngradeQuality(visualAudit.getRecentFrameTimes(), appliedQualityTier)
+        ) {
+          const nextTier = downgradeQualityTier(appliedQualityTier);
+          if (nextTier !== appliedQualityTier) {
+            autoDowngradeCooldown = 8.0;
+            qualityTierRef.current = nextTier;
+            applyLiveQualityTier(nextTier);
+            setQualityTier(nextTier);
+          }
+        }
+      }
 
       // 9. 实时渲染核验采样（仅直播态采样，即时慢镜回放绝不重复写入审计日志或制造虚假瞬移！）
       if (!replayModeRef.current && onAuditSampleRef.current) {
@@ -2206,9 +2419,12 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       faceTexCache.clear();
       courtTex.dispose();
       courtRoughTex.dispose();
+      contactShadowTex.dispose();
       ballTex.dispose();
       refShirtTex.dispose();
       spotlightTex.dispose();
+      postFx.dispose();
+      lightingRig.dispose();
       leftHoop.shotClockTex.dispose();
       rightHoop.shotClockTex.dispose();
       stadium.ledTex.dispose();
@@ -2263,11 +2479,30 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
     { id: 'closeup', label: '特写' },
     { id: 'tactical', label: '俯视' },
   ];
+  const REPLAY_CUT_LABELS: Record<ReplayCameraCut, string> = {
+    'baseline-closeup': '镜头 1 · 底线特写',
+    'side-slowmo': '镜头 2 · 侧翼慢镜',
+    'rim-landing': '镜头 3 · 篮筐落点',
+  };
 
   const activePlayLabel = event.playCall ? PLAY_CALL_LABELS[event.playCall] : null;
+  const homeArenaTheme = resolveTeamArenaTheme(homeTeam);
+  const cleanBroadcastHud = cinemaMode || cameraMode === 'closeup';
+
+  const handleCycleQualityTier = () => {
+    const idx = SIM_QUALITY_ORDER.indexOf(qualityTier);
+    const next = SIM_QUALITY_ORDER[(idx + 1) % SIM_QUALITY_ORDER.length];
+    setQualityTier(next);
+  };
 
   return (
-    <div className="relative w-full aspect-[16/9] max-h-[42vh] xl:max-h-[46vh] bg-[#070A12] overflow-hidden">
+    <div
+      className={`relative w-full bg-[#070A12] overflow-hidden ${
+        cinemaMode
+          ? 'h-full min-h-[420px]'
+          : 'aspect-[16/9] max-h-[46vh] xl:max-h-[50vh]'
+      }`}
+    >
       {!webglFailed ? (
         <div ref={mountRef} className="w-full h-full" />
       ) : (
@@ -2276,20 +2511,29 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         </div>
       )}
 
-      {/* 左上角：实时 3D 战术演播标识 + 双方体系评级 */}
-      <div className="absolute top-2.5 left-3 flex flex-wrap items-center gap-1.5 pointer-events-none max-w-[54%]">
-        <div className="px-2 py-0.5 rounded bg-[#070A12]/82 border border-[var(--border-gold)]/45 text-[10px] font-mono-code text-[var(--accent-gold-hover)] flex items-center gap-1.5">
+      {/* 左上角：克制广播演播标识 + 当前战术与多机位回放剪辑标签 */}
+      <div className="absolute top-2.5 left-3 flex flex-wrap items-center gap-1.5 pointer-events-none max-w-[52%]">
+        <div className="px-2 py-0.5 rounded bg-[#070A12]/78 border border-[var(--border-gold)]/40 text-[10px] font-mono-code text-[var(--accent-gold-hover)] flex items-center gap-1.5 backdrop-blur-md">
           <span
             className={`w-1.5 h-1.5 rounded-full animate-pulse ${
               replayMode ? 'bg-[#38BDF8]' : 'bg-[#3FD085]'
             }`}
           />
           <span>{replayMode ? 'INSTANT REPLAY' : `3D LIVE · ${SPATIAL_HZ}Hz`}</span>
-          <span className="text-white/30">|</span>
-          <span>
-            {awayTeam.abbr} {awayGrade} · {homeTeam.abbr} {homeGrade}
-          </span>
+          {!cleanBroadcastHud && (
+            <>
+              <span className="text-white/30">|</span>
+              <span>
+                {awayTeam.abbr} {awayGrade} · {homeTeam.abbr} {homeGrade}
+              </span>
+            </>
+          )}
         </div>
+        {replayMode && activeReplayCut && (
+          <div className="px-2 py-0.5 rounded bg-[#0C4A6E]/85 border border-[#38BDF8]/55 text-[10px] font-mono-code text-[#E0F2FE] backdrop-blur-md">
+            {REPLAY_CUT_LABELS[activeReplayCut]}
+          </div>
+        )}
         {replayMode && onExitReplay && (
           <button
             type="button"
@@ -2300,21 +2544,21 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           </button>
         )}
         {activePlayLabel && (
-          <div className="px-2 py-0.5 rounded bg-[#070A12]/80 border border-white/15 text-[10px] font-mono-code text-[var(--text-primary)]">
+          <div className="px-2 py-0.5 rounded bg-[#070A12]/76 border border-white/15 text-[10px] font-mono-code text-[var(--text-primary)] backdrop-blur-md">
             {activePlayLabel}
           </div>
         )}
-        {liveBeatLabel && (
-          <div className="px-2 py-0.5 rounded bg-[#713F12]/85 border border-[#FACC15]/55 text-[10px] font-medium text-[#FEF08A]">
+        {liveBeatLabel && !cleanBroadcastHud && (
+          <div className="px-2 py-0.5 rounded bg-[#713F12]/80 border border-[#FACC15]/50 text-[10px] font-medium text-[#FEF08A]">
             ▸ {liveBeatLabel}
           </div>
         )}
       </div>
 
-      {/* 顶部中央（避让左上两行战术标识）：2K27 影院高光慢镜标识 + 动作播报横幅 */}
-      <div className="absolute top-[58px] left-1/2 -translate-x-1/2 flex flex-col items-center gap-1 pointer-events-none max-w-[74%]">
+      {/* 顶部中央（避让左上战术标识）：高光慢镜标识 + 克制动作播报横幅 */}
+      <div className="absolute top-[54px] left-1/2 -translate-x-1/2 flex flex-col items-center gap-1 pointer-events-none max-w-[70%]">
         {slowMoBadge && (
-          <div className="px-2.5 py-0.5 rounded-full bg-[#991B1B]/90 border border-[#F43F5E] text-[10px] font-mono-code font-bold tracking-wider text-[#FECACA] shadow-[0_0_16px_rgba(244,63,94,0.45)] animate-pulse">
+          <div className="px-2.5 py-0.5 rounded-full bg-[#991B1B]/88 border border-[#F43F5E] text-[10px] font-mono-code font-bold tracking-wider text-[#FECACA] shadow-[0_0_14px_rgba(244,63,94,0.4)] animate-pulse">
             ⚡ 2K27 HIGHLIGHT SLOW-MO
           </div>
         )}
@@ -2322,16 +2566,16 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           <div
             className={`px-3 py-1 rounded-full text-[11px] font-semibold border backdrop-blur-md shadow-lg truncate ${
               callout.tone === 'red'
-                ? 'bg-[#7F1D1D]/92 border-[#F87171]/80 text-[#FEE2E2]'
+                ? 'bg-[#7F1D1D]/90 border-[#F87171]/75 text-[#FEE2E2]'
                 : callout.tone === 'orange'
-                  ? 'bg-[#7C2D12]/92 border-[#FB923C]/80 text-[#FFEDD5]'
+                  ? 'bg-[#7C2D12]/90 border-[#FB923C]/75 text-[#FFEDD5]'
                   : callout.tone === 'cyan'
-                    ? 'bg-[#0C4A6E]/92 border-[#38BDF8]/80 text-[#E0F2FE]'
+                    ? 'bg-[#0C4A6E]/90 border-[#38BDF8]/75 text-[#E0F2FE]'
                     : callout.tone === 'green'
-                      ? 'bg-[#064E3B]/92 border-[#34D399]/80 text-[#D1FAE5]'
+                      ? 'bg-[#064E3B]/90 border-[#34D399]/75 text-[#D1FAE5]'
                       : callout.tone === 'purple'
-                        ? 'bg-[#4C1D95]/92 border-[#C084FC]/80 text-[#F3E8FF]'
-                        : 'bg-[#713F12]/92 border-[#FACC15]/80 text-[#FEF08A]'
+                        ? 'bg-[#4C1D95]/90 border-[#C084FC]/75 text-[#F3E8FF]'
+                        : 'bg-[#713F12]/90 border-[#FACC15]/75 text-[#FEF08A]'
             }`}
           >
             {callout.text}
@@ -2339,31 +2583,75 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         )}
       </div>
 
-      {/* 右上角：3D 转播机位一键切换 */}
+      {/* 右上角：3D 转播机位 + 画质档位 + 一键影院模式切换 */}
       {!webglFailed && (
-        <div className="absolute top-2.5 right-3 flex items-center gap-1 bg-[#070A12]/82 border border-white/15 rounded-lg p-0.5 backdrop-blur-md">
-          <Camera className="w-3 h-3 text-[var(--accent-gold)] ml-1.5 mr-0.5" />
-          {CAMERA_LABELS.map((cm) => (
+        <div className="absolute top-2.5 right-3 flex flex-col items-end gap-1">
+          <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-0.5 bg-[#070A12]/80 border border-white/15 rounded-lg p-0.5 backdrop-blur-md">
+              <Camera className="w-3 h-3 text-[var(--accent-gold)] ml-1.5 mr-0.5" />
+              {CAMERA_LABELS.map((cm) => (
+                <button
+                  key={cm.id}
+                  type="button"
+                  onClick={() => setCameraMode(cm.id)}
+                  className={`px-2 py-0.5 rounded text-[10px] font-medium transition-colors cursor-pointer ${
+                    cameraMode === cm.id
+                      ? 'bg-[var(--accent-gold)] text-[#05070B] font-bold'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {cm.label}
+                </button>
+              ))}
+            </div>
+
             <button
-              key={cm.id}
               type="button"
-              onClick={() => setCameraMode(cm.id)}
-              className={`px-2 py-0.5 rounded text-[10px] font-medium transition-colors cursor-pointer ${
-                cameraMode === cm.id
-                  ? 'bg-[var(--accent-gold)] text-[#05070B] font-bold'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
+              onClick={handleCycleQualityTier}
+              title={`切换 3D 画质档位（当前：${SIM_QUALITY_PRESETS[qualityTier].label} / ${qualityTier.toUpperCase()}）`}
+              className="h-[26px] px-2 rounded-lg bg-[#070A12]/80 hover:bg-[#0F172A]/90 border border-white/15 text-[10px] font-mono-code text-[#CBD5E1] hover:text-white inline-flex items-center gap-1 backdrop-blur-md cursor-pointer transition-colors"
             >
-              {cm.label}
+              <Sparkles className="w-3 h-3 text-[var(--accent-gold)]" />
+              <span>{SIM_QUALITY_PRESETS[qualityTier].label}</span>
             </button>
-          ))}
+
+            {onToggleCinemaMode && (
+              <button
+                type="button"
+                onClick={onToggleCinemaMode}
+                title={cinemaMode ? '退出影院模式，恢复双栏工作台 (F)' : '开启全幅影院模式，放大 3D 赛场画面 (F)'}
+                className={`h-[26px] px-2 rounded-lg border text-[10px] font-medium inline-flex items-center gap-1 backdrop-blur-md cursor-pointer transition-colors ${
+                  cinemaMode
+                    ? 'bg-[var(--accent-gold)] border-[var(--accent-gold)] text-[#05070B] font-bold'
+                    : 'bg-[#070A12]/80 hover:bg-[#0F172A]/90 border-white/15 text-[#E2E8F0]'
+                }`}
+              >
+                {cinemaMode ? <Minimize2 className="w-3 h-3" /> : <Maximize2 className="w-3 h-3" />}
+                <span>{cinemaMode ? '双栏' : '影院'}</span>
+              </button>
+            )}
+          </div>
+
+          {!cleanBroadcastHud && (
+            <div className="pointer-events-none px-2 py-0.5 rounded bg-[#070A12]/72 border border-white/10 text-[10px] text-[#E2E8F0] backdrop-blur-md flex items-center gap-1.5">
+              <span
+                className="w-2 h-2 rounded-full shrink-0"
+                style={{ backgroundColor: homeArenaTheme.apronAccentHex }}
+              />
+              <span className="font-semibold text-[var(--accent-gold-hover)]">
+                {homeArenaTheme.arenaChinese}
+              </span>
+              <span className="text-white/30">·</span>
+              <span className="text-[#CBD5E1]">{homeArenaTheme.themeBadge}</span>
+            </div>
+          )}
         </div>
       )}
 
-      {/* 左下角：NBA 2K27 金属盾徽胶囊（严格限宽防与右下 PROPLAY 胶囊重叠！） */}
+      {/* 左下角：NBA 2K27 金属盾徽胶囊（影院/特写模式下保持精简，最多 2 枚） */}
       {isRevealed && event.triggeredBadges.length > 0 && (
-        <div className="absolute bottom-2.5 left-3 flex flex-wrap items-center gap-1 pointer-events-none max-w-[52%]">
-          {event.triggeredBadges.slice(0, 3).map((b) => {
+        <div className="absolute bottom-2.5 left-3 flex flex-wrap items-center gap-1 pointer-events-none max-w-[50%]">
+          {event.triggeredBadges.slice(0, cleanBroadcastHud ? 2 : 3).map((b) => {
             const canonical = TRAIT_CATALOG[resolveCanonicalBadgeId(b.id)];
             const cat = canonical?.category ?? 'shooting';
             return (
@@ -2371,14 +2659,14 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
                 key={`${event.index}-${b.id}`}
                 className={`inline-flex items-center gap-1 text-[10px] pl-1 pr-2 py-0.5 rounded-full font-semibold border backdrop-blur-md shadow-md ${
                   b.tier === 'legend'
-                    ? 'bg-[#7F1D1D]/92 text-[#FEF2F2] border-[#FB7185]'
+                    ? 'bg-[#7F1D1D]/90 text-[#FEF2F2] border-[#FB7185]'
                     : b.tier === 'hof'
-                      ? 'bg-[#581C87]/92 text-[#F3E8FF] border-[#C084FC]'
+                      ? 'bg-[#581C87]/90 text-[#F3E8FF] border-[#C084FC]'
                       : b.tier === 'gold'
-                        ? 'bg-[#713F12]/92 text-[#FEF9C3] border-[#FACC15]'
+                        ? 'bg-[#713F12]/90 text-[#FEF9C3] border-[#FACC15]'
                         : b.tier === 'silver'
-                          ? 'bg-[#1E293B]/92 text-[#F1F5F9] border-[#94A3B8]'
-                          : 'bg-[#431407]/92 text-[#FFEDD5] border-[#D97706]'
+                          ? 'bg-[#1E293B]/90 text-[#F1F5F9] border-[#94A3B8]'
+                          : 'bg-[#431407]/90 text-[#FFEDD5] border-[#D97706]'
                 }`}
               >
                 <BadgeEmblem2K badgeId={b.id} category={cat} tier={b.tier} size="xs" />
@@ -2386,18 +2674,18 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
               </span>
             );
           })}
-          {event.triggeredBadges.length > 3 && (
-            <span className="px-1.5 py-0.5 rounded-full bg-[#070A12]/85 border border-white/20 text-[9px] font-mono-code text-[var(--text-secondary)]">
-              +{event.triggeredBadges.length - 3}
+          {event.triggeredBadges.length > (cleanBroadcastHud ? 2 : 3) && (
+            <span className="px-1.5 py-0.5 rounded-full bg-[#070A12]/80 border border-white/20 text-[9px] font-mono-code text-[var(--text-secondary)]">
+              +{event.triggeredBadges.length - (cleanBroadcastHud ? 2 : 3)}
             </span>
           )}
         </div>
       )}
 
-      {/* 右下角：NBA 2K ProPLAY 招牌动作包实时遥测标签 */}
-      {motionHudLabel && (
-        <div className="absolute bottom-2.5 right-3 pointer-events-none max-w-[44%]">
-          <div className="px-2 py-0.5 rounded bg-[#070A12]/82 border border-white/15 text-[10px] font-mono-code text-[#CBD5E1] truncate backdrop-blur-md">
+      {/* 右下角：ProPLAY 遥测标签（仅常规工作台模式显示，影院/特写模式淡出让位给画面） */}
+      {motionHudLabel && !cleanBroadcastHud && (
+        <div className="absolute bottom-2.5 right-3 pointer-events-none max-w-[42%]">
+          <div className="px-2 py-0.5 rounded bg-[#070A12]/76 border border-white/12 text-[10px] font-mono-code text-[#CBD5E1] truncate backdrop-blur-md">
             <span className="text-[var(--accent-gold-hover)] font-bold mr-1">PROPLAY</span>
             {motionHudLabel}
           </div>

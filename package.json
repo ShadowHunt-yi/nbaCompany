@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
+    "audit:visual": "node scripts/visual_regression_audit.mjs",
     "build:models": "node scripts/build_models.mjs",
     "sync:eras": ".venv/bin/python scripts/build_era_snapshots.py",
     "sync:portraits": "node scripts/sync_player_portraits.mjs",

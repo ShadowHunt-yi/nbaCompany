@@ -1,5 +1,5 @@
 import {
-  POSE_KEYS,
+  MOCAP_CHANNEL_KEYS,
   POSE_ANATOMY_LIMITS,
   auditPoseAnatomyBounds,
   createZeroPose,
@@ -89,9 +89,9 @@ export interface MocapSampleMeta {
   ballLocalZ: number;
 }
 
-const CHANNEL_COUNT = POSE_KEYS.length; // 36
-const PELVIS_Y_IDX = POSE_KEYS.indexOf('pelvisY');
-const SPINE_PITCH_IDX = POSE_KEYS.indexOf('spinePitch');
+const CHANNEL_COUNT = MOCAP_CHANNEL_KEYS.length; // 36（与离线编译 JSON poseQ1000 严格一致）
+const PELVIS_Y_IDX = MOCAP_CHANNEL_KEYS.indexOf('pelvisY');
+const SPINE_PITCH_IDX = MOCAP_CHANNEL_KEYS.indexOf('spinePitch');
 
 const clamp = (v: number, lo: number, hi: number): number =>
   v < lo ? lo : v > hi ? hi : v;
@@ -210,13 +210,14 @@ const ACTION_MOCAP_BINDINGS: Partial<Record<BasketballAction, ActionMocapBinding
   },
   'shoot-stepback': {
     clipIds: ['sm_jump_shot_high', 'sm_jump_shot'],
-    blendWeight: 0.6,
-    maskOverride: 'upper-only',
+    blendWeight: 0.34,
+    maskOverride: 'additive-upper',
   },
   'shoot-fadeaway': {
+    // 保留 180° 翻身背打与 43° 夸张后仰剪影，仅叠加 18% 轻量上肢动捕微律动，杜绝直立跳投切片把后仰拉直！
     clipIds: ['sm_jump_shot_high', 'sm_jump_shot'],
-    blendWeight: 0.58,
-    maskOverride: 'upper-only',
+    blendWeight: 0.18,
+    maskOverride: 'additive-upper',
   },
   'shoot-hook': {
     clipIds: ['sm_turn_hook', 'sm_layup_turnaround'],
@@ -230,18 +231,19 @@ const ACTION_MOCAP_BINDINGS: Partial<Record<BasketballAction, ActionMocapBinding
   },
   'layup-scoop': {
     clipIds: ['sm_layup_right', 'sm_layup_left'],
-    blendWeight: 0.8,
+    blendWeight: 0.62,
     maskOverride: 'full',
   },
   'layup-eurostep': {
+    // 保护欧洲步两拍大幅横跨、过头/胸前绕球摆臂与低手宽臂挑篮轮廓，仅叠加 16% 动捕微律动，杜绝通用直线上篮冲淡差异！
     clipIds: ['sm_layup_left', 'sm_layup_right'],
-    blendWeight: 0.72,
-    maskOverride: 'upper-only',
+    blendWeight: 0.16,
+    maskOverride: 'additive-upper',
   },
   'layup-reverse': {
     clipIds: ['sm_layup_turnaround', 'sm_layup_left'],
-    blendWeight: 0.78,
-    maskOverride: 'full',
+    blendWeight: 0.42,
+    maskOverride: 'additive-upper',
   },
   'rebound-snatch': {
     clipIds: ['sm_rebound_pickup', 'rk_jump_vertical'],
@@ -531,7 +533,7 @@ export function sampleCompiledMocapClip(
   const q = clip.poseQ1000;
 
   for (let i = 0; i < CHANNEL_COUNT; i++) {
-    const key = POSE_KEYS[i];
+    const key = MOCAP_CHANNEL_KEYS[i];
     const v0 = q[base0 + i] * 0.001;
     const v1 = q[base1 + i] * 0.001;
     const val = v0 + (v1 - v0) * u;
@@ -591,7 +593,7 @@ export function blendMocapOntoRigPose(
 
   if (mask === 'full') {
     for (let i = 0; i < CHANNEL_COUNT; i++) {
-      const k = POSE_KEYS[i];
+      const k = MOCAP_CHANNEL_KEYS[i];
       if (k === 'pelvisYaw' && preserveFullSpinYaw) continue;
       const [minV, maxV] = POSE_ANATOMY_LIMITS[k];
       basePose[k] = clamp(basePose[k] + (mocapPose[k] - basePose[k]) * w, minV, maxV);
@@ -649,12 +651,12 @@ export function blendMocapOntoRigPose(
 }
 
 const STG_INDICES: readonly number[] = [
-  POSE_KEYS.indexOf('pelvisY'),
-  POSE_KEYS.indexOf('spinePitch'),
-  POSE_KEYS.indexOf('rShoulderX'),
-  POSE_KEYS.indexOf('rElbowX'),
-  POSE_KEYS.indexOf('lHipX'),
-  POSE_KEYS.indexOf('rHipX'),
+  MOCAP_CHANNEL_KEYS.indexOf('pelvisY'),
+  MOCAP_CHANNEL_KEYS.indexOf('spinePitch'),
+  MOCAP_CHANNEL_KEYS.indexOf('rShoulderX'),
+  MOCAP_CHANNEL_KEYS.indexOf('rElbowX'),
+  MOCAP_CHANNEL_KEYS.indexOf('lHipX'),
+  MOCAP_CHANNEL_KEYS.indexOf('rHipX'),
 ];
 const STG_WEIGHTS: readonly number[] = [2.2, 1.4, 1.3, 1.1, 1.0, 1.0];
 const STG_CUR6 = new Float64Array(6);

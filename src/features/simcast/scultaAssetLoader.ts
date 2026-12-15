@@ -251,7 +251,9 @@ export function loadScultaAssets(): Promise<ScultaAssetPack | null> {
     ),
     loadGlb(loader, MODEL_PATHS.upperArm, true, SINGLE_ROLE),
     loadGlb(loader, MODEL_PATHS.forearm, true, SINGLE_ROLE),
-    loadGlb(loader, MODEL_PATHS.hand, true, SINGLE_ROLE),
+    loadGlb(loader, MODEL_PATHS.hand, true, (n) =>
+      n.includes('hand_fingers') ? 'hand_fingers' : 'hand_palm'
+    ),
     loadGlb(loader, MODEL_PATHS.thigh, true, (n) =>
       n.includes('thigh_shorts') ? 'thigh_shorts' : n.includes('thigh_trim') ? 'thigh_trim' : 'skin'
     ),
@@ -495,16 +497,30 @@ export function instantiateModularHand(
   pack: ScultaAssetPack,
   side: 'left' | 'right',
   skinMat: THREE.MeshStandardMaterial
-): THREE.Group {
-  const clone = pack.handTemplate.clone(true);
-  clone.rotation.y = Math.PI;
-  if (side === 'left') clone.scale.x = -1;
-  clone.traverse((obj) => {
+): { palmGroup: THREE.Group; fingersGroup: THREE.Group } {
+  const palmGroup = new THREE.Group();
+  palmGroup.rotation.y = Math.PI;
+  if (side === 'left') palmGroup.scale.x = -1;
+
+  // 四指关节独立挂点（在手掌指节脊 (0, -0.076, +0.002) 处弯折，鹅颈压腕/挑篮拨指 100% 真实联动！）
+  const fingersGroup = new THREE.Group();
+  fingersGroup.position.set(0, 0.076, -0.002);
+  fingersGroup.rotation.y = Math.PI;
+  if (side === 'left') fingersGroup.scale.x = -1;
+
+  pack.handTemplate.traverse((obj) => {
     const m = obj as THREE.Mesh;
-    if (!m.isMesh) return;
-    m.material = skinMat;
+    if (!m.isMesh || !m.geometry) return;
+    const mesh = new THREE.Mesh(m.geometry, skinMat);
+    mesh.name = m.name;
+    if (m.name === 'hand_fingers') {
+      fingersGroup.add(mesh);
+    } else {
+      palmGroup.add(mesh);
+    }
   });
-  return clone;
+
+  return { palmGroup, fingersGroup };
 }
 
 export function instantiateModularThigh(

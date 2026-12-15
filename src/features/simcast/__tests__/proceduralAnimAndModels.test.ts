@@ -315,7 +315,7 @@ describe('Procedural 17-Joint Basketball Animation Engine & Sculta Modular Asset
     expect(rUpper.group.scale.x).toBe(1);
     expect(lUpper.mesh?.geometry).toBe(sharedSneakerGeo);
     expect(instantiateModularForearm(pack, 'right', skinMat).mesh?.geometry).toBe(sharedSneakerGeo);
-    expect((instantiateModularHand(pack, 'left', skinMat).children[0] as THREE.Mesh).geometry).toBe(sharedSneakerGeo);
+    expect((instantiateModularHand(pack, 'left', skinMat).palmGroup.children[0] as THREE.Mesh).geometry).toBe(sharedSneakerGeo);
     expect(instantiateModularThigh(pack, new THREE.Color('#552583'), new THREE.Color('#FDB927'), skinMat).quadMesh?.geometry).toBe(sharedSneakerGeo);
     expect(instantiateModularCalf(pack, skinMat, new THREE.Color('#FDB927')).calfMesh?.geometry).toBe(sharedSneakerGeo);
     expect((instantiateModularHair(pack, 'dreads', new THREE.MeshStandardMaterial()).children[0] as THREE.Mesh).geometry).toBe(sharedHeadGeo);

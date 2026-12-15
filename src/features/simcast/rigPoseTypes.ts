@@ -1,6 +1,8 @@
 /**
- * 24 关节 / 36 通道篮球骨骼姿态核心类型定义（零外部循环依赖底座）
- * 供 `mocapClipRuntime.ts`、`proceduralAnimEngine.ts` 与 `engineAuditLog.ts` 共享。
+ * 30 关节 / 46 通道精细化解剖篮球骨骼姿态核心类型定义（零外部循环依赖底座）
+ * - 含前臂旋前/旋后（lForearmY/rForearmY）、4 指弯曲/鹅颈拨指（lFingerCurl/rFingerCurl）、
+ *   髋关节内外旋（lHipY/rHipY）、踝侧倾（lAnkleZ/rAnkleZ）与前脚掌蹬离（lToeX/rToeX）；
+ * - 保留 `MOCAP_CHANNEL_KEYS`（36 通道）与离线编译双源动捕 JSON 100% 向后兼容！
  */
 
 export type BasketballAction =
@@ -68,25 +70,36 @@ export interface RigPose {
   lShoulderY: number;
   lShoulderZ: number;
   lElbowX: number;
+  lForearmY: number;
   lWristX: number;
   lWristZ: number;
+  lFingerCurl: number;
   rShoulderX: number;
   rShoulderY: number;
   rShoulderZ: number;
   rElbowX: number;
+  rForearmY: number;
   rWristX: number;
   rWristZ: number;
+  rFingerCurl: number;
   lHipX: number;
+  lHipY: number;
   lHipZ: number;
   lKneeX: number;
   lAnkleX: number;
+  lAnkleZ: number;
+  lToeX: number;
   rHipX: number;
+  rHipY: number;
   rHipZ: number;
   rKneeX: number;
   rAnkleX: number;
+  rAnkleZ: number;
+  rToeX: number;
 }
 
-export const POSE_KEYS: ReadonlyArray<keyof RigPose> = [
+/** 离线编译双源动捕 JSON（ballplay_clips.json / rokoko_clips.json）的 36 通道固定布局 */
+export const MOCAP_CHANNEL_KEYS: ReadonlyArray<keyof RigPose> = [
   'pelvisX',
   'pelvisY',
   'pelvisPitch',
@@ -125,6 +138,21 @@ export const POSE_KEYS: ReadonlyArray<keyof RigPose> = [
   'rAnkleX',
 ] as const;
 
+/** 全量 46 通道精细化骨骼姿态键表（36 动捕核心通道 + 10 精细解剖关节通道） */
+export const POSE_KEYS: ReadonlyArray<keyof RigPose> = [
+  ...MOCAP_CHANNEL_KEYS,
+  'lForearmY',
+  'rForearmY',
+  'lFingerCurl',
+  'rFingerCurl',
+  'lHipY',
+  'rHipY',
+  'lAnkleZ',
+  'rAnkleZ',
+  'lToeX',
+  'rToeX',
+] as const;
+
 export function createZeroPose(): RigPose {
   return {
     pelvisX: 0,
@@ -147,22 +175,32 @@ export function createZeroPose(): RigPose {
     lShoulderY: 0,
     lShoulderZ: -0.08,
     lElbowX: -0.22,
+    lForearmY: 0,
     lWristX: 0,
     lWristZ: 0,
+    lFingerCurl: 0.12,
     rShoulderX: 0,
     rShoulderY: 0,
     rShoulderZ: 0.08,
     rElbowX: -0.22,
+    rForearmY: 0,
     rWristX: 0,
     rWristZ: 0,
+    rFingerCurl: 0.12,
     lHipX: 0,
+    lHipY: 0,
     lHipZ: 0,
     lKneeX: 0.06,
     lAnkleX: 0,
+    lAnkleZ: 0,
+    lToeX: 0,
     rHipX: 0,
+    rHipY: 0,
     rHipZ: 0,
     rKneeX: 0.06,
     rAnkleX: 0,
+    rAnkleZ: 0,
+    rToeX: 0,
   };
 }
 
@@ -187,22 +225,32 @@ export function resetPose(p: RigPose): void {
   p.lShoulderY = 0;
   p.lShoulderZ = -0.08;
   p.lElbowX = -0.22;
+  p.lForearmY = 0;
   p.lWristX = 0;
   p.lWristZ = 0;
+  p.lFingerCurl = 0.12;
   p.rShoulderX = 0;
   p.rShoulderY = 0;
   p.rShoulderZ = 0.08;
   p.rElbowX = -0.22;
+  p.rForearmY = 0;
   p.rWristX = 0;
   p.rWristZ = 0;
+  p.rFingerCurl = 0.12;
   p.lHipX = 0;
+  p.lHipY = 0;
   p.lHipZ = 0;
   p.lKneeX = 0.06;
   p.lAnkleX = 0;
+  p.lAnkleZ = 0;
+  p.lToeX = 0;
   p.rHipX = 0;
+  p.rHipY = 0;
   p.rHipZ = 0;
   p.rKneeX = 0.06;
   p.rAnkleX = 0;
+  p.rAnkleZ = 0;
+  p.rToeX = 0;
 }
 
 export interface PoseAnatomyViolation {
@@ -212,7 +260,7 @@ export interface PoseAnatomyViolation {
   max: number;
 }
 
-/** 36 通道人体解剖学安全边界（审计规则 #24 MOCAP_POSE_ANATOMY_BOUNDS 与运行时钳位共源） */
+/** 46 通道人体解剖学安全边界（审计规则 #24 MOCAP_POSE_ANATOMY_BOUNDS 与运行时钳位共源） */
 export const POSE_ANATOMY_LIMITS: Readonly<Record<keyof RigPose, readonly [number, number]>> = {
   pelvisX: [-0.45, 0.45],
   pelvisY: [-0.48, 0.35],
@@ -235,22 +283,32 @@ export const POSE_ANATOMY_LIMITS: Readonly<Record<keyof RigPose, readonly [numbe
   lShoulderY: [-1.85, 1.85],
   lShoulderZ: [-2.45, 1.35],
   lElbowX: [-2.75, 0.08],
+  lForearmY: [-1.65, 1.65],
   lWristX: [-1.45, 1.55],
   lWristZ: [-0.95, 0.95],
+  lFingerCurl: [-0.55, 1.35],
   rShoulderX: [-3.35, 1.65],
   rShoulderY: [-1.85, 1.85],
   rShoulderZ: [-1.35, 2.45],
   rElbowX: [-2.75, 0.08],
+  rForearmY: [-1.65, 1.65],
   rWristX: [-1.45, 1.55],
   rWristZ: [-0.95, 0.95],
+  rFingerCurl: [-0.55, 1.35],
   lHipX: [-2.25, 1.35],
+  lHipY: [-0.95, 0.95],
   lHipZ: [-1.25, 0.85],
   lKneeX: [0, 2.65],
   lAnkleX: [-1.15, 1.25],
+  lAnkleZ: [-0.62, 0.62],
+  lToeX: [-0.65, 0.85],
   rHipX: [-2.25, 1.35],
+  rHipY: [-0.95, 0.95],
   rHipZ: [-0.85, 1.25],
   rKneeX: [0, 2.65],
   rAnkleX: [-1.15, 1.25],
+  rAnkleZ: [-0.62, 0.62],
+  rToeX: [-0.65, 0.85],
 };
 
 /** 审计规则 #24 共用：校验任意 36 通道 RigPose 是否 100% 有限值且满足人体解剖边界 */

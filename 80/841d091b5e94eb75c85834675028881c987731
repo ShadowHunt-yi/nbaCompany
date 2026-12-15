@@ -1,0 +1,14 @@
+src/features/simcast/cameraDirector.ts
+  h_6984196a933a03 176,185-187,193-199,211,220,227,229-230,233-248,250
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "80841d091b5e94eb75c85834675028881c987731",
+  "prompts": {},
+  "humans": {
+    "h_6984196a933a03": {
+      "author": "qiyi <1724747604@qq.com>"
+    }
+  }
+}

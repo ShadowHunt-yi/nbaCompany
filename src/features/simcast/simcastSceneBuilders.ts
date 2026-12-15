@@ -489,19 +489,20 @@ export function buildStadiumAtmosphere(homeTeam: Team, awayTeam: Team): StadiumA
     return base.clone().multiplyScalar(rowFade);
   };
 
-  // 看台过道微光安全台阶条（打破整齐矩阵，赋予真实球馆分区感）
+  // 看台过道微光安全台阶条（合批为 1 次 Draw Call，替代 28 个独立 Mesh！）
   const aisleStepMat = new THREE.MeshBasicMaterial({
     color: 0xd97706,
     transparent: true,
     opacity: 0.24,
   });
+  const aisleStripGeos: THREE.BufferGeometry[] = [];
   const farAisleCols = new Set([12, 13, 26, 27, 40, 41]);
   const farAisleXs = [-9.2, 0, 9.2];
   for (const ax of farAisleXs) {
     for (let row = 0; row < 6; row++) {
-      const strip = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.03, 0.08), aisleStepMat);
-      strip.position.set(ax, 0.48 + row * 0.56, -9.05 - row * 1.05);
-      group.add(strip);
+      const g = new THREE.BoxGeometry(0.92, 0.03, 0.08);
+      g.translate(ax, 0.48 + row * 0.56, -9.05 - row * 1.05);
+      aisleStripGeos.push(g);
     }
   }
 
@@ -541,9 +542,9 @@ export function buildStadiumAtmosphere(homeTeam: Team, awayTeam: Team): StadiumA
   const endAisleCols = new Set([11, 12]);
   for (const side of [-1, 1] as const) {
     for (let row = 0; row < 5; row++) {
-      const strip = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.03, 0.96), aisleStepMat);
-      strip.position.set(side * (15.92 + row * 1.02), 0.48 + row * 0.56, -0.4);
-      group.add(strip);
+      const stripGeo = new THREE.BoxGeometry(0.08, 0.03, 0.96);
+      stripGeo.translate(side * (15.92 + row * 1.02), 0.48 + row * 0.56, -0.4);
+      aisleStripGeos.push(stripGeo);
 
       const y = 0.62 + row * 0.56;
       const x = side * (16.4 + row * 1.02);
@@ -575,6 +576,53 @@ export function buildStadiumAtmosphere(homeTeam: Team, awayTeam: Team): StadiumA
     }
   }
 
+  const mergedAisleStrips = mergeGeometries(aisleStripGeos, false);
+  for (const g of aisleStripGeos) g.dispose();
+  if (mergedAisleStrips) {
+    group.add(new THREE.Mesh(mergedAisleStrips, aisleStepMat));
+  }
+
+  // 构建 3 种差异化坐姿观众轮廓（卫衣宽肩 / 夹克修身 / 侧倾欢呼带双臂），加发帽顶层，彻底告别单一圆柱球体阵！
+  const buildFanSilhouetteGeo = (variant: 0 | 1 | 2): THREE.BufferGeometry => {
+    const parts: THREE.BufferGeometry[] = [];
+    if (variant === 0) {
+      // 卫衣宽肩轮廓（宽肩 + 胸廓 + 微缩下摆 + 双臂贴侧）
+      const torso = new THREE.CylinderGeometry(0.2, 0.17, 0.54, 7);
+      const shoulders = new THREE.BoxGeometry(0.46, 0.15, 0.22);
+      shoulders.translate(0, 0.18, 0);
+      const armL = new THREE.CylinderGeometry(0.06, 0.055, 0.36, 5);
+      armL.translate(-0.23, 0.03, 0.04);
+      const armR = new THREE.CylinderGeometry(0.06, 0.055, 0.36, 5);
+      armR.translate(0.23, 0.03, 0.04);
+      parts.push(torso, shoulders, armL, armR);
+    } else if (variant === 1) {
+      // 夹克/球衣立领修身轮廓（收腰 + 轻前倾双臂）
+      const torso = new THREE.CylinderGeometry(0.17, 0.15, 0.56, 7);
+      const shoulders = new THREE.CylinderGeometry(0.21, 0.17, 0.16, 7);
+      shoulders.translate(0, 0.19, 0);
+      const armL = new THREE.CylinderGeometry(0.052, 0.048, 0.34, 5);
+      armL.rotateX(0.35);
+      armL.translate(-0.19, 0.04, 0.07);
+      const armR = new THREE.CylinderGeometry(0.052, 0.048, 0.34, 5);
+      armR.rotateX(0.35);
+      armR.translate(0.19, 0.04, 0.07);
+      parts.push(torso, shoulders, armL, armR);
+    } else {
+      // 前倾看球/欢呼观众轮廓（单臂微抬 + 略微探身）
+      const torso = new THREE.CylinderGeometry(0.18, 0.19, 0.52, 7);
+      const armL = new THREE.CylinderGeometry(0.055, 0.05, 0.34, 5);
+      armL.rotateZ(-0.45);
+      armL.translate(-0.22, 0.12, 0.05);
+      const armR = new THREE.CylinderGeometry(0.055, 0.05, 0.36, 5);
+      armR.rotateZ(0.62);
+      armR.translate(0.24, 0.21, 0.05);
+      parts.push(torso, armL, armR);
+    }
+    const merged = mergeGeometries(parts, false);
+    for (const p of parts) p.dispose();
+    return merged ?? new THREE.CylinderGeometry(0.16, 0.2, 0.54, 7);
+  };
+
   const fanCount = seats.length;
   const baseX = new Float32Array(fanCount);
   const baseY = new Float32Array(fanCount);
@@ -585,17 +633,41 @@ export function buildStadiumAtmosphere(homeTeam: Team, awayTeam: Team): StadiumA
   const baseSz = new Float32Array(fanCount);
   const baseYaw = new Float32Array(fanCount);
   const baseLeanX = new Float32Array(fanCount);
+  const seatVariant = new Uint8Array(fanCount);
+  const seatVariantSlot = new Uint16Array(fanCount);
+  const variantCounts: [number, number, number] = [0, 0, 0];
 
-  const bodyInst = new THREE.InstancedMesh(
-    new THREE.CylinderGeometry(0.15, 0.22, 0.56, 8),
-    new THREE.MeshStandardMaterial({ roughness: 0.84, metalness: 0.04 }),
-    fanCount
-  );
+  for (let i = 0; i < fanCount; i++) {
+    const v = ((i * 7 + Math.round(seats[i].phase * 3)) % 3) as 0 | 1 | 2;
+    seatVariant[i] = v;
+    seatVariantSlot[i] = variantCounts[v]++;
+  }
+
+  const bodyMat = new THREE.MeshStandardMaterial({ roughness: 0.86, metalness: 0.03 });
+  const bodyInsts: [THREE.InstancedMesh, THREE.InstancedMesh, THREE.InstancedMesh] = [
+    new THREE.InstancedMesh(buildFanSilhouetteGeo(0), bodyMat, Math.max(1, variantCounts[0])),
+    new THREE.InstancedMesh(buildFanSilhouetteGeo(1), bodyMat, Math.max(1, variantCounts[1])),
+    new THREE.InstancedMesh(buildFanSilhouetteGeo(2), bodyMat, Math.max(1, variantCounts[2])),
+  ];
   const headInst = new THREE.InstancedMesh(
-    new THREE.SphereGeometry(0.125, 8, 7),
-    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.82, metalness: 0.02 }),
+    new THREE.SphereGeometry(0.122, 8, 7),
+    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.82, metalness: 0.01 }),
     fanCount
   );
+  // 头发/棒球帽盖层（约 72% 观众佩戴不同深色发型/球帽，彻底消除整齐光头感！）
+  const hairCapGeo = new THREE.SphereGeometry(0.128, 7, 5, 0, Math.PI * 2, 0, Math.PI * 0.58);
+  const hairInst = new THREE.InstancedMesh(
+    hairCapGeo,
+    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88, metalness: 0.02 }),
+    fanCount
+  );
+  const hairPalette = [
+    new THREE.Color(0x111318),
+    new THREE.Color(0x1f1916),
+    new THREE.Color(0x3a2a1e),
+    new THREE.Color(0x272b33),
+    homeMuted.clone().multiplyScalar(0.65),
+  ];
 
   const dummy = new THREE.Object3D();
   for (let i = 0; i < fanCount; i++) {
@@ -610,25 +682,41 @@ export function buildStadiumAtmosphere(homeTeam: Team, awayTeam: Team): StadiumA
     baseYaw[i] = s.yaw;
     baseLeanX[i] = s.leanX;
 
+    const vIdx = seatVariant[i];
+    const vSlot = seatVariantSlot[i];
     dummy.position.set(s.x, s.y, s.z);
     dummy.rotation.set(s.leanX, s.yaw, 0);
     dummy.scale.set(s.sx, s.sy, s.sz);
     dummy.updateMatrix();
-    bodyInst.setMatrixAt(i, dummy.matrix);
-    bodyInst.setColorAt(i, s.color);
+    bodyInsts[vIdx].setMatrixAt(vSlot, dummy.matrix);
+    bodyInsts[vIdx].setColorAt(vSlot, s.color);
 
-    dummy.position.set(s.x, s.y + 0.36 * s.sy, s.z);
+    const headScale = 0.94 + (s.sy - 0.86) * 0.28;
+    const headY = s.y + 0.36 * s.sy;
+    dummy.position.set(s.x, headY, s.z);
     dummy.rotation.set(0, s.yaw, 0);
-    dummy.scale.setScalar(0.94 + (s.sy - 0.86) * 0.28);
+    dummy.scale.setScalar(headScale);
     dummy.updateMatrix();
     headInst.setMatrixAt(i, dummy.matrix);
     headInst.setColorAt(i, s.headColor);
+
+    const hasHairOrCap = (i * 17 + 3) % 10 < 7;
+    dummy.position.set(s.x, headY + 0.014, s.z);
+    dummy.rotation.set(-0.08, s.yaw, 0);
+    dummy.scale.setScalar(hasHairOrCap ? headScale : 0.001);
+    dummy.updateMatrix();
+    hairInst.setMatrixAt(i, dummy.matrix);
+    hairInst.setColorAt(i, hairPalette[(i * 11) % hairPalette.length]);
   }
-  bodyInst.instanceMatrix.needsUpdate = true;
-  if (bodyInst.instanceColor) bodyInst.instanceColor.needsUpdate = true;
+  for (const bi of bodyInsts) {
+    bi.instanceMatrix.needsUpdate = true;
+    if (bi.instanceColor) bi.instanceColor.needsUpdate = true;
+  }
   headInst.instanceMatrix.needsUpdate = true;
   if (headInst.instanceColor) headInst.instanceColor.needsUpdate = true;
-  group.add(bodyInst, headInst);
+  hairInst.instanceMatrix.needsUpdate = true;
+  if (hairInst.instanceColor) hairInst.instanceColor.needsUpdate = true;
+  group.add(bodyInsts[0], bodyInsts[1], bodyInsts[2], headInst, hairInst);
 
   // 3. 球场 3 面动态滚动 LED 灯带（远侧技术台 + 左右底线，仅文案变更时重绘 Canvas，日常仅 UV 滚动）
   const ledCanvas = document.createElement('canvas');
@@ -706,10 +794,17 @@ export function buildStadiumAtmosphere(homeTeam: Team, awayTeam: Team): StadiumA
     [4.2, 2.2],
   ];
   const beamGroup = new THREE.Group();
+  const beamGeos: THREE.BufferGeometry[] = [];
   for (const [bx, bz] of beamPositions) {
-    const beam = new THREE.Mesh(coneGeo, coneMat);
-    beam.position.set(bx, 10.5, bz);
-    beamGroup.add(beam);
+    const bg = coneGeo.clone();
+    bg.translate(bx, 10.5, bz);
+    beamGeos.push(bg);
+  }
+  coneGeo.dispose();
+  const mergedBeams = mergeGeometries(beamGeos, false);
+  for (const bg of beamGeos) bg.dispose();
+  if (mergedBeams) {
+    beamGroup.add(new THREE.Mesh(mergedBeams, coneMat));
   }
   group.add(beamGroup);
 
@@ -847,20 +942,26 @@ export function buildStadiumAtmosphere(homeTeam: Team, awayTeam: Team): StadiumA
     benchChairAnchors.push({ x: hx, z: -8.25, teamHex: homeTeam.colors.primary });
   }
 
-  // 场边双方主教练立姿剪影（西装/教练服站在替补席前，增加真实赛场纵深）
+  // 场边双方主教练立姿剪影（合批为 2 次 Draw Call，替代 6 个独立 Mesh！）
   const coachSuitMat = new THREE.MeshStandardMaterial({ color: 0x161b24, roughness: 0.78, metalness: 0.08 });
+  const coachSuitGeos: THREE.BufferGeometry[] = [];
+  const coachHeadGeos: THREE.BufferGeometry[] = [];
   for (const cx of [-3.6, 3.6]) {
-    const coachGroup = new THREE.Group();
-    const coachLegs = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.14, 0.86, 8), coachSuitMat);
-    coachLegs.position.y = 0.43;
-    const coachTorso = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.15, 0.62, 8), coachSuitMat);
-    coachTorso.position.y = 1.15;
-    const coachHead = new THREE.Mesh(benchHeadGeo, benchHeadMat);
-    coachHead.position.y = 1.59;
-    coachGroup.add(coachLegs, coachTorso, coachHead);
-    coachGroup.position.set(cx, 0, -7.88);
-    group.add(coachGroup);
+    const legs = new THREE.CylinderGeometry(0.13, 0.14, 0.86, 8);
+    legs.translate(cx, 0.43, -7.88);
+    const torso = new THREE.CylinderGeometry(0.17, 0.15, 0.62, 8);
+    torso.translate(cx, 1.15, -7.88);
+    const head = benchHeadGeo.clone();
+    head.translate(cx, 1.59, -7.88);
+    coachSuitGeos.push(legs, torso);
+    coachHeadGeos.push(head);
   }
+  const mergedCoachSuits = mergeGeometries(coachSuitGeos, false);
+  for (const g of coachSuitGeos) g.dispose();
+  if (mergedCoachSuits) group.add(new THREE.Mesh(mergedCoachSuits, coachSuitMat));
+  const mergedCoachHeads = mergeGeometries(coachHeadGeos, false);
+  for (const g of coachHeadGeos) g.dispose();
+  if (mergedCoachHeads) group.add(new THREE.Mesh(mergedCoachHeads, benchHeadMat));
 
   // 6. 球馆中央悬吊四面实时高清大屏（Jumbotron）
   const jumboCanvas = document.createElement('canvas');
@@ -995,19 +1096,32 @@ export function buildStadiumAtmosphere(homeTeam: Team, awayTeam: Team): StadiumA
       if (wasExcited) {
         wasExcited = false;
         for (let i = 0; i < fanCount; i++) {
+          const vIdx = seatVariant[i];
+          const vSlot = seatVariantSlot[i];
           dummy.position.set(baseX[i], baseY[i], baseZ[i]);
           dummy.rotation.set(baseLeanX[i], baseYaw[i], 0);
           dummy.scale.set(baseSx[i], baseSy[i], baseSz[i]);
           dummy.updateMatrix();
-          bodyInst.setMatrixAt(i, dummy.matrix);
-          dummy.position.set(baseX[i], baseY[i] + 0.36 * baseSy[i], baseZ[i]);
+          bodyInsts[vIdx].setMatrixAt(vSlot, dummy.matrix);
+
+          const headScale = 0.94 + (baseSy[i] - 0.86) * 0.28;
+          const headY = baseY[i] + 0.36 * baseSy[i];
+          dummy.position.set(baseX[i], headY, baseZ[i]);
           dummy.rotation.set(0, baseYaw[i], 0);
-          dummy.scale.setScalar(0.94 + (baseSy[i] - 0.86) * 0.28);
+          dummy.scale.setScalar(headScale);
           dummy.updateMatrix();
           headInst.setMatrixAt(i, dummy.matrix);
+
+          const hasHairOrCap = (i * 17 + 3) % 10 < 7;
+          dummy.position.set(baseX[i], headY + 0.014, baseZ[i]);
+          dummy.rotation.set(-0.08, baseYaw[i], 0);
+          dummy.scale.setScalar(hasHairOrCap ? headScale : 0.001);
+          dummy.updateMatrix();
+          hairInst.setMatrixAt(i, dummy.matrix);
         }
-        bodyInst.instanceMatrix.needsUpdate = true;
+        for (const bi of bodyInsts) bi.instanceMatrix.needsUpdate = true;
         headInst.instanceMatrix.needsUpdate = true;
+        hairInst.instanceMatrix.needsUpdate = true;
       }
       return;
     }
@@ -1016,19 +1130,32 @@ export function buildStadiumAtmosphere(homeTeam: Team, awayTeam: Team): StadiumA
     const amp = Math.min(0.32, 0.08 + energy * 0.22);
     for (let i = 0; i < fanCount; i++) {
       const hop = Math.abs(Math.sin(nowSec * 7.2 + basePhase[i])) * amp;
+      const vIdx = seatVariant[i];
+      const vSlot = seatVariantSlot[i];
       dummy.position.set(baseX[i], baseY[i] + hop, baseZ[i]);
       dummy.rotation.set(baseLeanX[i], baseYaw[i], 0);
       dummy.scale.set(baseSx[i], baseSy[i], baseSz[i]);
       dummy.updateMatrix();
-      bodyInst.setMatrixAt(i, dummy.matrix);
-      dummy.position.set(baseX[i], baseY[i] + 0.36 * baseSy[i] + hop, baseZ[i]);
+      bodyInsts[vIdx].setMatrixAt(vSlot, dummy.matrix);
+
+      const headScale = 0.94 + (baseSy[i] - 0.86) * 0.28;
+      const headY = baseY[i] + 0.36 * baseSy[i] + hop;
+      dummy.position.set(baseX[i], headY, baseZ[i]);
       dummy.rotation.set(0, baseYaw[i], 0);
-      dummy.scale.setScalar(0.94 + (baseSy[i] - 0.86) * 0.28);
+      dummy.scale.setScalar(headScale);
       dummy.updateMatrix();
       headInst.setMatrixAt(i, dummy.matrix);
+
+      const hasHairOrCap = (i * 17 + 3) % 10 < 7;
+      dummy.position.set(baseX[i], headY + 0.014, baseZ[i]);
+      dummy.rotation.set(-0.08, baseYaw[i], 0);
+      dummy.scale.setScalar(hasHairOrCap ? headScale : 0.001);
+      dummy.updateMatrix();
+      hairInst.setMatrixAt(i, dummy.matrix);
     }
-    bodyInst.instanceMatrix.needsUpdate = true;
+    for (const bi of bodyInsts) bi.instanceMatrix.needsUpdate = true;
     headInst.instanceMatrix.needsUpdate = true;
+    hairInst.instanceMatrix.needsUpdate = true;
   };
 
   return {

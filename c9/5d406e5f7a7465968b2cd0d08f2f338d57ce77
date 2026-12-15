@@ -1,0 +1,16 @@
+.github/workflows/deploy-pages.yml
+  h_6984196a933a03 56
+scripts/visual_regression_audit.mjs
+  h_6984196a933a03 115-120,123,127-137,141-146,503-505,528,530
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "c95d406e5f7a7465968b2cd0d08f2f338d57ce77",
+  "prompts": {},
+  "humans": {
+    "h_6984196a933a03": {
+      "author": "qiyi <1724747604@qq.com>"
+    }
+  }
+}

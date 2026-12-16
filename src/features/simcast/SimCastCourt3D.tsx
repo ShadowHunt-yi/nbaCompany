@@ -29,7 +29,6 @@ import { BadgeEmblem2K } from '@/components/visuals/BadgeEmblem2K';
 import {
   applyPlayerAppearanceDNA,
   applyPoseToRig,
-  applyTwoBoneArmIK,
   buildArticulatedRig,
   createRigSpringState,
   createSharedRigGeometries,
@@ -66,12 +65,32 @@ import {
 } from './pbrPlayerTextures';
 import {
   CONTACT_BIT,
-  computeStgBestEntryPhase,
   createMocapSampleMeta,
   loadMocapLibraries,
-  resolveMocapClipForAction,
   type MocapSampleMeta,
 } from './mocapClipRuntime';
+import {
+  applyBallSurfaceHandIK,
+  createDualFootLockState,
+  createHandContactHysteresisState,
+  resetDualFootLockState,
+  resetHandContactHysteresisState,
+  solveDualFootGroundedLegIK,
+  type DualFootLegIKParams,
+  type DualFootLockState,
+  type HandContactHysteresisState,
+} from './biomechanicsIK';
+import {
+  createPoseSearchState,
+  evaluateContinuousPoseSearch,
+  resetPoseSearchState,
+  resolveActionTransitionConfig,
+  stepRigSpringsWithTransition,
+  type ActionTransitionConfig,
+  type PoseSearchQuery,
+  type PoseSearchResult,
+  type PoseSearchState,
+} from './poseSearch';
 import {
   resolvePlayerMotionPackage,
   resolveSignatureProfile,
@@ -543,9 +562,47 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
     const entityLabelSprites: Array<THREE.Sprite | undefined> = allEntities.map(
       (ent) => ent.root.children.find((c) => c instanceof THREE.Sprite) as THREE.Sprite | undefined
     );
-    const entityPrevActions: BasketballAction[] = allEntities.map(() => 'idle');
-    const entityStgPhaseOffsets: number[] = allEntities.map(() => 0);
     const entityMocapMetas: MocapSampleMeta[] = allEntities.map(() => createMocapSampleMeta());
+    const entityFootLockStates: DualFootLockState[] = allEntities.map(() => createDualFootLockState());
+    const entityHandHystStates: HandContactHysteresisState[] = allEntities.map(() =>
+      createHandContactHysteresisState()
+    );
+    const entityPoseSearchStates: PoseSearchState[] = allEntities.map(() => createPoseSearchState());
+    const scratchPoseSearchQuery: PoseSearchQuery = {
+      action: 'idle',
+      curPose: allEntities[0].curPose,
+      speed: 0,
+      velLocalFwd: 0,
+      velLocalLat: 0,
+      accelMag: 0,
+      ikMode: 'none',
+      jumpY: 0,
+      slotIndex: 0,
+      dtSec: 0,
+    };
+    const scratchPoseSearchResult: PoseSearchResult = {
+      clipId: undefined,
+      phaseOffset: 0,
+      actionChanged: false,
+      clipSwitched: false,
+    };
+    const scratchTransitionConfig: ActionTransitionConfig = {
+      upperHalfLife: 0.044,
+      lowerHalfLife: 0.048,
+      maxAngularVel: 14.5,
+      maxLinearVel: 2.8,
+    };
+    const scratchFootIKParams: DualFootLegIKParams = {
+      jumpY: 0,
+      speed: 0,
+      stridePhase: 0,
+      dtSec: 0,
+      heightScale: 1,
+      contactMask: 0,
+      mocapMatched: false,
+      action: 'idle',
+      isPausedFrozen: false,
+    };
     const scratchEvalInput: ActionEvalInput = {
       action: 'idle',
       phase: 0,
@@ -1212,8 +1269,9 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         ent.posLabel = snap.pos;
 
         if (snapSprings || playerSwapped) {
-          entityPrevActions[i] = 'idle';
-          entityStgPhaseOffsets[i] = 0;
+          resetPoseSearchState(entityPoseSearchStates[i]);
+          resetDualFootLockState(entityFootLockStates[i]);
+          resetHandContactHysteresisState(entityHandHystStates[i]);
           entityMocapMetas[i].matched = false;
           entityMocapMetas[i].clipId = '';
           entityMocapMetas[i].source = null;
@@ -1610,13 +1668,14 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       const isFinalSettledPause =
         !playingRef.current && isRevealedRef.current && !replayModeRef.current;
       const previewStopSec = Math.min(pos.tBringUpEndSec + 0.2, pos.durationSec * 0.35);
+      const isAuditFrozen = auditFreezeSecRef.current !== null;
       const isPausedFrozen =
-        !playingRef.current && (isFinalSettledPause || playbackSec >= previewStopSec);
+        isAuditFrozen || (!playingRef.current && (isFinalSettledPause || playbackSec >= previewStopSec));
       const fxDt = isPausedFrozen ? 0 : dtSec;
       const canRevealOutcomeFx =
         impactFired || (isRevealedRef.current && !replayModeRef.current);
-      if (auditFreezeSecRef.current !== null) {
-        playbackSec = THREE.MathUtils.clamp(auditFreezeSecRef.current, 0, pos.durationSec);
+      if (isAuditFrozen) {
+        playbackSec = THREE.MathUtils.clamp(auditFreezeSecRef.current!, 0, pos.durationSec);
       } else if (playingRef.current) {
         playbackSec = Math.min(pos.durationSec, playbackSec + dtSim);
         simSecSinceLastAudit += dtSim;
@@ -1647,9 +1706,8 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         setLiveBeatLabel(nextBeat);
       }
 
-      // 3. 写入 10 名持久化球员的权威插值位姿，实时计算局部方向速度/平滑加速度/弧线压弯/追球视线，步进 36 通道 24 关节弹簧骨骼！
-      const springHL = Math.max(0.018, 0.044 / Math.sqrt(Math.max(1, effScale)));
-      const nowSec = now * 0.001;
+      // 3. 写入 10 名持久化球员的权威插值位姿，执行连续姿态搜索、动作专属惯性化弹簧与双脚世界锁定 IK！
+      const nowSec = isAuditFrozen ? playbackSec : now * 0.001;
       const actorEntIdx = (pos.actorTeam === 'home' ? 0 : 5) + pos.actorSlot;
       const handlerEntIdx = (pos.handlerTeam === 'home' ? 0 : 5) + pos.handlerSlot;
       const actorEnt = allEntities[actorEntIdx];
@@ -1736,20 +1794,28 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           horizBallDist > 0.35 ? -Math.atan2(interpBallY - eyeY, horizBallDist) : 0;
         const entIsOffense = ent.teamSide === (pos.offenseIsHome ? 'home' : 'away');
 
-        // 左手运球自动路由至左手镜像动捕切片（其余动作走默认路由）
-        const preferredClipId =
+        // 左手运球强制路由至左手镜像动捕切片；其余动作走连续特征姿态搜索（含球星投篮包优先与切招滞回）
+        const forcedClipId =
           ent.action === 'dribble-run' && ent.ikMode === 'left-ball'
             ? 'sm_dribble_left_hand'
             : undefined;
-
-        // SkillMimic-V2 STG 切招选帧：动作切换瞬间检索目标动捕切片的最优切入相位，减少角速度突跳！
-        if (ent.action !== entityPrevActions[i]) {
-          entityPrevActions[i] = ent.action;
-          const nextBinding = resolveMocapClipForAction(ent.action, preferredClipId, ent.slotIndex);
-          entityStgPhaseOffsets[i] = nextBinding
-            ? computeStgBestEntryPhase(ent.curPose, nextBinding.clip)
-            : 0;
-        }
+        scratchPoseSearchQuery.action = ent.action;
+        scratchPoseSearchQuery.curPose = ent.curPose;
+        scratchPoseSearchQuery.speed = curSpd;
+        scratchPoseSearchQuery.velLocalFwd = velLocalFwd;
+        scratchPoseSearchQuery.velLocalLat = velLocalLat;
+        scratchPoseSearchQuery.accelMag = Math.hypot(accelLocalFwd, accelLocalLat);
+        scratchPoseSearchQuery.ikMode = ent.ikMode;
+        scratchPoseSearchQuery.jumpY = ent.jumpY;
+        scratchPoseSearchQuery.motionPkg = ent.motionPkg;
+        scratchPoseSearchQuery.slotIndex = ent.slotIndex;
+        scratchPoseSearchQuery.dtSec = isPausedFrozen ? 0 : dtSec;
+        scratchPoseSearchQuery.forcedClipId = forcedClipId;
+        evaluateContinuousPoseSearch(
+          entityPoseSearchStates[i],
+          scratchPoseSearchQuery,
+          scratchPoseSearchResult
+        );
 
         scratchEvalInput.action = ent.action;
         scratchEvalInput.phase = ent.actionPhase;
@@ -1768,17 +1834,47 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         scratchEvalInput.lookPitchToBall = lookPitchToBall;
         scratchEvalInput.isOffense = entIsOffense;
         scratchEvalInput.isBallInFlight = isBallInFlightNow;
-        scratchEvalInput.mocapClipId = preferredClipId;
-        scratchEvalInput.mocapPhaseOffset = entityStgPhaseOffsets[i];
+        scratchEvalInput.mocapClipId = scratchPoseSearchResult.clipId;
+        scratchEvalInput.mocapPhaseOffset = scratchPoseSearchResult.phaseOffset;
         scratchEvalInput.mocapMetaOut = entityMocapMetas[i];
         evaluateBasketballPose(scratchEvalInput, ent.targetPose);
-        stepRigSprings(ent.springState, ent.targetPose, ent.curPose, springHL, dtSec);
+
+        // 按动作类型定制上下肢分离过渡半衰期 + 角速度限幅，消除对抗/抢断/封盖落地瞬间重心与手臂跳动
+        resolveActionTransitionConfig(
+          entityPoseSearchStates[i].prevAction,
+          ent.action,
+          effScale,
+          scratchTransitionConfig
+        );
+        stepRigSpringsWithTransition(
+          ent.springState,
+          ent.targetPose,
+          ent.curPose,
+          scratchTransitionConfig,
+          dtSec
+        );
         applyPoseToRig(ent.rig, ent.curPose);
 
         ent.root.position.set(ent.pos.x, 0, ent.pos.z);
         ent.bodyGroup.position.y = ent.jumpY;
         ent.bodyGroup.rotation.set(0, ent.facingYaw, 0);
-        enforceGroundedFootContact(ent.rig, ent.bodyGroup, ent.jumpY);
+
+        // 真正接入双脚世界空间锁定 + 独立二骨腿部 IK（结合 contactMask 支撑脚锁 + 落地贴地残差校准）
+        scratchFootIKParams.jumpY = ent.jumpY;
+        scratchFootIKParams.speed = curSpd;
+        scratchFootIKParams.stridePhase = ent.stridePhase;
+        scratchFootIKParams.dtSec = isPausedFrozen ? 0 : dtSec;
+        scratchFootIKParams.heightScale = ent.sigProfile.heightScale;
+        scratchFootIKParams.contactMask = entityMocapMetas[i].contactMask;
+        scratchFootIKParams.mocapMatched = entityMocapMetas[i].matched;
+        scratchFootIKParams.action = ent.action;
+        scratchFootIKParams.isPausedFrozen = isPausedFrozen;
+        solveDualFootGroundedLegIK(
+          ent.rig,
+          ent.bodyGroup,
+          entityFootLockStates[i],
+          scratchFootIKParams
+        );
         ent.root.updateMatrixWorld(true);
 
         // 动态接触阴影：离地越高，地面接触阴影越扩散、越柔和（让球员真正踩在木地板上！）
@@ -2028,17 +2124,28 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
             blend = Math.max(blend, 0.78);
           }
         }
-        if (mode === 'none' || blend <= 0.01) continue;
-        if (mode === 'right-ball') {
-          applyTwoBoneArmIK(ent.rig, 'right', ballMesh.position, blend);
-        } else if (mode === 'left-ball') {
-          applyTwoBoneArmIK(ent.rig, 'left', ballMesh.position, blend);
-        } else if (mode === 'both-ball') {
-          applyTwoBoneArmIK(ent.rig, 'left', ballMesh.position, blend);
-          applyTwoBoneArmIK(ent.rig, 'right', ballMesh.position, blend);
-        } else if (mode === 'right-rim') {
-          applyTwoBoneArmIK(ent.rig, 'right', scratchHoopVec, blend);
+        const hyst = entityHandHystStates[ei];
+        if (
+          (mode === 'none' || blend <= 0.01) &&
+          hyst.leftWeight <= 0.008 &&
+          hyst.rightWeight <= 0.008
+        ) {
+          continue;
         }
+        applyBallSurfaceHandIK(
+          ent.rig,
+          hyst,
+          ballMesh.position,
+          scratchHoopVec,
+          ent.facingYaw,
+          mode,
+          blend,
+          isPausedFrozen ? 0 : dtSec,
+          ent.action,
+          ent.actionPhase,
+          bCur.mode,
+          isBallFlightLocked
+        );
       }
 
       // 6. 精确触发 24Hz 权威离散事件（吹哨/一罚/晃倒/命中/字幕/特效 —— 仅播放态触发，暂停预览严禁提前吹哨或剧透！）
@@ -2160,7 +2267,11 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       leftHoop.ledStripMat.opacity = !pos.offenseIsHome && ledUrgent ? 0.92 : 0.16;
       rightHoop.ledStripMat.opacity = pos.offenseIsHome && ledUrgent ? 0.92 : 0.16;
 
-      stadium.ledTex.offset.x += fxDt * (crowdBurstEnergy > 0.2 ? 0.24 : 0.11);
+      if (isAuditFrozen) {
+        stadium.ledTex.offset.x = (playbackSec * 0.11) % 1;
+      } else {
+        stadium.ledTex.offset.x += fxDt * (crowdBurstEnergy > 0.2 ? 0.24 : 0.11);
+      }
       crowdBurstEnergy = Math.max(0, crowdBurstEnergy - fxDt * 0.42);
       const momEnergy = canRevealOutcomeFx ? Math.max(0, (Math.abs(ev.momentum ?? 0) - 24) / 76) : 0;
       if (!isPausedFrozen) {

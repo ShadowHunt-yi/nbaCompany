@@ -566,7 +566,7 @@ describe('FM-Standard Unified 24Hz Authoritative Spatial Match Engine (Option A 
       9017
     );
     const cleanSpatial = compileSpatialMatch(sim, 'WAS', resolveRealProfile);
-    expect(auditSpatialMatchTimeline(cleanSpatial).anomalies).toHaveLength(0);
+    expect(auditSpatialMatchTimeline(cleanSpatial).anomalies).toEqual([]);
 
     const brokenCallout = structuredClone(cleanSpatial);
     const twoPtIdx = brokenCallout.syncedSim.events.findIndex(

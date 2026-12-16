@@ -195,6 +195,8 @@ export interface SpatialPlayerKinematicsProfile {
   shotUpperLabelZh: string;
   jumpHeightMeters: number;
   releaseSpeedMult: number;
+  /** 极速出手标签（库里/特雷·杨/利拉德等）：与 releaseSpeedMult 共同缩短 24Hz 权威合球+拔起帧数 */
+  fastRelease?: boolean;
   arcPeakBonus: number;
   backspinRadPerSec: number;
   isSuperstar: boolean;
@@ -637,6 +639,7 @@ export function defaultSpatialProfileResolver(
     shotUpperLabelZh: '90° 标准压腕出手',
     jumpHeightMeters: isBig ? 0.34 : isGuard ? 0.48 : 0.52,
     releaseSpeedMult: isGuard ? 1.08 : 0.98,
+    fastRelease: false,
     arcPeakBonus: 0.28,
     backspinRadPerSec: 15.5,
     isSuperstar: false,
@@ -652,6 +655,38 @@ function clamp(v: number, lo: number, hi: number): number {
 
 function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
+}
+
+/**
+ * 计算 24Hz 权威跳投合球（Dip）+ 拔起（Rise）帧数：
+ * - 让 `releaseSpeedMult` 与 `fastRelease` 真正改变空间引擎的出手节奏，而非仅做姿态标签！
+ * - 库里一段式极速（releaseSpeedMult=1.28, fastRelease=true）→ 3 + 5 = 8 帧（0.333s）
+ * - 常规侧翼（releaseSpeedMult=1.04）→ 5 + 6 = 11 帧（0.458s）
+ * - 杜兰特/科比/诺维茨基二段滞空（releaseSpeedMult=0.88–0.92）→ 5–6 + 8 = 13–14 帧（0.542–0.583s）
+ */
+export function computeJumpShotGatherTicks(
+  releaseSpeedMult: number,
+  fastRelease: boolean | undefined,
+  isFadeaway: boolean
+): { dipTicks: number; riseTicks: number; totalGatherTicks: number; effReleaseSpeed: number } {
+  const effReleaseSpeed = clamp(
+    (Number.isFinite(releaseSpeedMult) && releaseSpeedMult > 0 ? releaseSpeedMult : 1.0) *
+      (fastRelease ? 1.08 : 1.0),
+    0.78,
+    1.42
+  );
+  const dipTicks = isFadeaway
+    ? Math.max(5, Math.round(0.29 / effReleaseSpeed / SPATIAL_DT))
+    : Math.max(3, Math.round(0.20 / effReleaseSpeed / SPATIAL_DT));
+  const riseTicks = isFadeaway
+    ? Math.max(7, Math.round(0.38 / effReleaseSpeed / SPATIAL_DT))
+    : Math.max(5, Math.round(0.28 / effReleaseSpeed / SPATIAL_DT));
+  return {
+    dipTicks,
+    riseTicks,
+    totalGatherTicks: dipTicks + riseTicks,
+    effReleaseSpeed,
+  };
 }
 
 function clampX(x: number): number {
@@ -1064,6 +1099,9 @@ export function compileSpatialMatch(
       contactCooldownRef.val = Math.max(0, contactCooldownRef.val - SPATIAL_DT);
     }
 
+    const preX = allEntities.map((e) => e.x);
+    const preZ = allEntities.map((e) => e.z);
+    const preSpd = allEntities.map((e) => Math.hypot(e.vx, e.vz));
     for (let i = 0; i < allEntities.length; i++) {
       const ent = allEntities[i];
       if (ent.contactTimer > 0) {
@@ -1261,7 +1299,7 @@ export function compileSpatialMatch(
         teamSide: ent.teamSide,
       }));
       const contacts = rapierCourt.detectAndSolveCapsuleContacts(rInputs);
-      const plantedCorrBudget = [0.028, 0.028, 0.028, 0.028, 0.028, 0.028, 0.028, 0.028, 0.028, 0.028];
+      const plantedCorrBudget = [0.016, 0.016, 0.016, 0.016, 0.016, 0.016, 0.016, 0.016, 0.016, 0.016];
       for (const ct of contacts) {
         const entA = allEntities[ct.idxA];
         const entB = allEntities[ct.idxB];
@@ -1273,8 +1311,12 @@ export function compileSpatialMatch(
         const strB = Math.max(0.55, entB.profile.contactStrength);
         const spdA = Math.hypot(entA.vx, entA.vz);
         const spdB = Math.hypot(entB.vx, entB.vz);
-        const plantedA = entA.jumpY <= 0.04 && (spdA < 0.45 || entA.action === 'screen-set');
-        const plantedB = entB.jumpY <= 0.04 && (spdB < 0.45 || entB.action === 'screen-set');
+        const plantedA =
+          entA.jumpY <= 0.04 &&
+          (preSpd[ct.idxA] < 0.65 || spdA < 0.65 || entA.action === 'screen-set');
+        const plantedB =
+          entB.jumpY <= 0.04 &&
+          (preSpd[ct.idxB] < 0.65 || spdB < 0.65 || entB.action === 'screen-set');
         // 双脚扎地静止/掩护球员具备地面静摩擦锚定：优先由高速移动方绕行去穿透，且单帧多接触总位移预算 <= 0.036m 彻底杜绝滑步！
         let wA = lockA ? 0 : lockB ? 1 : strB / (strA + strB);
         let wB = lockB ? 0 : lockA ? 1 : strA / (strA + strB);
@@ -1367,6 +1409,22 @@ export function compileSpatialMatch(
             contactEvent = 'drive-bump';
           }
         }
+      }
+    }
+
+    // 地面静摩擦守恒：若球员在单 24Hz 帧首尾均处于扎地静止态（speed < 0.45 且 jumpY <= 0.04），
+    // 身体对抗反冲的瞬时水平滑移不得超过 0.048m，彻底杜绝静态支撑脚滑步！
+    for (let i = 0; i < allEntities.length; i++) {
+      const ent = allEntities[i];
+      if (r2(ent.jumpY) > 0.04 || r2(preSpd[i]) >= 0.45) continue;
+      if (r2(Math.hypot(ent.vx, ent.vz)) >= 0.45) continue;
+      const dx = ent.x - preX[i];
+      const dz = ent.z - preZ[i];
+      const disp = Math.hypot(dx, dz);
+      if (disp > 0.048) {
+        const s = 0.048 / disp;
+        ent.x = clampX(preX[i] + dx * s);
+        ent.z = clampZ(preZ[i] + dz * s);
       }
     }
 
@@ -4539,7 +4597,12 @@ export function compileSpatialMatch(
           dist2(rimProtector.x, rimProtector.z, actor.x, actor.z) + 1.2
             ? primaryDef
             : rimProtector;
-        const riseTicks = ticksFromSec(0.42, 10);
+        const blkRelSpeed = clamp(
+          (actor.profile.releaseSpeedMult || 1.0) * (actor.profile.fastRelease ? 1.08 : 1.0),
+          0.78,
+          1.42
+        );
+        const riseTicks = ticksFromSec(0.45 / blkRelSpeed, 10);
         for (let k = 0; k < riseTicks; k++) {
           const u = (k + 1) / riseTicks;
           resetTickActions();
@@ -4691,14 +4754,16 @@ export function compileSpatialMatch(
           }
         }
 
-        // 4a. 跳投前半程：
-        // - 翻身后仰（shoot-fadeaway）：专属 2 拍「背身顶防+科比晃肩假动作(0.29s) → 180° 暴力翻身转体+大步后漂腾空(0.38s)」！
-        // - 普通跳投/后撤步：经典 4 段 Dip (0.17s) -> 垂直拔起 Set Point (0.25s)！
+        // 4a. 跳投前半程（由球星真实 releaseSpeedMult 与 fastRelease 驱动 24Hz 权威出手节奏！）：
+        // - 翻身后仰（shoot-fadeaway）：专属 2 拍「背身顶防+晃肩假动作 → 180° 翻身转体+后漂腾空」
+        // - 普通跳投/后撤步：库里极速一段式（8 帧 = 0.333s）vs 标准翼侧（11 帧 = 0.458s）vs 二段滞空（13–14 帧）！
         actor.vx = 0;
         actor.vz = 0;
-        const dipTicks = isFadeaway ? ticksFromSec(0.29, 7) : ticksFromSec(0.17, 4);
-        const riseTicks = isFadeaway ? ticksFromSec(0.38, 9) : ticksFromSec(0.25, 6);
-        const totalGatherTicks = dipTicks + riseTicks;
+        const { dipTicks, riseTicks, totalGatherTicks } = computeJumpShotGatherTicks(
+          actor.profile.releaseSpeedMult,
+          actor.profile.fastRelease,
+          isFadeaway
+        );
         const jumpPeak = isFadeaway
           ? Math.min(0.88, actor.profile.jumpHeightMeters * 1.18)
           : actor.profile.jumpHeightMeters;

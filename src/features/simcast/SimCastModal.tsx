@@ -96,6 +96,7 @@ function resolveSpatialPlayerProfile(
     shotUpperLabelZh: pkg.shotUpper.labelZh,
     jumpHeightMeters: pkg.shotBase.jumpHeightMeters,
     releaseSpeedMult: pkg.shotBase.releaseSpeedMult,
+    fastRelease: sig.fastRelease,
     arcPeakBonus: pkg.shotUpper.arcPeakBonus,
     backspinRadPerSec: pkg.shotUpper.backspinRadPerSec,
     isSuperstar: sig.isSuperstar,

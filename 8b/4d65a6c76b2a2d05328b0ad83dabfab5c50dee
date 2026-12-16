@@ -1,0 +1,16 @@
+src/features/simcast/SimCastCourt3D.tsx
+  h_6984196a933a03 72-93,566-605,1272-1274,1671,1673,1677-1678,1709-1710,1797-1798,1802-1818,1837-1838,1841-1855,1861-1877,2127-2133,2135-2148,2270-2274
+src/features/simcast/biomechanicsIK.ts
+  h_6984196a933a03 1-620
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "8b4d65a6c76b2a2d05328b0ad83dabfab5c50dee",
+  "prompts": {},
+  "humans": {
+    "h_6984196a933a03": {
+      "author": "qiyi <1724747604@qq.com>"
+    }
+  }
+}

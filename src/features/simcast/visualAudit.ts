@@ -167,18 +167,56 @@ export function computePixelLuminanceMetrics(
   };
 }
 
+let cachedReadbackBuf: Uint8Array | null = null;
+const cachedDownsample64x36 = new Uint8Array(64 * 36 * 4);
+
 /**
- * 在当前 RAF 渲染完成后低开销下采样（64×36）读取 WebGL 画布真实像素指标
+ * 在当前 RAF 渲染完成后低开销下采样（64×36）读取 WebGL 画布真实像素指标：
+ * 优先直接走 `gl.readPixels` 读取当前帧缓冲并跨步下采样（规避 SwiftShader 软件 WebGL 下 `drawImage(glCanvas)` 阻塞/黑帧），
+ * 仅在无 WebGL 上下文时回退至 2D `drawImage`。
  */
 export function sampleWebGLCanvasPixelMetrics(
   glCanvas: HTMLCanvasElement,
-  scratchCanvas: HTMLCanvasElement
+  scratchCanvas: HTMLCanvasElement,
+  glContext?: WebGLRenderingContext | WebGL2RenderingContext | null
 ): PixelLuminanceMetrics | null {
   if (typeof document === 'undefined' || glCanvas.width <= 0 || glCanvas.height <= 0) {
     return null;
   }
   const sw = 64;
   const sh = 36;
+
+  // 1. 优先直接 WebGL readPixels（与渲染同步、不依赖浏览器 2D 合成器拷贝）
+  const gl = glContext ?? null;
+  if (gl && gl.drawingBufferWidth > 0 && gl.drawingBufferHeight > 0) {
+    try {
+      const bw = gl.drawingBufferWidth;
+      const bh = gl.drawingBufferHeight;
+      const needed = bw * bh * 4;
+      if (!cachedReadbackBuf || cachedReadbackBuf.length < needed) {
+        cachedReadbackBuf = new Uint8Array(needed);
+      }
+      gl.readPixels(0, 0, bw, bh, gl.RGBA, gl.UNSIGNED_BYTE, cachedReadbackBuf);
+      // WebGL 像素原点在左下角，按 Y 翻转跨步采样至 64×36
+      for (let y = 0; y < sh; y++) {
+        const srcY = Math.max(0, Math.min(bh - 1, bh - 1 - Math.floor(((y + 0.5) * bh) / sh)));
+        const rowOff = srcY * bw;
+        for (let x = 0; x < sw; x++) {
+          const srcX = Math.max(0, Math.min(bw - 1, Math.floor(((x + 0.5) * bw) / sw)));
+          const sIdx = (rowOff + srcX) * 4;
+          const dIdx = (y * sw + x) * 4;
+          cachedDownsample64x36[dIdx] = cachedReadbackBuf[sIdx];
+          cachedDownsample64x36[dIdx + 1] = cachedReadbackBuf[sIdx + 1];
+          cachedDownsample64x36[dIdx + 2] = cachedReadbackBuf[sIdx + 2];
+          cachedDownsample64x36[dIdx + 3] = 255;
+        }
+      }
+      return computePixelLuminanceMetrics(cachedDownsample64x36, sw, sh);
+    } catch {
+      // 回退至 2D drawImage 兜底
+    }
+  }
+
   if (scratchCanvas.width !== sw) scratchCanvas.width = sw;
   if (scratchCanvas.height !== sh) scratchCanvas.height = sh;
   const ctx = scratchCanvas.getContext('2d', { willReadFrequently: true });

@@ -206,6 +206,127 @@ async function computePngDiffInPage(page, baseBuf, curBuf, channelTolerance = 18
   );
 }
 
+/**
+ * 直接基于真实截屏 PNG 缓冲计算像素级亮度/过曝/对比度/饱和度/色偏指标（与 visualAudit.ts 100% 同公式），
+ * 彻底解耦 SwiftShader 软件 WebGL 下对 drawImage(glCanvas) 的依赖！
+ */
+async function computePngPixelMetricsInPage(page, pngBuf) {
+  const b64 = pngBuf.toString('base64');
+  return page.evaluate(async (imgB64) => {
+    const img = await new Promise((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = reject;
+      el.src = `data:image/png;base64,${imgB64}`;
+    });
+    const sw = 64;
+    const sh = 36;
+    const c = document.createElement('canvas');
+    c.width = sw;
+    c.height = sh;
+    const ctx = c.getContext('2d');
+    ctx.drawImage(img, 0, 0, sw, sh);
+    const rgba = ctx.getImageData(0, 0, sw, sh).data;
+
+    const totalPixels = sw * sh;
+    let lumaSum = 0;
+    let overexposedCount = 0;
+    let centerSum = 0;
+    let centerSqSum = 0;
+    let centerCount = 0;
+    let centerR = 0;
+    let centerG = 0;
+    let centerB = 0;
+    let centerSatSum = 0;
+    let bgSum = 0;
+    let bgCount = 0;
+    let bgR = 0;
+    let bgG = 0;
+    let bgB = 0;
+
+    const cxMin = Math.floor(sw * 0.22);
+    const cxMax = Math.ceil(sw * 0.78);
+    const cyMin = Math.floor(sh * 0.2);
+    const cyMax = Math.ceil(sh * 0.82);
+
+    for (let y = 0; y < sh; y++) {
+      const inCy = y >= cyMin && y < cyMax;
+      for (let x = 0; x < sw; x++) {
+        const idx = (y * sw + x) * 4;
+        const r = rgba[idx] ?? 0;
+        const g = rgba[idx + 1] ?? 0;
+        const b = rgba[idx + 2] ?? 0;
+        const luma = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+        lumaSum += luma;
+
+        const maxCh = Math.max(r, g, b);
+        const minCh = Math.min(r, g, b);
+        if (maxCh >= 245 && luma >= 0.92) overexposedCount += 1;
+
+        if (inCy && x >= cxMin && x < cxMax) {
+          centerSum += luma;
+          centerSqSum += luma * luma;
+          centerR += r;
+          centerG += g;
+          centerB += b;
+          centerSatSum += maxCh > 0 ? (maxCh - minCh) / maxCh : 0;
+          centerCount += 1;
+        } else {
+          bgSum += luma;
+          bgR += r;
+          bgG += g;
+          bgB += b;
+          bgCount += 1;
+        }
+      }
+    }
+
+    const avgLuminance = lumaSum / totalPixels;
+    const overexposedPixelPct = (overexposedCount / totalPixels) * 100;
+    const safeCenter = Math.max(1, centerCount);
+    const safeBg = Math.max(1, bgCount);
+    const centerMean = centerSum / safeCenter;
+    const bgMean = bgSum / safeBg;
+    const centerStd = Math.sqrt(Math.max(0, centerSqSum / safeCenter - centerMean * centerMean));
+    const avgCenterR = centerR / safeCenter;
+    const avgCenterG = centerG / safeCenter;
+    const avgCenterB = centerB / safeCenter;
+    const avgBgR = bgR / safeBg;
+    const avgBgG = bgG / safeBg;
+    const avgBgB = bgB / safeBg;
+    const avgSaturation = centerSatSum / safeCenter;
+    const centerRbAvg = Math.max(12, (avgCenterR + avgCenterB) * 0.5);
+    const centerGreenCastRatio = avgCenterG / centerRbAvg;
+    const bgChannelImbalance =
+      (Math.max(avgBgR, avgBgG, avgBgB) - Math.min(avgBgR, avgBgG, avgBgB)) / 255;
+    const separationRatio =
+      (Math.max(centerMean, bgMean) + 0.05) / (Math.min(centerMean, bgMean) + 0.05);
+    const subjectContrastRatio = separationRatio * (1 + centerStd * 1.4);
+
+    const pixelGatePass =
+      avgLuminance >= 0.08 &&
+      avgLuminance <= 0.62 &&
+      overexposedPixelPct <= 4.0 &&
+      subjectContrastRatio >= 1.12 &&
+      avgSaturation >= 0.08 &&
+      avgSaturation <= 0.72 &&
+      centerGreenCastRatio <= 1.28 &&
+      bgChannelImbalance <= 0.28;
+
+    return {
+      avgLuminance: Number(avgLuminance.toFixed(4)),
+      overexposedPixelPct: Number(overexposedPixelPct.toFixed(2)),
+      subjectContrastRatio: Number(subjectContrastRatio.toFixed(3)),
+      avgSaturation: Number(avgSaturation.toFixed(3)),
+      centerGreenCastRatio: Number(centerGreenCastRatio.toFixed(3)),
+      bgChannelImbalance: Number(bgChannelImbalance.toFixed(3)),
+      centerAvgRgb: [Math.round(avgCenterR), Math.round(avgCenterG), Math.round(avgCenterB)],
+      bgAvgRgb: [Math.round(avgBgR), Math.round(avgBgG), Math.round(avgBgB)],
+      pixelGatePass,
+    };
+  }, b64);
+}
+
 async function main() {
   const args = parseArgs(process.argv);
   let chromium;
@@ -267,9 +388,12 @@ async function main() {
 
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
-    await context.addInitScript(() => {
+    await context.addInitScript((isSoftwareGl) => {
       window.__SIMCAST_FIXED_SEED__ = 20261215;
-    });
+      if (isSoftwareGl) {
+        window.__SIMCAST_AUDIT_EXTERNAL_PIXELS__ = true;
+      }
+    }, args.ciSoftwareGl);
     page = await context.newPage();
 
     page.on('console', (msg) => {
@@ -312,10 +436,12 @@ async function main() {
     await launchSimBtn.click();
 
     await page.waitForFunction(
-      () =>
+      (isSoftwareGl) =>
         Boolean(window.__SIMCAST_AUDIT_CONTROL__) &&
-        Boolean(window.__SIMCAST_VISUAL_AUDIT__?.pixelMetrics),
-      { timeout: 60000 }
+        Boolean(window.__SIMCAST_VISUAL_AUDIT__) &&
+        (isSoftwareGl || Boolean(window.__SIMCAST_VISUAL_AUDIT__?.pixelMetrics)),
+      args.ciSoftwareGl,
+      { timeout: args.ciSoftwareGl ? 90000 : 60000 }
     );
 
     // 3. 切入影院模式并采集实时帧率样本（非软渲染环境等待越过 1.5s 预热期）
@@ -361,18 +487,18 @@ async function main() {
           window.__SIMCAST_AUDIT_CONTROL__?.setCameraMode(c);
         }, cam);
         await page.waitForFunction(
-          ({ expectedTier, expectedCam }) => {
+          ({ expectedTier, expectedCam, isSoftwareGl }) => {
             const a = window.__SIMCAST_VISUAL_AUDIT__;
             return (
               a &&
               a.qualityTier === expectedTier &&
               a.cameraMode === expectedCam &&
               a.canvasCssWidth >= 1180 &&
-              Boolean(a.pixelMetrics)
+              (isSoftwareGl || Boolean(a.pixelMetrics))
             );
           },
-          { expectedTier: tier, expectedCam: cam },
-          { timeout: 30000 }
+          { expectedTier: tier, expectedCam: cam, isSoftwareGl: args.ciSoftwareGl },
+          { timeout: args.ciSoftwareGl ? 45000 : 30000 }
         );
         await page.waitForTimeout(args.ciSoftwareGl ? 150 : 220);
 
@@ -383,6 +509,11 @@ async function main() {
         const baselinePath = path.join(args.baselines, shotFile);
 
         const curBuf = await stageLoc.screenshot({ path: shotPath });
+        // 软件 WebGL 模式下直接从真实截屏 PNG 计算像素指标，彻底规避 SwiftShader 下 WebGL->2D 回读超时与黑帧！
+        const resolvedPixelMetrics =
+          args.ciSoftwareGl || !snap?.pixelMetrics
+            ? await computePngPixelMetricsInPage(page, curBuf)
+            : snap.pixelMetrics;
         let diffPct = null;
         let diffPath = null;
 
@@ -422,7 +553,7 @@ async function main() {
         if (snap.drawCalls > dcLimit) {
           failures.push(`${tier}/${cam}: drawCalls=${snap.drawCalls} exceeds budget ${dcLimit}`);
         }
-        const pm = snap.pixelMetrics;
+        const pm = resolvedPixelMetrics;
         if (!pm || !pm.pixelGatePass) {
           failures.push(
             `${tier}/${cam}: pixelGatePass=false (luma=${pm?.avgLuminance}, overexp=${pm?.overexposedPixelPct}%, contrast=${pm?.subjectContrastRatio}, sat=${pm?.avgSaturation}, greenCast=${pm?.centerGreenCastRatio}, bgImb=${pm?.bgChannelImbalance})`
@@ -451,7 +582,7 @@ async function main() {
           baseline: baselinePath,
           diffImage: diffPath,
           diffPct,
-          audit: snap,
+          audit: { ...snap, pixelMetrics: resolvedPixelMetrics },
         });
       }
     }

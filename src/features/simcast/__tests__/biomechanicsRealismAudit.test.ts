@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import { createInitialLeagueState } from '@/data/initialLeague';
 import { simulateFullGame } from '@/engine/simEngine';
@@ -14,6 +14,7 @@ import {
   computeBallSurfaceHandTarget,
   createDualFootLockState,
   createHandContactHysteresisState,
+  getPalmWorldNormal,
   solveDualFootGroundedLegIK,
   stepHandContactHysteresis,
 } from '../biomechanicsIK';
@@ -22,6 +23,9 @@ import {
   auditPoseAnatomyBounds,
   clearMocapRegistryForTest,
   createMocapSampleMeta,
+  getActionMocapProvenance,
+  getMocapRuntimeStatus,
+  loadMocapLibraries,
   registerMocapLibrary,
   resolveMocapClipForAction,
   resolveSignatureShotClipId,
@@ -29,6 +33,7 @@ import {
 } from '../mocapClipRuntime';
 import { BALL_RADIUS } from '../motionPackages';
 import {
+  FULL_BODY_MATCH_KEYS,
   createPoseSearchState,
   evaluateContinuousPoseSearch,
   resolveActionTransitionConfig,
@@ -36,6 +41,12 @@ import {
   type ActionTransitionConfig,
   type PoseSearchResult,
 } from '../poseSearch';
+import {
+  createRigQuatSpringState,
+  snapRigQuatSpringState,
+  stepAndApplyQuaternionInertializedRig,
+  stepQuaternionSpring,
+} from '../quaternionInertialization';
 import {
   POSE_KEYS,
   applyPoseToRig,
@@ -269,12 +280,22 @@ describe('Biomechanics & Kinematics Realism Audit (Foot Lock, Surface Hand IK, S
 
     const distL = handL.distanceTo(ballPos);
     const distR = handR.distanceTo(ballPos);
-    // 绝不穿入球心，且紧贴半径 0.19m 篮球外表面（容差 <= 0.065m）
-    expect(distL).toBeGreaterThanOrEqual(0.13);
-    expect(distR).toBeGreaterThanOrEqual(0.13);
-    expect(Math.abs(distL - BALL_RADIUS)).toBeLessThanOrEqual(0.065);
-    expect(Math.abs(distR - BALL_RADIUS)).toBeLessThanOrEqual(0.065);
-    expect(handL.distanceTo(handR)).toBeGreaterThanOrEqual(0.22);
+    // 严格收紧门禁：左右掌心均绝不穿入篮球内部（>= BALL_RADIUS = 0.19m），且贴合目标球面半径（误差 <= 3.2cm）！
+    expect(distL).toBeGreaterThanOrEqual(BALL_RADIUS);
+    expect(distR).toBeGreaterThanOrEqual(BALL_RADIUS);
+    expect(Math.abs(distL - BALL_SURFACE_CONTACT_RADIUS)).toBeLessThanOrEqual(0.032);
+    expect(Math.abs(distR - BALL_SURFACE_CONTACT_RADIUS)).toBeLessThanOrEqual(0.032);
+    expect(handL.distanceTo(handR)).toBeGreaterThanOrEqual(0.24);
+
+    // 验证手腕/前臂朝向求解：左右掌心内法线必须真正朝向球心（dot >= 0.55），而非背对球面
+    const palmNormL = new THREE.Vector3();
+    const palmNormR = new THREE.Vector3();
+    getPalmWorldNormal(rig, 'left', palmNormL);
+    getPalmWorldNormal(rig, 'right', palmNormR);
+    const toBallL = ballPos.clone().sub(handL).normalize();
+    const toBallR = ballPos.clone().sub(handR).normalize();
+    expect(palmNormL.dot(toBallL)).toBeGreaterThanOrEqual(0.55);
+    expect(palmNormR.dot(toBallR)).toBeGreaterThanOrEqual(0.55);
 
     // 4. 接触迟滞校验：1 帧偶发脱靶不瞬时归零，进入球飞行态后立刻释放不隔空粘球
     const stepOut = { leftWeight: 0, rightWeight: 0 };
@@ -473,15 +494,20 @@ describe('Biomechanics & Kinematics Realism Audit (Foot Lock, Surface Hand IK, S
       phaseOffset: 0,
       actionChanged: false,
       clipSwitched: false,
+      matchedCrossAction: false,
     };
+    expect(FULL_BODY_MATCH_KEYS.length).toBe(16);
     const curPose = createZeroPose();
+    const searchSpring = createRigSpringState();
+    snapRigSpringState(searchSpring, curPose);
 
-    // 1. 连续特征搜索随横向变向方向自动择优切片（左移偏 left，右移偏 right）
+    // 1. 连续特征搜索随横向变向方向与角速度自动择优切片
     evaluateContinuousPoseSearch(
       searchState,
       {
         action: 'dribble-crossover',
         curPose,
+        springState: searchSpring,
         speed: 4.6,
         velLocalFwd: 2.0,
         velLocalLat: -2.6,
@@ -575,5 +601,93 @@ describe('Biomechanics & Kinematics Realism Audit (Foot Lock, Surface Hand IK, S
 
     // 所有动作切换过程的最大关节角速度严格受限（<= 17.5 rad/s，杜绝 1 帧突跳与爆帧抖动！）
     expect(peakAngularRate).toBeLessThanOrEqual(17.5);
+  });
+
+  it('uses SO(3) quaternion shortest-arc inertialization on ball joints and reports truthful mocap provenance & fallback status', async () => {
+    // 1. 验证 SO(3) 四元数弹簧在大转肩/180° 翻身下沿最短测地弧平滑收敛，角速度受限且无万向翻转
+    const qStart = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.2, 0.1, 0.15, 'XYZ'));
+    const qTarget = new THREE.Quaternion().setFromEuler(new THREE.Euler(-2.45, -0.55, 0.45, 'XYZ'));
+    // 故意取反号等价四元数 -qTarget 测试半球规范化（必须沿最短弧，而非绕 300° 远路！）
+    const qTargetNeg = qTarget.clone();
+    qTargetNeg.set(-qTarget.x, -qTarget.y, -qTarget.z, -qTarget.w);
+
+    const joint = { q: qStart.clone(), w: new THREE.Vector3() };
+    const dt = 1 / 60;
+    const initAngle = qStart.angleTo(qTarget);
+    let prevAngle = initAngle;
+    let maxStepAngle = 0;
+
+    for (let f = 0; f < 45; f++) {
+      const prevQ = joint.q.clone();
+      stepQuaternionSpring(joint, qTargetNeg, 0.04, dt, 14.0);
+      const stepAngle = prevQ.angleTo(joint.q);
+      if (stepAngle > maxStepAngle) maxStepAngle = stepAngle;
+      expect(joint.w.length()).toBeLessThanOrEqual(14.01);
+      const curAngle = joint.q.angleTo(qTarget);
+      // 最短弧单调逼近目标（允许微小数值容差）
+      expect(curAngle).toBeLessThanOrEqual(prevAngle + 1e-4);
+      prevAngle = curAngle;
+    }
+    expect(joint.q.angleTo(qTarget)).toBeLessThan(0.05);
+    expect(maxStepAngle / dt).toBeLessThanOrEqual(14.5);
+
+    // 2. 完整骨骼混合四元数惯性化步进无 NaN 且保持单位四元数
+    const sharedGeos = createSharedRigGeometries();
+    const rig = buildArticulatedRig(
+      sharedGeos,
+      'home',
+      0,
+      new THREE.Color('#1d428a'),
+      new THREE.Color('#ffc72c'),
+      0xdcb995
+    );
+    const eulerState = createRigSpringState();
+    const quatState = createRigQuatSpringState();
+    const livePose = createZeroPose();
+    const targetPose = createZeroPose();
+    snapRigSpringState(eulerState, livePose);
+    snapRigQuatSpringState(quatState, livePose);
+    evaluateBasketballPose(
+      {
+        action: 'shoot-fadeaway',
+        phase: 0.55,
+        speed: 1.5,
+        stridePhase: 0.4,
+        nowSec: 1.2,
+        dribblePhase: 0,
+        jumpY: 0.48,
+        slotIndex: 0,
+      },
+      targetPose
+    );
+    const cfg: ActionTransitionConfig = {
+      upperHalfLife: 0.036,
+      lowerHalfLife: 0.048,
+      maxAngularVel: 15.0,
+      maxLinearVel: 2.6,
+    };
+    for (let f = 0; f < 20; f++) {
+      stepAndApplyQuaternionInertializedRig(rig, eulerState, quatState, targetPose, livePose, cfg, dt);
+      expect(Math.abs(rig.rightShoulderPivot.quaternion.length() - 1)).toBeLessThan(1e-4);
+      expect(Math.abs(rig.chestPivot.quaternion.length() - 1)).toBeLessThan(1e-4);
+    }
+    disposeSharedRigGeometries(sharedGeos);
+
+    // 3. 诚实区分原生光学动捕 vs 程序化+借用残差 vs 纯程序化，以及加载失败时绝不展示 ready/PROPLAY！
+    expect(getActionMocapProvenance('shoot-jumper')).toBe('native-mocap');
+    expect(getActionMocapProvenance('dribble-crossover')).toBe('native-mocap');
+    expect(getActionMocapProvenance('dunk-windmill')).toBe('procedural-plus-residual');
+    expect(getActionMocapProvenance('post-backdown')).toBe('procedural-plus-residual');
+    expect(getActionMocapProvenance('foul-call')).toBe('procedural-only');
+
+    clearMocapRegistryForTest();
+    expect(getMocapRuntimeStatus()).toBe('loading');
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')));
+    await loadMocapLibraries('/');
+    expect(getMocapRuntimeStatus()).toBe('procedural-fallback');
+    vi.unstubAllGlobals();
+
+    registerMocapLibrary(rokokoClipsJson as unknown as CompiledMocapLibrary);
+    expect(getMocapRuntimeStatus()).toBe('ready');
   });
 });

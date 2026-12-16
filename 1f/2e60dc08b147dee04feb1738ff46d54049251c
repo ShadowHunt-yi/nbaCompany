@@ -1,0 +1,18 @@
+src/features/simcast/mocapClipRuntime.ts
+  h_6984196a933a03 10,26-31,213-216,229-233,260-264,270-314,358-362,368-372,536-569,616-647,680-683,773-788
+src/features/simcast/poseSearch.ts
+  h_6984196a933a03 1-415
+src/features/simcast/proceduralAnimEngine.ts
+  h_6984196a933a03 57,2702-2710,2732,2734
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "1f2e60dc08b147dee04feb1738ff46d54049251c",
+  "prompts": {},
+  "humans": {
+    "h_6984196a933a03": {
+      "author": "qiyi <1724747604@qq.com>"
+    }
+  }
+}

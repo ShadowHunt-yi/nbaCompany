@@ -54,6 +54,7 @@ import {
   SHARED_MOCAP_POSE_BUF,
   blendMocapOntoRigPose,
   resolveMocapClipForAction,
+  resolveSignatureShotClipId,
   sampleCompiledMocapClip,
   type MocapSampleMeta,
 } from './mocapClipRuntime';
@@ -2698,7 +2699,15 @@ export function evaluateBasketballPose(inp: ActionEvalInput, out: RigPose): void
   metaOut.source = null;
   metaOut.contactMask = 0;
   metaOut.hasBallLocal = false;
-  const resolvedMocap = resolveMocapClipForAction(action, inp.mocapClipId, slotIndex);
+  const isSignatureJumpShot =
+    action === 'shoot-jumper' || action === 'shoot-stepback' || action === 'shoot-fadeaway';
+  const preferredShotClip =
+    !inp.mocapClipId && isSignatureJumpShot ? resolveSignatureShotClipId(motionPkg) : undefined;
+  const resolvedMocap = resolveMocapClipForAction(
+    action,
+    inp.mocapClipId ?? preferredShotClip,
+    slotIndex
+  );
   if (resolvedMocap) {
     const { clip, blendWeight, mask } = resolvedMocap;
     const phaseOff = THREE.MathUtils.clamp(inp.mocapPhaseOffset ?? 0, 0, 0.25);
@@ -2720,9 +2729,9 @@ export function evaluateBasketballPose(inp: ActionEvalInput, out: RigPose): void
     }
     sampleCompiledMocapClip(clip, mocapT, SHARED_MOCAP_POSE_BUF, metaOut);
     metaOut.mask = mask;
-    // 球星投篮速度与起身高度保持风格辨识度：微调动捕混合权重
+    // 球星签名动作优先：当存在 motionPkg 且走 residual-signature 残差模式时全额叠加有机微律动、绝不压平球星轮廓
     const effectiveWeight =
-      motionPkg && (action === 'shoot-jumper' || action === 'shoot-stepback' || action === 'shoot-fadeaway')
+      motionPkg && isSignatureJumpShot && mask !== 'residual-signature'
         ? blendWeight * 0.88
         : blendWeight;
     blendMocapOntoRigPose(

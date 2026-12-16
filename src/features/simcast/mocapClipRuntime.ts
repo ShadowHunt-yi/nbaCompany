@@ -7,6 +7,7 @@ import {
   type PoseAnatomyViolation,
   type RigPose,
 } from './rigPoseTypes';
+import type { PlayerMotionPackage } from './motionPackages';
 
 export { POSE_ANATOMY_LIMITS, auditPoseAnatomyBounds, type PoseAnatomyViolation };
 
@@ -22,7 +23,12 @@ export { POSE_ANATOMY_LIMITS, auditPoseAnatomyBounds, type PoseAnatomyViolation 
 
 export type MocapSourceTag = 'skillmimic-ballplay-m' | 'rokoko-fbx';
 
-export type MocapBodyMask = 'full' | 'upper-only' | 'lower-only' | 'additive-upper';
+export type MocapBodyMask =
+  | 'full'
+  | 'upper-only'
+  | 'lower-only'
+  | 'additive-upper'
+  | 'residual-signature';
 
 /** 6 边接触图位掩码（融合 SkillMimic Contact Graph 与 Foot-Lock 锁地信号） */
 export const CONTACT_BIT = {
@@ -204,9 +210,10 @@ const ACTION_MOCAP_BINDINGS: Partial<Record<BasketballAction, ActionMocapBinding
     maskOverride: 'upper-only',
   },
   'shoot-jumper': {
-    clipIds: ['sm_jump_shot', 'sm_jump_shot_high'],
-    blendWeight: 0.76,
-    maskOverride: 'full',
+    // 球星签名投篮包优先：保留 shotBase/shotUpper 主姿态，以 residual-signature 残差叠加共享动捕有机律动，杜绝压平库里/杜兰特差异！
+    clipIds: ['sm_jump_shot', 'sm_jump_shot_high', 'sm_set_shot'],
+    blendWeight: 0.56,
+    maskOverride: 'residual-signature',
   },
   'shoot-stepback': {
     clipIds: ['sm_jump_shot_high', 'sm_jump_shot'],
@@ -217,6 +224,11 @@ const ACTION_MOCAP_BINDINGS: Partial<Record<BasketballAction, ActionMocapBinding
     // 保留 180° 翻身背打与 43° 夸张后仰剪影，仅叠加 18% 轻量上肢动捕微律动，杜绝直立跳投切片把后仰拉直！
     clipIds: ['sm_jump_shot_high', 'sm_jump_shot'],
     blendWeight: 0.18,
+    maskOverride: 'additive-upper',
+  },
+  'shoot-floater': {
+    clipIds: ['sm_layup_right', 'sm_jump_shot'],
+    blendWeight: 0.24,
     maskOverride: 'additive-upper',
   },
   'shoot-hook': {
@@ -245,10 +257,60 @@ const ACTION_MOCAP_BINDINGS: Partial<Record<BasketballAction, ActionMocapBinding
     blendWeight: 0.42,
     maskOverride: 'additive-upper',
   },
+  'rebound-boxout': {
+    clipIds: ['rk_contact_screen_01', 'rk_idle_ready'],
+    blendWeight: 0.28,
+    maskOverride: 'additive-upper',
+  },
   'rebound-snatch': {
     clipIds: ['sm_rebound_pickup', 'rk_jump_vertical'],
     blendWeight: 0.64,
     maskOverride: 'full',
+  },
+  'rebound-chin': {
+    clipIds: ['sm_rebound_pickup', 'rk_idle_athletic'],
+    blendWeight: 0.24,
+    maskOverride: 'additive-upper',
+  },
+  'dunk-tomahawk': {
+    clipIds: ['rk_jump_vertical', 'sm_layup_right'],
+    blendWeight: 0.24,
+    maskOverride: 'additive-upper',
+  },
+  'dunk-twohand': {
+    clipIds: ['rk_jump_vertical', 'sm_rebound_pickup'],
+    blendWeight: 0.24,
+    maskOverride: 'additive-upper',
+  },
+  'dunk-windmill': {
+    clipIds: ['rk_jump_vertical', 'sm_layup_turnaround'],
+    blendWeight: 0.22,
+    maskOverride: 'additive-upper',
+  },
+  'post-backdown': {
+    clipIds: ['rk_contact_screen_01', 'rk_turn_pivot'],
+    blendWeight: 0.26,
+    maskOverride: 'additive-upper',
+  },
+  'post-defend': {
+    clipIds: ['rk_contact_screen_02', 'rk_idle_ready'],
+    blendWeight: 0.28,
+    maskOverride: 'additive-upper',
+  },
+  'rim-contact-finish': {
+    clipIds: ['sm_layup_right', 'rk_contact_screen_02'],
+    blendWeight: 0.24,
+    maskOverride: 'additive-upper',
+  },
+  'contact-bump-off': {
+    clipIds: ['rk_contact_screen_01', 'rk_lateral_cut'],
+    blendWeight: 0.26,
+    maskOverride: 'additive-upper',
+  },
+  'screen-set': {
+    clipIds: ['rk_idle_ready', 'rk_contact_screen_02'],
+    blendWeight: 0.22,
+    maskOverride: 'additive-upper',
   },
 
   // === Rokoko FBX 精选通用运动 / 对抗 / 长传 / 庆祝动捕 ===
@@ -293,10 +355,20 @@ const ACTION_MOCAP_BINDINGS: Partial<Record<BasketballAction, ActionMocapBinding
     blendWeight: 0.52,
     maskOverride: 'upper-only',
   },
+  'block-load': {
+    clipIds: ['rk_idle_ready', 'rk_jump_vertical'],
+    blendWeight: 0.26,
+    maskOverride: 'additive-upper',
+  },
   'block-swat': {
     clipIds: ['rk_jump_vertical'],
     blendWeight: 0.38,
     maskOverride: 'lower-only',
+  },
+  'block-land': {
+    clipIds: ['rk_jump_vertical', 'rk_idle_athletic'],
+    blendWeight: 0.30,
+    maskOverride: 'additive-upper',
   },
   celebrate: {
     clipIds: ['rk_celebrate_score', 'rk_celebrate_jump'],
@@ -461,6 +533,40 @@ export function loadMocapLibraries(
   return pending;
 }
 
+const EMPTY_BINDINGS: readonly ResolvedMocapBinding[] = Object.freeze([]);
+
+/** 获取动作全部候选动捕切片（供连续姿态搜索 `poseSearch.ts` 零分配评分使用） */
+export function getMocapBindingsForAction(
+  action: BasketballAction
+): readonly ResolvedMocapBinding[] {
+  return resolvedBindingsCache.get(action) ?? EMPTY_BINDINGS;
+}
+
+/**
+ * 球星投篮包专属动捕切片选择：
+ * 按 `shotBase` / `shotUpper` 映射至对应出手高度与节奏的原语切片，再以残差模式叠加有机微运动，
+ * 让库里一段式极速推射与杜兰特/科比高位二段狙击各走专属切片且不被共享均值压平。
+ */
+export function resolveSignatureShotClipId(
+  motionPkg?: PlayerMotionPackage
+): string | undefined {
+  if (!motionPkg) return undefined;
+  const baseId = motionPkg.shotBase.id;
+  const upperId = motionPkg.shotUpper.id;
+  if (baseId === 'set-grounded') {
+    return 'sm_set_shot';
+  }
+  if (
+    baseId === 'high-apex-two-motion' ||
+    baseId === 'one-leg-flamingo' ||
+    upperId === 'high-overhead-sniper' ||
+    upperId === 'fade-high-follow'
+  ) {
+    return 'sm_jump_shot_high';
+  }
+  return 'sm_jump_shot';
+}
+
 /** O(1) 零 GC 动作路由查找 */
 export function resolveMocapClipForAction(
   action: BasketballAction,
@@ -507,6 +613,38 @@ export function createMocapSampleMeta(): MocapSampleMeta {
   };
 }
 
+/** 复用 Frame-0 中性参考姿态（供 residual-signature 残差叠加使用，零堆分配） */
+export const SHARED_MOCAP_NEUTRAL_BUF: RigPose = createZeroPose();
+
+const RESIDUAL_SIGNATURE_PRESERVE_KEYS: ReadonlyArray<keyof RigPose> = [
+  'rShoulderX',
+  'rShoulderZ',
+  'rElbowX',
+  'rWristX',
+  'rWristZ',
+  'lShoulderX',
+  'lElbowX',
+  'lHipX',
+  'rHipX',
+  'lKneeX',
+  'rKneeX',
+  'pelvisPitch',
+];
+
+const RESIDUAL_SIGNATURE_ORGANIC_KEYS: ReadonlyArray<keyof RigPose> = [
+  'pelvisY',
+  'pelvisRoll',
+  'spinePitch',
+  'spineYaw',
+  'spineRoll',
+  'chestYaw',
+  'chestRoll',
+  'lClavicleZ',
+  'rClavicleZ',
+  'lAnkleX',
+  'rAnkleX',
+];
+
 /** 采样定点压缩动捕切片至复用 `RigPose`，带 NaN 防御、无缝闭环插值与解剖边界硬钳位（零堆分配） */
 export function sampleCompiledMocapClip(
   clip: CompiledMocapClip,
@@ -539,6 +677,10 @@ export function sampleCompiledMocapClip(
     const val = v0 + (v1 - v0) * u;
     const [minV, maxV] = POSE_ANATOMY_LIMITS[key];
     outPose[key] = Number.isFinite(val) ? clamp(val, minV, maxV) : 0;
+    const neutralVal = q[i] * 0.001;
+    SHARED_MOCAP_NEUTRAL_BUF[key] = Number.isFinite(neutralVal)
+      ? clamp(neutralVal, minV, maxV)
+      : 0;
   }
 
   if (outMeta) {
@@ -627,6 +769,22 @@ export function blendMocapOntoRigPose(
       if (k === 'pelvisYaw' && preserveFullSpinYaw) continue;
       const [minV, maxV] = POSE_ANATOMY_LIMITS[k];
       basePose[k] = clamp(basePose[k] + (mocapPose[k] - basePose[k]) * w, minV, maxV);
+    }
+  } else if (mask === 'residual-signature') {
+    // 球星签名动作优先残差叠加：保留 100% 程序化球星出手轮廓，仅叠加相对 Frame-0 的动捕有机时序残差！
+    const sigW = w * 0.14;
+    for (let i = 0; i < RESIDUAL_SIGNATURE_PRESERVE_KEYS.length; i++) {
+      const k = RESIDUAL_SIGNATURE_PRESERVE_KEYS[i];
+      const delta = mocapPose[k] - SHARED_MOCAP_NEUTRAL_BUF[k];
+      const [minV, maxV] = POSE_ANATOMY_LIMITS[k];
+      basePose[k] = clamp(basePose[k] + delta * sigW, minV, maxV);
+    }
+    const orgW = w * 0.42;
+    for (let i = 0; i < RESIDUAL_SIGNATURE_ORGANIC_KEYS.length; i++) {
+      const k = RESIDUAL_SIGNATURE_ORGANIC_KEYS[i];
+      const delta = mocapPose[k] - SHARED_MOCAP_NEUTRAL_BUF[k];
+      const [minV, maxV] = POSE_ANATOMY_LIMITS[k];
+      basePose[k] = clamp(basePose[k] + delta * orgW, minV, maxV);
     }
   } else {
     // additive-upper：仅叠加相对 Frame-0 中性姿态的微律动（防止与跑动/滑步程序化前倾叠加出驼背）

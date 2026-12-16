@@ -1,0 +1,14 @@
+src/features/simcast/__tests__/biomechanicsRealismAudit.test.ts
+  h_6984196a933a03 1-579
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "f9731f1c7447c1407ea402fa9f410425c27cb72b",
+  "prompts": {},
+  "humans": {
+    "h_6984196a933a03": {
+      "author": "qiyi <1724747604@qq.com>"
+    }
+  }
+}

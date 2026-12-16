@@ -66,7 +66,10 @@ import {
 import {
   CONTACT_BIT,
   createMocapSampleMeta,
+  getMocapRuntimeStatus,
   loadMocapLibraries,
+  subscribeMocapRuntimeStatus,
+  type MocapRuntimeStatus,
   type MocapSampleMeta,
 } from './mocapClipRuntime';
 import {
@@ -85,12 +88,17 @@ import {
   evaluateContinuousPoseSearch,
   resetPoseSearchState,
   resolveActionTransitionConfig,
-  stepRigSpringsWithTransition,
   type ActionTransitionConfig,
   type PoseSearchQuery,
   type PoseSearchResult,
   type PoseSearchState,
 } from './poseSearch';
+import {
+  createRigQuatSpringState,
+  snapRigQuatSpringState,
+  stepAndApplyQuaternionInertializedRig,
+  type RigQuatSpringState,
+} from './quaternionInertialization';
 import {
   resolvePlayerMotionPackage,
   resolveSignatureProfile,
@@ -294,7 +302,13 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
   const [callout, setCallout] = useState<BroadcastCallout | null>(null);
   const [liveBeatLabel, setLiveBeatLabel] = useState<string | null>(null);
   const [motionHudLabel, setMotionHudLabel] = useState<string | null>(null);
+  const [mocapStatus, setMocapStatus] = useState<MocapRuntimeStatus>(() => getMocapRuntimeStatus());
   const [activeReplayCut, setActiveReplayCut] = useState<ReplayCameraCut | null>(null);
+
+  useEffect(() => {
+    setMocapStatus(getMocapRuntimeStatus());
+    return subscribeMocapRuntimeStatus(setMocapStatus);
+  }, []);
 
   const prevCycleSigRef = useRef(cameraCycleSignal);
   useEffect(() => {
@@ -568,9 +582,13 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       createHandContactHysteresisState()
     );
     const entityPoseSearchStates: PoseSearchState[] = allEntities.map(() => createPoseSearchState());
+    const entityQuatSpringStates: RigQuatSpringState[] = allEntities.map(() =>
+      createRigQuatSpringState()
+    );
     const scratchPoseSearchQuery: PoseSearchQuery = {
       action: 'idle',
       curPose: allEntities[0].curPose,
+      springState: allEntities[0].springState,
       speed: 0,
       velLocalFwd: 0,
       velLocalLat: 0,
@@ -585,6 +603,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       phaseOffset: 0,
       actionChanged: false,
       clipSwitched: false,
+      matchedCrossAction: false,
     };
     const scratchTransitionConfig: ActionTransitionConfig = {
       upperHalfLife: 0.044,
@@ -1338,6 +1357,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           ent.stridePhase = snap.stridePhase;
           ent.dribblePhase = snap.dribblePhase;
           snapRigSpringState(ent.springState, ent.curPose);
+          snapRigQuatSpringState(entityQuatSpringStates[i], ent.curPose);
           ent.root.position.set(ent.pos.x, 0, ent.pos.z);
         }
       }
@@ -1801,6 +1821,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
             : undefined;
         scratchPoseSearchQuery.action = ent.action;
         scratchPoseSearchQuery.curPose = ent.curPose;
+        scratchPoseSearchQuery.springState = ent.springState;
         scratchPoseSearchQuery.speed = curSpd;
         scratchPoseSearchQuery.velLocalFwd = velLocalFwd;
         scratchPoseSearchQuery.velLocalLat = velLocalLat;
@@ -1839,21 +1860,22 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         scratchEvalInput.mocapMetaOut = entityMocapMetas[i];
         evaluateBasketballPose(scratchEvalInput, ent.targetPose);
 
-        // 按动作类型定制上下肢分离过渡半衰期 + 角速度限幅，消除对抗/抢断/封盖落地瞬间重心与手臂跳动
+        // 按动作类型定制上下肢分离过渡半衰期 + SO(3) 球关节四元数惯性化与角速度限幅
         resolveActionTransitionConfig(
           entityPoseSearchStates[i].prevAction,
           ent.action,
           effScale,
           scratchTransitionConfig
         );
-        stepRigSpringsWithTransition(
+        stepAndApplyQuaternionInertializedRig(
+          ent.rig,
           ent.springState,
+          entityQuatSpringStates[i],
           ent.targetPose,
           ent.curPose,
           scratchTransitionConfig,
           dtSec
         );
-        applyPoseToRig(ent.rig, ent.curPose);
 
         ent.root.position.set(ent.pos.x, 0, ent.pos.z);
         ent.bodyGroup.position.y = ent.jumpY;
@@ -2515,15 +2537,25 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         }
       }
 
-      // 每 ~45 帧（或在首帧/审计控制变更后立即下一帧）在渲染刚结束时下采样 64×36 像素，审计亮度、过曝、对比度与色彩偏移
+      // 每 ~45 帧（或在首帧/审计控制变更后立即下一帧）在渲染刚结束时通过 gl.readPixels 下采样 64×36 像素；
+      // 当外部审计脚本声明 `__SIMCAST_AUDIT_EXTERNAL_PIXELS__`（如 CI SwiftShader 软渲染模式由 PNG 截屏侧直接分析）时跳过帧内回读，避免软件管线阻塞！
+      const skipInRafPixelReadback = Boolean(
+        typeof window !== 'undefined' &&
+          (window as unknown as { __SIMCAST_AUDIT_EXTERNAL_PIXELS__?: boolean })
+            .__SIMCAST_AUDIT_EXTERNAL_PIXELS__
+      );
       const needImmediateAudit = dirtyAuditSample && frameParity >= 2;
-      if ((needImmediateAudit || frameParity % 45 === 2) && !document.hidden) {
-        latestPixelMetrics = sampleWebGLCanvasPixelMetrics(renderer.domElement, pixelScratchCanvas);
+      if (!skipInRafPixelReadback && (needImmediateAudit || frameParity % 45 === 2) && !document.hidden) {
+        latestPixelMetrics = sampleWebGLCanvasPixelMetrics(
+          renderer.domElement,
+          pixelScratchCanvas,
+          renderer.getContext()
+        );
       }
 
       const publishStride = auditFreezeSecRef.current !== null ? 5 : 15;
       if (needImmediateAudit || frameParity % publishStride === 0) {
-        if (needImmediateAudit && latestPixelMetrics) {
+        if (needImmediateAudit && (latestPixelMetrics || skipInRafPixelReadback)) {
           dirtyAuditSample = false;
         }
         const framing = evaluateFocusScreenFraming(
@@ -3000,11 +3032,17 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         </div>
       )}
 
-      {/* 右下角：ProPLAY 遥测标签（仅常规工作台模式显示，影院/特写模式淡出让位给画面） */}
+      {/* 右下角：动捕状态与动作遥测标签（仅动捕真正就绪时展示 PROPLAY，加载中/失败降级诚实区分） */}
       {motionHudLabel && !cleanBroadcastHud && (
-        <div className="absolute bottom-2.5 right-3 pointer-events-none max-w-[42%]">
+        <div className="absolute bottom-2.5 right-3 pointer-events-none max-w-[44%]">
           <div className="px-2 py-0.5 rounded bg-[#070A12]/76 border border-white/12 text-[10px] font-mono-code text-[#CBD5E1] truncate backdrop-blur-md">
-            <span className="text-[var(--accent-gold-hover)] font-bold mr-1">PROPLAY</span>
+            {mocapStatus === 'ready' ? (
+              <span className="text-[var(--accent-gold-hover)] font-bold mr-1">PROPLAY 动捕</span>
+            ) : mocapStatus === 'loading' ? (
+              <span className="text-slate-400 font-semibold mr-1">动捕加载中</span>
+            ) : (
+              <span className="text-amber-400 font-semibold mr-1">程序化降级</span>
+            )}
             {motionHudLabel}
           </div>
         </div>

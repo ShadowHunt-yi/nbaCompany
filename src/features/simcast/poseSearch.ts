@@ -17,19 +17,21 @@ import { MOCAP_CHANNEL_KEYS } from './rigPoseTypes';
 import type { ArmIKMode } from './simcastSceneBuilders';
 
 /**
- * 连续特征姿态搜索 + 动作专属惯性化过渡器（Continuous Pose Search & Action-Aware Inertialization）
+ * 全身 16 通道 + 角速度 + 轨迹 + 跨动作邻域 Motion Matching 与动作专属过渡器（零每帧 GC）
  *
- * 零每帧 GC：
- * 1. 从“仅切动作瞬间按 slotIndex 挑切片”升级为按（速度、侧移、加速度、接触状态、当前 6 维姿态）
- *    持续评分匹配最优动捕切片与切入相位，并带切招滞回代价（SWITCH_COST_HYSTERESIS）杜绝抖动；
- * 2. 按动作类别（急停变向/对抗冲撞/封盖落地/投篮出手/常规跑动）定制上下肢分离过渡半衰期，
- *    并对角速度做平滑限幅，消除高速对抗、抢断启动与封盖落地边界的瞬时重心/手臂跳动。
+ * 相比初版 6 通道 / 6.7Hz / 仅当前动作内选切片，本模块升级为：
+ * 1. 16 维全身特征向量（骨盆/脊柱/双肩/双肘/手腕/双髋/双膝）+ 6 维核心关节角速度匹配；
+ * 2. 根节点速度/侧移/加速度与双帧接触轨迹前瞻（entryFrame + lookaheadFrame）；
+ * 3. 允许跨兼容动作邻域（如 dribble-* 族、run/defense-slide/idle 移动族、layup 终结族）桥接过渡切片，
+ *    通过 CROSS_ACTION_COST 与 SWITCH_COST_HYSTERESIS 兼顾丝滑衔接与防抖稳定；
+ * 4. 15Hz 连续检索频率，零堆分配。
  */
 
 export interface PoseSearchState {
   currentAction: BasketballAction;
   prevAction: BasketballAction;
   selectedClipId: string | undefined;
+  selectedFromCrossAction: boolean;
   phaseOffset: number;
   timeSinceSearchSec: number;
   lastSpeed: number;
@@ -42,6 +44,7 @@ export function createPoseSearchState(): PoseSearchState {
     currentAction: 'idle',
     prevAction: 'idle',
     selectedClipId: undefined,
+    selectedFromCrossAction: false,
     phaseOffset: 0,
     timeSinceSearchSec: 0,
     lastSpeed: 0,
@@ -54,6 +57,7 @@ export function resetPoseSearchState(state: PoseSearchState): void {
   state.currentAction = 'idle';
   state.prevAction = 'idle';
   state.selectedClipId = undefined;
+  state.selectedFromCrossAction = false;
   state.phaseOffset = 0;
   state.timeSinceSearchSec = 0;
   state.lastSpeed = 0;
@@ -64,6 +68,8 @@ export function resetPoseSearchState(state: PoseSearchState): void {
 export interface PoseSearchQuery {
   action: BasketballAction;
   curPose: RigPose;
+  /** 可选实时弹簧状态，用于读取全身关节角速度进行 Motion Matching 速度连续性评分 */
+  springState?: RigSpringState;
   speed: number;
   velLocalFwd: number;
   velLocalLat: number;
@@ -81,35 +87,120 @@ export interface PoseSearchResult {
   phaseOffset: number;
   actionChanged: boolean;
   clipSwitched: boolean;
+  matchedCrossAction: boolean;
 }
 
-const SEARCH_INTERVAL_SEC = 0.15; // ~6.7Hz 连续姿态搜索，兼顾响应与稳定
+const SEARCH_INTERVAL_SEC = 0.066; // ~15Hz 连续全身 Motion Matching
 const SWITCH_COST_HYSTERESIS = 0.18;
+const CROSS_ACTION_TRANSITION_COST = 0.24;
 
-const POSE6_INDICES: readonly number[] = [
-  MOCAP_CHANNEL_KEYS.indexOf('pelvisY'),
-  MOCAP_CHANNEL_KEYS.indexOf('spinePitch'),
-  MOCAP_CHANNEL_KEYS.indexOf('rShoulderX'),
-  MOCAP_CHANNEL_KEYS.indexOf('rElbowX'),
-  MOCAP_CHANNEL_KEYS.indexOf('lHipX'),
-  MOCAP_CHANNEL_KEYS.indexOf('rHipX'),
+/** 16 维全身姿态特征索引（覆盖骨盆、脊柱、双肩、双肘、投篮手腕、双髋、双膝） */
+export const FULL_BODY_MATCH_KEYS: ReadonlyArray<keyof RigPose> = [
+  'pelvisY',
+  'pelvisPitch',
+  'pelvisRoll',
+  'spinePitch',
+  'spineYaw',
+  'lShoulderX',
+  'lShoulderZ',
+  'rShoulderX',
+  'rShoulderZ',
+  'lElbowX',
+  'rElbowX',
+  'rWristX',
+  'lHipX',
+  'rHipX',
+  'lKneeX',
+  'rKneeX',
 ];
 
-const POSE6_WEIGHTS: readonly number[] = [2.2, 1.5, 1.2, 0.9, 1.1, 1.1];
+const FULL_BODY_INDICES: readonly number[] = FULL_BODY_MATCH_KEYS.map((k) =>
+  MOCAP_CHANNEL_KEYS.indexOf(k)
+);
+
+const FULL_BODY_WEIGHTS: readonly number[] = [
+  2.2, 1.2, 0.9, 1.5, 0.9, // pelvis & spine
+  1.1, 0.8, 1.3, 0.9, // shoulders
+  0.85, 0.95, 0.75, // elbows & shooting wrist
+  1.15, 1.15, 1.0, 1.0, // hips & knees
+];
+
+/** 6 维核心关节角速度特征索引（与 springState[k].v 对比，降低切招加速度突跳） */
+const ANGVEL_MATCH_KEYS: ReadonlyArray<keyof RigPose> = [
+  'spinePitch',
+  'lShoulderX',
+  'rShoulderX',
+  'rElbowX',
+  'lHipX',
+  'rHipX',
+];
+
+const ANGVEL_INDICES: readonly number[] = ANGVEL_MATCH_KEYS.map((k) =>
+  MOCAP_CHANNEL_KEYS.indexOf(k)
+);
+
 const CHANNEL_COUNT = MOCAP_CHANNEL_KEYS.length;
 
-function computePose6ErrorAtFrame(curPose: RigPose, clip: CompiledMocapClip, frameIdx: number): number {
+/** 允许跨动作平滑桥接的兼容邻域表（仅限生物力学相容的动作族，绝不把投篮误匹配成运球！） */
+const CROSS_ACTION_NEIGHBORS: Partial<Record<BasketballAction, readonly BasketballAction[]>> = {
+  run: ['defense-slide', 'idle'],
+  'defense-slide': ['run', 'idle'],
+  'dribble-run': ['dribble-sizeup', 'dribble-crossover', 'dribble-in-and-out'],
+  'dribble-sizeup': ['dribble-run', 'dribble-crossover'],
+  'dribble-crossover': ['dribble-between-legs', 'dribble-in-and-out', 'dribble-run'],
+  'dribble-between-legs': ['dribble-crossover', 'dribble-behind-back'],
+  'dribble-behind-back': ['dribble-between-legs', 'dribble-crossover'],
+  'dribble-hesi': ['dribble-run', 'dribble-sizeup'],
+  'dribble-stepback-escape': ['dribble-crossover', 'dribble-run'],
+  'dribble-in-and-out': ['dribble-crossover', 'dribble-run'],
+  'layup-scoop': ['layup-reverse', 'rim-contact-finish'],
+  'layup-reverse': ['layup-scoop'],
+  'contact-bump-def': ['contact-screen-hit', 'defense-slide'],
+};
+
+function computeFullBody16ErrorAtFrame(
+  curPose: RigPose,
+  clip: CompiledMocapClip,
+  frameIdx: number
+): number {
   const safeIdx = Math.max(0, Math.min(clip.frameCount - 1, frameIdx));
   const base = safeIdx * CHANNEL_COUNT;
   const q = clip.poseQ1000;
   let err = 0;
-  for (let i = 0; i < POSE6_INDICES.length; i++) {
-    const chIdx = POSE6_INDICES[i];
-    const key = MOCAP_CHANNEL_KEYS[chIdx];
+  for (let i = 0; i < FULL_BODY_INDICES.length; i++) {
+    const chIdx = FULL_BODY_INDICES[i];
+    const key = FULL_BODY_MATCH_KEYS[i];
     const diff = curPose[key] - q[base + chIdx] * 0.001;
-    err += diff * diff * POSE6_WEIGHTS[i];
+    err += diff * diff * FULL_BODY_WEIGHTS[i];
   }
-  return Math.sqrt(err);
+  return Math.sqrt(err / FULL_BODY_INDICES.length);
+}
+
+function computeAngVelErrorAtFrame(
+  springState: RigSpringState | undefined,
+  clip: CompiledMocapClip,
+  frameIdx: number
+): number {
+  if (!springState || clip.frameCount < 2) return 0;
+  const fPrev = Math.max(0, frameIdx - 1);
+  const fNext = Math.min(clip.frameCount - 1, frameIdx + 1);
+  const spanFrames = Math.max(1, fNext - fPrev);
+  const invDt = clip.fps / spanFrames;
+  const q = clip.poseQ1000;
+  const basePrev = fPrev * CHANNEL_COUNT;
+  const baseNext = fNext * CHANNEL_COUNT;
+
+  let errSq = 0;
+  for (let i = 0; i < ANGVEL_INDICES.length; i++) {
+    const chIdx = ANGVEL_INDICES[i];
+    const key = ANGVEL_MATCH_KEYS[i];
+    const clipVel = (q[baseNext + chIdx] - q[basePrev + chIdx]) * 0.001 * invDt;
+    const curVel = springState[key].v;
+    const diff = curVel - clipVel;
+    errSq += diff * diff;
+  }
+  // 归一化角速度误差（典型角速度量级 ~3–8 rad/s）
+  return Math.sqrt(errSq / ANGVEL_INDICES.length) * 0.08;
 }
 
 function isSignatureShotAction(action: BasketballAction): boolean {
@@ -120,11 +211,11 @@ function isSignatureShotAction(action: BasketballAction): boolean {
   );
 }
 
+// 零 GC 候选去重缓冲
+const scratchSeenClipIds = new Set<string>();
+
 /**
- * 连续特征姿态搜索（零堆分配）：
- * - 动作切换瞬间立即搜索最优切片与切入相位
- * - 同动作持续期内按 6.7Hz 或速度/侧移突变时复评候选切片（带 0.18 滞回阈值防止来回抖动）
- * - 球星投篮优先锁定 `resolveSignatureShotClipId(motionPkg)` 专属切片
+ * 15Hz 连续全身 Motion Matching（16 通道姿态 + 6 通道角速度 + 轨迹/接触前瞻 + 跨动作桥接，零堆分配）
  */
 export function evaluateContinuousPoseSearch(
   state: PoseSearchState,
@@ -142,8 +233,8 @@ export function evaluateContinuousPoseSearch(
     !state.selectedClipId ||
     Boolean(query.forcedClipId && query.forcedClipId !== state.selectedClipId) ||
     state.timeSinceSearchSec >= SEARCH_INTERVAL_SEC ||
-    speedDelta > 1.5 ||
-    latDelta > 1.15;
+    speedDelta > 1.2 ||
+    latDelta > 0.95;
 
   if (actionChanged) {
     state.prevAction = state.currentAction;
@@ -161,82 +252,92 @@ export function evaluateContinuousPoseSearch(
     if (query.forcedClipId) {
       if (state.selectedClipId !== query.forcedClipId) {
         state.selectedClipId = query.forcedClipId;
+        state.selectedFromCrossAction = false;
         clipSwitched = true;
       }
       state.phaseOffset = query.action.startsWith('dribble-') ? 0 : state.phaseOffset;
     } else if (isSignatureShotAction(query.action) && query.motionPkg) {
-      // 2. 球星投篮包优先：按 shotBase / shotUpper 选择专属投篮切片，绝不随机轮播冲淡球星轮廓
+      // 2. 球星投篮包优先：按 shotBase / shotUpper 锁定专属投篮切片，保护库里/杜兰特/伯德辨识度
       const sigClipId = resolveSignatureShotClipId(query.motionPkg);
       if (sigClipId && state.selectedClipId !== sigClipId) {
         state.selectedClipId = sigClipId;
+        state.selectedFromCrossAction = false;
         clipSwitched = true;
       }
       state.phaseOffset = 0;
     } else {
-      // 3. 特征驱动连续搜索候选切片
-      const candidates = getMocapBindingsForAction(query.action);
-      if (candidates.length === 0) {
+      // 3. 16 维全身姿态 + 角速度 + 轨迹 + 跨动作邻域连续评分
+      const primaryCandidates = getMocapBindingsForAction(query.action);
+      const neighborActions = CROSS_ACTION_NEIGHBORS[query.action];
+
+      if (primaryCandidates.length === 0) {
         state.selectedClipId = undefined;
+        state.selectedFromCrossAction = false;
         state.phaseOffset = 0;
-      } else if (candidates.length === 1) {
-        const only = candidates[0].clip;
-        if (state.selectedClipId !== only.id) {
-          state.selectedClipId = only.id;
-          clipSwitched = true;
-        }
-        state.phaseOffset =
-          actionChanged && !query.action.startsWith('dribble-')
-            ? computeStgBestEntryPhase(query.curPose, only)
-            : state.phaseOffset;
       } else {
-        let bestClip: CompiledMocapClip = candidates[0].clip;
+        let bestClip: CompiledMocapClip = primaryCandidates[0].clip;
         let bestCost = Number.POSITIVE_INFINITY;
         let bestEntryPhase = 0;
+        let bestIsCross = false;
 
         const isDribble = query.action.startsWith('dribble-');
         const isAirborne = query.jumpY > 0.08;
+        scratchSeenClipIds.clear();
 
-        for (let i = 0; i < candidates.length; i++) {
-          const clip = candidates[i].clip;
-          const entryPhase = isDribble ? 0 : computeStgBestEntryPhase(query.curPose, clip, 0.25);
+        const evaluateCandidate = (clip: CompiledMocapClip, idxHint: number, isCross: boolean) => {
+          if (scratchSeenClipIds.has(clip.id)) return;
+          scratchSeenClipIds.add(clip.id);
+
+          const entryPhase = isDribble ? 0 : computeStgBestEntryPhase(query.curPose, clip, 0.30);
           const entryFrame = Math.min(
             clip.frameCount - 1,
             Math.floor(entryPhase * Math.max(1, clip.frameCount - 1))
           );
+          const lookaheadFrame = Math.min(clip.frameCount - 1, entryFrame + 3);
 
-          // (a) 速度匹配代价（消费编译期 stgSignature.avgSpeedMps）
+          // (a) 根节点速度轨迹匹配代价
           const clipAvgSpeed = clip.stgSignature?.avgSpeedMps ?? 2.5;
           let cost = Math.abs(query.speed - clipAvgSpeed) * 0.22;
 
-          // (b) 姿态连续性代价
-          cost += computePose6ErrorAtFrame(query.curPose, clip, entryFrame) * 0.45;
+          // (b) 16 维全身姿态连续性代价
+          cost += computeFullBody16ErrorAtFrame(query.curPose, clip, entryFrame) * 0.62;
 
-          // (c) 侧移方向 / 爆发加速度方向特征奖励
+          // (c) 6 维核心关节角速度连续性代价（防止反向角动量突跳）
+          cost += computeAngVelErrorAtFrame(query.springState, clip, entryFrame);
+
+          // (d) 侧移方向 / 爆发加速度方向特征奖励
           if (query.velLocalLat < -0.55 && clip.id.includes('left')) cost -= 0.24;
           if (query.velLocalLat > 0.55 && clip.id.includes('right')) cost -= 0.24;
           if (
-            query.accelMag > 3.0 &&
+            query.accelMag > 2.8 &&
             (clip.id.includes('burst') || clip.id.includes('cut') || clip.id.includes('jab'))
           ) {
             cost -= 0.18;
           }
           if (query.speed < 1.2 && clip.id.includes('ready')) {
-            cost -= 0.12;
+            cost -= 0.14;
           }
 
-          // (d) 接触状态一致性（空中/接地/双手持球）
-          const cMask = clip.contactMask[entryFrame] ?? 0;
-          const hasFootContact = (cMask & (CONTACT_BIT.L_FOOT_FLOOR | CONTACT_BIT.R_FOOT_FLOOR)) !== 0;
-          const hasBothHands =
-            (cMask & CONTACT_BIT.L_HAND_BALL) !== 0 && (cMask & CONTACT_BIT.R_HAND_BALL) !== 0;
-          if (isAirborne && !hasFootContact) cost -= 0.10;
-          if (!isAirborne && hasFootContact) cost -= 0.08;
-          if (query.ikMode === 'both-ball' && hasBothHands) cost -= 0.12;
+          // (e) 双帧接触轨迹前瞻（当前帧 + 3 帧后 ~100ms 触地/双手接触一致性）
+          const cMask0 = clip.contactMask[entryFrame] ?? 0;
+          const cMask1 = clip.contactMask[lookaheadFrame] ?? cMask0;
+          const footNow = (cMask0 & (CONTACT_BIT.L_FOOT_FLOOR | CONTACT_BIT.R_FOOT_FLOOR)) !== 0;
+          const footSoon = (cMask1 & (CONTACT_BIT.L_FOOT_FLOOR | CONTACT_BIT.R_FOOT_FLOOR)) !== 0;
+          const bothHands =
+            (cMask0 & CONTACT_BIT.L_HAND_BALL) !== 0 && (cMask0 & CONTACT_BIT.R_HAND_BALL) !== 0;
+          if (isAirborne && !footNow && !footSoon) cost -= 0.12;
+          if (!isAirborne && footNow && footSoon) cost -= 0.10;
+          if (query.ikMode === 'both-ball' && bothHands) cost -= 0.12;
 
-          // (e) 微小槽位扰动仅用于完全打平的打破对称，避免 10 人同步机械感
-          cost += ((query.slotIndex + i) % candidates.length) * 0.015;
+          // (f) 跨动作邻域过渡代价：仅在全身运动学显著更顺时桥接
+          if (isCross) {
+            cost += CROSS_ACTION_TRANSITION_COST;
+          }
 
-          // (f) 切招滞回代价：同动作下非当前切片须显著更优才切换，彻底消除频繁闪切
+          // (g) 微小槽位打破对称
+          cost += ((query.slotIndex + idxHint) % 5) * 0.01;
+
+          // (h) 切招滞回代价：防止噪声帧来回闪切
           if (!actionChanged && state.selectedClipId && clip.id !== state.selectedClipId) {
             cost += SWITCH_COST_HYSTERESIS;
           }
@@ -245,15 +346,31 @@ export function evaluateContinuousPoseSearch(
             bestCost = cost;
             bestClip = clip;
             bestEntryPhase = entryPhase;
+            bestIsCross = isCross;
+          }
+        };
+
+        for (let i = 0; i < primaryCandidates.length; i++) {
+          evaluateCandidate(primaryCandidates[i].clip, i, false);
+        }
+
+        if (neighborActions) {
+          for (let n = 0; n < neighborActions.length; n++) {
+            const nList = getMocapBindingsForAction(neighborActions[n]);
+            for (let j = 0; j < nList.length; j++) {
+              evaluateCandidate(nList[j].clip, primaryCandidates.length + j, true);
+            }
           }
         }
 
         if (state.selectedClipId !== bestClip.id) {
           state.selectedClipId = bestClip.id;
+          state.selectedFromCrossAction = bestIsCross;
           clipSwitched = true;
           state.switchCount += 1;
           state.phaseOffset = isDribble ? 0 : bestEntryPhase;
         } else if (actionChanged) {
+          state.selectedFromCrossAction = bestIsCross;
           state.phaseOffset = isDribble ? 0 : bestEntryPhase;
         }
       }
@@ -264,6 +381,7 @@ export function evaluateContinuousPoseSearch(
   out.phaseOffset = state.phaseOffset;
   out.actionChanged = actionChanged;
   out.clipSwitched = clipSwitched;
+  out.matchedCrossAction = state.selectedFromCrossAction;
   return out;
 }
 
@@ -372,9 +490,7 @@ const LOWER_CHANNEL_SET: ReadonlySet<keyof RigPose> = new Set<keyof RigPose>([
 ]);
 
 /**
- * 上下肢分离惯性化弹簧步进 + 关节角速度平滑限幅（零每帧 GC）：
- * 在动作突变瞬间（如对抗撞墙、抢断急起、封盖落地），限制单通道速度尖峰，
- * 避免传统“直接切 targetPose”造成的手臂或重心 1 帧突跳。
+ * 上下肢分离惯性化弹簧步进 + 关节角速度平滑限幅（零每帧 GC）
  */
 export function stepRigSpringsWithTransition(
   state: RigSpringState,
@@ -396,7 +512,6 @@ export function stepRigSpringsWithTransition(
 
     stepCriticalSpring(ch, target[k], hl, safeDt);
 
-    // 360° 陀螺转身 pelvisYaw 不限角速度，保证流畅整圈旋转；其余关节做柔和速度限幅抑制 Jerk 尖峰
     const isFullSpin = k === 'pelvisYaw' && Math.abs(target.pelvisYaw) > 1.55;
     if (!isFullSpin && safeDt > 1e-4) {
       const isLinear = k === 'pelvisX' || k === 'pelvisY';

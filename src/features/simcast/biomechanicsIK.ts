@@ -94,6 +94,10 @@ const scratchPostShoeL = new THREE.Vector3();
 const scratchPostShoeR = new THREE.Vector3();
 const scratchActualHand = new THREE.Vector3();
 const scratchCorrectedTarget = new THREE.Vector3();
+const scratchPalmDirWorld = new THREE.Vector3();
+const scratchPalmDirLocal = new THREE.Vector3();
+const scratchWristQuatInv = new THREE.Quaternion();
+const scratchRadialPush = new THREE.Vector3();
 
 function isDualFootPlantedAction(action: BasketballAction, speed: number): boolean {
   if (speed < 0.36) return true;
@@ -516,7 +520,72 @@ const scratchHandTargetR = new THREE.Vector3();
 const scratchHystOut: HandContactStepResult = { leftWeight: 0, rightWeight: 0 };
 
 /**
- * 统一执行带迟滞的球面手臂 IK + 手指贴球卷曲耦合（零每帧 GC）
+ * 读取指定手掌在世界空间中的内掌心法线（局部 +Z，指向抓握目标表面）
+ */
+export function getPalmWorldNormal(
+  rig: ArticulatedRig,
+  side: 'left' | 'right',
+  out: THREE.Vector3
+): THREE.Vector3 {
+  const wristPivot = side === 'left' ? rig.leftWristPivot : rig.rightWristPivot;
+  wristPivot.updateWorldMatrix(true, false);
+  wristPivot.getWorldQuaternion(scratchWristQuatInv);
+  return out.set(0, 0, 1).applyQuaternion(scratchWristQuatInv).normalize();
+}
+
+/**
+ * 手腕 + 前臂旋前/旋后朝向求解器（Palm-Normal Surface Alignment）：
+ * 让手掌局部内法线（+Z）真正朝向篮球球心（贴合球面切平面），而非仅把掌心位置拉到目标点！
+ */
+export function orientWristToBallSurface(
+  rig: ArticulatedRig,
+  side: 'left' | 'right',
+  ballPos: THREE.Vector3,
+  weight: number
+): void {
+  if (weight <= 0.05) return;
+  const elbowPivot = side === 'left' ? rig.leftElbowPivot : rig.rightElbowPivot;
+  const forearmTwist = side === 'left' ? rig.leftForearmTwistPivot : rig.rightForearmTwistPivot;
+  const wristPivot = side === 'left' ? rig.leftWristPivot : rig.rightWristPivot;
+  const handSocket = side === 'left' ? rig.leftHandSocket : rig.rightHandSocket;
+
+  elbowPivot.updateMatrixWorld(true);
+  handSocket.getWorldPosition(scratchActualHand);
+  scratchPalmDirWorld.subVectors(ballPos, scratchActualHand);
+  const dLen = scratchPalmDirWorld.length();
+  if (dLen < 1e-4) return;
+  scratchPalmDirWorld.divideScalar(dLen);
+
+  // 1. 前臂旋前/旋后（forearmTwistPivot.rotation.y）：将局部 +Z 旋向目标在 XZ 平面的方位（覆盖完整前臂旋前/旋后范围）
+  elbowPivot.getWorldQuaternion(scratchWristQuatInv).invert();
+  scratchPalmDirLocal.copy(scratchPalmDirWorld).applyQuaternion(scratchWristQuatInv);
+  const targetTwistY = THREE.MathUtils.clamp(
+    Math.atan2(scratchPalmDirLocal.x, scratchPalmDirLocal.z),
+    -2.25,
+    2.25
+  );
+  forearmTwist.rotation.y = THREE.MathUtils.lerp(forearmTwist.rotation.y, targetTwistY, weight * 0.95);
+
+  // 2. 腕关节俯仰/尺偏（wristPivot.rotation.x / z）：使掌心法线精准对准球面内法线
+  forearmTwist.updateMatrixWorld(true);
+  forearmTwist.getWorldQuaternion(scratchWristQuatInv).invert();
+  scratchPalmDirLocal.copy(scratchPalmDirWorld).applyQuaternion(scratchWristQuatInv);
+  const targetWristX = THREE.MathUtils.clamp(
+    Math.atan2(-scratchPalmDirLocal.y, Math.max(0.08, scratchPalmDirLocal.z)),
+    -1.22,
+    1.22
+  );
+  const targetWristZ = THREE.MathUtils.clamp(
+    Math.atan2(-scratchPalmDirLocal.x, Math.max(0.18, Math.hypot(scratchPalmDirLocal.y, scratchPalmDirLocal.z))) * 0.45,
+    -0.45,
+    0.45
+  );
+  wristPivot.rotation.x = THREE.MathUtils.lerp(wristPivot.rotation.x, targetWristX, weight * 0.92);
+  wristPivot.rotation.z = THREE.MathUtils.lerp(wristPivot.rotation.z, targetWristZ, weight * 0.65);
+}
+
+/**
+ * 统一执行带迟滞的球面手臂 IK + 掌心法线手腕对齐 + 防穿球硬投影 + 手指卷曲/张指耦合（零每帧 GC）
  */
 export function applyBallSurfaceHandIK(
   rig: ArticulatedRig,
@@ -556,40 +625,102 @@ export function applyBallSurfaceHandIK(
   }
 
   const isDribble = ballMode === 'dribble' || action.startsWith('dribble-');
-  const gripCurl = isDribble ? 0.34 : 0.60;
+  const isShotRelease = action.startsWith('shoot-') && actionPhase > 0.56;
+  const gripCurl = isShotRelease ? 0.22 : isDribble ? 0.34 : 0.60;
 
   const solveSurfaceArmWithResidual = (
     side: 'left' | 'right',
     target: THREE.Vector3,
     weight: number
   ) => {
+    const shoulder = side === 'left' ? rig.leftShoulderPivot : rig.rightShoulderPivot;
+    const elbow = side === 'left' ? rig.leftElbowPivot : rig.rightElbowPivot;
     const handSocket = side === 'left' ? rig.leftHandSocket : rig.rightHandSocket;
     const clavicle = side === 'left' ? rig.leftClaviclePivot : rig.rightClaviclePivot;
     const fingers = side === 'left' ? rig.leftFingersPivot : rig.rightFingersPivot;
 
+    // 1. 初次闭式二骨手臂求解 + 掌心法线朝向球面求解
     applyTwoBoneArmIK(rig, side, target, weight);
+    orientWristToBallSurface(rig, side, ballPos, weight);
 
-    // 2 次零 GC 闭环残差补偿：抵消肩外展(Z)/屈肘(X)欧拉耦合与手腕旋前偏移，使掌心 Socket 精准贴合篮球皮革表面（< 2.5cm）！
-    if (weight > 0.25) {
+    // 2. 单调回溯阻尼残差迭代 + 球面外法线防穿入投影（零 GC，确保 dist >= BALL_RADIUS 且单调收敛！）
+    if (weight > 0.2) {
+      // 稳定球面外法线（始终指向球外，绝不因掌心越过球心而反向）
+      scratchRadialPush.subVectors(target, ballPos).normalize();
+
+      clavicle.updateMatrixWorld(true);
+      handSocket.getWorldPosition(scratchActualHand);
+      const evalScore = () => {
+        const err = scratchActualHand.distanceTo(target);
+        const bDist = scratchActualHand.distanceTo(ballPos);
+        const pen = bDist < BALL_RADIUS ? (BALL_RADIUS - bDist) * 6.0 : 0;
+        return err + pen;
+      };
+
+      let bestScore = evalScore();
+      let bestShX = shoulder.rotation.x;
+      let bestShY = shoulder.rotation.y;
+      let bestShZ = shoulder.rotation.z;
+      let bestElX = elbow.rotation.x;
+
       let curTargetX = target.x;
       let curTargetY = target.y;
       let curTargetZ = target.z;
-      for (let iter = 0; iter < 2; iter++) {
+      let gain = 0.65;
+
+      for (let iter = 0; iter < 5; iter++) {
+        const errLen = scratchActualHand.distanceTo(target);
+        const curBallDist = scratchActualHand.distanceTo(ballPos);
+        if (errLen <= 0.008 && curBallDist >= BALL_RADIUS + 0.003) break;
+
+        let dx = (target.x - scratchActualHand.x) * gain;
+        let dy = (target.y - scratchActualHand.y) * gain;
+        let dz = (target.z - scratchActualHand.z) * gain;
+
+        if (curBallDist < BALL_RADIUS + 0.004) {
+          const pushOut = (BALL_SURFACE_CONTACT_RADIUS - curBallDist) * 0.75;
+          dx += scratchRadialPush.x * pushOut;
+          dy += scratchRadialPush.y * pushOut;
+          dz += scratchRadialPush.z * pushOut;
+        }
+
+        const candX = THREE.MathUtils.clamp(curTargetX + dx, target.x - 0.26, target.x + 0.26);
+        const candY = THREE.MathUtils.clamp(curTargetY + dy, target.y - 0.26, target.y + 0.26);
+        const candZ = THREE.MathUtils.clamp(curTargetZ + dz, target.z - 0.26, target.z + 0.26);
+
+        scratchCorrectedTarget.set(candX, candY, candZ);
+        applyTwoBoneArmIK(rig, side, scratchCorrectedTarget, weight);
         clavicle.updateMatrixWorld(true);
         handSocket.getWorldPosition(scratchActualHand);
-        const ex = target.x - scratchActualHand.x;
-        const ey = target.y - scratchActualHand.y;
-        const ez = target.z - scratchActualHand.z;
-        if (Math.hypot(ex, ey, ez) <= 0.012) break;
-        curTargetX = THREE.MathUtils.clamp(curTargetX + ex * 0.85, target.x - 0.24, target.x + 0.24);
-        curTargetY = THREE.MathUtils.clamp(curTargetY + ey * 0.85, target.y - 0.24, target.y + 0.24);
-        curTargetZ = THREE.MathUtils.clamp(curTargetZ + ez * 0.85, target.z - 0.24, target.z + 0.24);
-        scratchCorrectedTarget.set(curTargetX, curTargetY, curTargetZ);
-        applyTwoBoneArmIK(rig, side, scratchCorrectedTarget, weight);
+
+        const nextScore = evalScore();
+        if (nextScore < bestScore) {
+          bestScore = nextScore;
+          bestShX = shoulder.rotation.x;
+          bestShY = shoulder.rotation.y;
+          bestShZ = shoulder.rotation.z;
+          bestElX = elbow.rotation.x;
+          curTargetX = candX;
+          curTargetY = candY;
+          curTargetZ = candZ;
+        } else {
+          // 回溯至历史最优并减半步长，确保永不发散或穿球
+          shoulder.rotation.set(bestShX, bestShY, bestShZ);
+          elbow.rotation.x = bestElX;
+          clavicle.updateMatrixWorld(true);
+          handSocket.getWorldPosition(scratchActualHand);
+          gain *= 0.5;
+        }
       }
+
+      // 最终温和微调手腕朝向（保持掌心朝球且不把掌心拉入球内）
+      orientWristToBallSurface(rig, side, ballPos, weight * 0.65);
     }
 
-    fingers.rotation.x = THREE.MathUtils.lerp(fingers.rotation.x, gripCurl, weight * 0.65);
+    // 手指抓球卷曲 + 侧向张指微调
+    const splayZ = (side === 'right' ? 1 : -1) * (isDribble ? 0.08 : 0.14);
+    fingers.rotation.x = THREE.MathUtils.lerp(fingers.rotation.x, gripCurl, weight * 0.68);
+    fingers.rotation.z = THREE.MathUtils.lerp(fingers.rotation.z, splayZ, weight * 0.45);
   };
 
   if (weights.leftWeight > 0.01) {

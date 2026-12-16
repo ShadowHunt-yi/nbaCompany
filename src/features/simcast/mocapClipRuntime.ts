@@ -155,11 +155,20 @@ const ADDITIVE_UPPER_CLAMP_KEYS: ReadonlyArray<keyof RigPose> = [
   'pelvisY',
 ];
 
+export type ActionMocapProvenance =
+  | 'native-mocap'
+  | 'procedural-plus-residual'
+  | 'procedural-only';
+
+export type MocapRuntimeStatus = 'loading' | 'ready' | 'procedural-fallback';
+
 /** 动作 → 动捕切片优先级路由表（唯一权威来源：运行时与语法树共享） */
 interface ActionMocapBinding {
   readonly clipIds: readonly string[];
   readonly blendWeight: number;
   readonly maskOverride?: MocapBodyMask;
+  /** 诚实标明动捕来源：native-mocap（原生光学采集）vs procedural-plus-residual（程序化主轮廓+借用近似切片残差） */
+  readonly provenance?: 'native-mocap' | 'procedural-plus-residual';
 }
 
 const ACTION_MOCAP_BINDINGS: Partial<Record<BasketballAction, ActionMocapBinding>> = {
@@ -230,6 +239,7 @@ const ACTION_MOCAP_BINDINGS: Partial<Record<BasketballAction, ActionMocapBinding
     clipIds: ['sm_layup_right', 'sm_jump_shot'],
     blendWeight: 0.24,
     maskOverride: 'additive-upper',
+    provenance: 'procedural-plus-residual',
   },
   'shoot-hook': {
     clipIds: ['sm_turn_hook', 'sm_layup_turnaround'],
@@ -261,6 +271,7 @@ const ACTION_MOCAP_BINDINGS: Partial<Record<BasketballAction, ActionMocapBinding
     clipIds: ['rk_contact_screen_01', 'rk_idle_ready'],
     blendWeight: 0.28,
     maskOverride: 'additive-upper',
+    provenance: 'procedural-plus-residual',
   },
   'rebound-snatch': {
     clipIds: ['sm_rebound_pickup', 'rk_jump_vertical'],
@@ -271,46 +282,55 @@ const ACTION_MOCAP_BINDINGS: Partial<Record<BasketballAction, ActionMocapBinding
     clipIds: ['sm_rebound_pickup', 'rk_idle_athletic'],
     blendWeight: 0.24,
     maskOverride: 'additive-upper',
+    provenance: 'procedural-plus-residual',
   },
   'dunk-tomahawk': {
     clipIds: ['rk_jump_vertical', 'sm_layup_right'],
     blendWeight: 0.24,
     maskOverride: 'additive-upper',
+    provenance: 'procedural-plus-residual',
   },
   'dunk-twohand': {
     clipIds: ['rk_jump_vertical', 'sm_rebound_pickup'],
     blendWeight: 0.24,
     maskOverride: 'additive-upper',
+    provenance: 'procedural-plus-residual',
   },
   'dunk-windmill': {
     clipIds: ['rk_jump_vertical', 'sm_layup_turnaround'],
     blendWeight: 0.22,
     maskOverride: 'additive-upper',
+    provenance: 'procedural-plus-residual',
   },
   'post-backdown': {
     clipIds: ['rk_contact_screen_01', 'rk_turn_pivot'],
     blendWeight: 0.26,
     maskOverride: 'additive-upper',
+    provenance: 'procedural-plus-residual',
   },
   'post-defend': {
     clipIds: ['rk_contact_screen_02', 'rk_idle_ready'],
     blendWeight: 0.28,
     maskOverride: 'additive-upper',
+    provenance: 'procedural-plus-residual',
   },
   'rim-contact-finish': {
     clipIds: ['sm_layup_right', 'rk_contact_screen_02'],
     blendWeight: 0.24,
     maskOverride: 'additive-upper',
+    provenance: 'procedural-plus-residual',
   },
   'contact-bump-off': {
     clipIds: ['rk_contact_screen_01', 'rk_lateral_cut'],
     blendWeight: 0.26,
     maskOverride: 'additive-upper',
+    provenance: 'procedural-plus-residual',
   },
   'screen-set': {
     clipIds: ['rk_idle_ready', 'rk_contact_screen_02'],
     blendWeight: 0.22,
     maskOverride: 'additive-upper',
+    provenance: 'procedural-plus-residual',
   },
 
   // === Rokoko FBX 精选通用运动 / 对抗 / 长传 / 庆祝动捕 ===
@@ -359,6 +379,7 @@ const ACTION_MOCAP_BINDINGS: Partial<Record<BasketballAction, ActionMocapBinding
     clipIds: ['rk_idle_ready', 'rk_jump_vertical'],
     blendWeight: 0.26,
     maskOverride: 'additive-upper',
+    provenance: 'procedural-plus-residual',
   },
   'block-swat': {
     clipIds: ['rk_jump_vertical'],
@@ -369,6 +390,7 @@ const ACTION_MOCAP_BINDINGS: Partial<Record<BasketballAction, ActionMocapBinding
     clipIds: ['rk_jump_vertical', 'rk_idle_athletic'],
     blendWeight: 0.30,
     maskOverride: 'additive-upper',
+    provenance: 'procedural-plus-residual',
   },
   celebrate: {
     clipIds: ['rk_celebrate_score', 'rk_celebrate_jump'],
@@ -380,6 +402,13 @@ const ACTION_MOCAP_BINDINGS: Partial<Record<BasketballAction, ActionMocapBinding
 /** 供语法树与审计抽屉共享的权威主切片查询（单一数据源，杜绝双表漂移） */
 export function getPrimaryMocapClipIdForAction(action: BasketballAction): string | undefined {
   return ACTION_MOCAP_BINDINGS[action]?.clipIds[0];
+}
+
+/** 查询动作的真实动捕来源分类（原生光学动捕 vs 程序化主轮廓+近似残差 vs 纯程序化） */
+export function getActionMocapProvenance(action: BasketballAction): ActionMocapProvenance {
+  const binding = ACTION_MOCAP_BINDINGS[action];
+  if (!binding) return 'procedural-only';
+  return binding.provenance ?? 'native-mocap';
 }
 
 // ===================== 单例动捕注册表 + 零 GC 绑定缓存 =====================
@@ -424,6 +453,30 @@ function rebuildBindingCaches(): void {
   }
 }
 
+let mocapRuntimeStatus: MocapRuntimeStatus = 'loading';
+const statusListeners = new Set<(status: MocapRuntimeStatus) => void>();
+
+function setMocapRuntimeStatus(next: MocapRuntimeStatus): void {
+  if (mocapRuntimeStatus === next) return;
+  mocapRuntimeStatus = next;
+  for (const fn of statusListeners) fn(next);
+}
+
+/** 查询当前动捕运行时状态，防止动捕未就绪或失败时误挂 PROPLAY 标签 */
+export function getMocapRuntimeStatus(): MocapRuntimeStatus {
+  if (clipRegistry.size > 0) return 'ready';
+  return mocapRuntimeStatus;
+}
+
+export function subscribeMocapRuntimeStatus(
+  listener: (status: MocapRuntimeStatus) => void
+): () => void {
+  statusListeners.add(listener);
+  return () => {
+    statusListeners.delete(listener);
+  };
+}
+
 export function registerMocapLibrary(lib: CompiledMocapLibrary): number {
   if (!lib || lib.schemaVersion !== 1 || !lib.clips) return 0;
   let added = 0;
@@ -442,6 +495,7 @@ export function registerMocapLibrary(lib: CompiledMocapLibrary): number {
   if (added > 0) {
     loadedSources.add(lib.source);
     rebuildBindingCaches();
+    setMocapRuntimeStatus('ready');
   }
   return added;
 }
@@ -452,6 +506,7 @@ export function clearMocapRegistryForTest(): void {
   directBindingCache.clear();
   loadedSources = new Set<MocapSourceTag>();
   loadPromise = null;
+  setMocapRuntimeStatus('loading');
 }
 
 export function getRegisteredMocapClips(): IterableIterator<CompiledMocapClip> {
@@ -487,6 +542,7 @@ export function loadMocapLibraries(
   baseUrl?: string
 ): Promise<{ rokokoCount: number; ballplayCount: number }> {
   if (loadedSources.has('rokoko-fbx') && loadedSources.has('skillmimic-ballplay-m')) {
+    setMocapRuntimeStatus('ready');
     const stats = getMocapRegistryStats();
     return Promise.resolve({
       rokokoCount: stats.rokokoClips,
@@ -494,6 +550,9 @@ export function loadMocapLibraries(
     });
   }
   if (loadPromise) return loadPromise;
+  if (clipRegistry.size === 0) {
+    setMocapRuntimeStatus('loading');
+  }
 
   const resolvedBase =
     baseUrl ??
@@ -526,6 +585,7 @@ export function loadMocapLibraries(
     if (!loadedSources.has('rokoko-fbx') || !loadedSources.has('skillmimic-ballplay-m')) {
       loadPromise = null;
     }
+    setMocapRuntimeStatus(clipRegistry.size > 0 ? 'ready' : 'procedural-fallback');
     return { rokokoCount, ballplayCount };
   });
 

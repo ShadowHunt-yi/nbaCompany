@@ -1,0 +1,16 @@
+scripts/visual_regression_audit.mjs
+  h_6984196a933a03 209-329,391,393-396,439,441-444,490,497,500-501,512-516,556,585
+src/features/simcast/visualAudit.ts
+  h_6984196a933a03 170-172,174-176,180-181,188-219
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "607f0e9238426ace0e453ea1dbba3e446438f345",
+  "prompts": {},
+  "humans": {
+    "h_6984196a933a03": {
+      "author": "qiyi <1724747604@qq.com>"
+    }
+  }
+}

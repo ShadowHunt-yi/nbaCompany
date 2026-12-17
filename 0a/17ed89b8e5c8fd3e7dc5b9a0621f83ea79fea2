@@ -1,0 +1,40 @@
+src/App.tsx
+  h_6984196a933a03 64-66,72-77,100-101,156
+src/components/layout/AppShell.tsx
+  h_6984196a933a03 1,43-49,52,56-114,129-130,136-146,171,178,183-185,189-190,196,199,258-356,385-386,413,419,450,458,463,466
+src/components/layout/RightContextDrawer.tsx
+  h_6984196a933a03 167,176,188,286,319-321,328-334,961,1040,1046-1047
+src/components/primitives/CustomSlider.tsx
+  h_6984196a933a03 1,8-10,12,19-20,28,30,36-75,83,103,105-111,116,119,122-139,143-147,156-158,163
+src/components/three/ArenaWebGPUBackdrop.tsx
+  h_6984196a933a03 20-21,23,229-234,242,244,246,249-250,252-254,256,296,379-388,397-412,414,417,420-430,433,492-494
+src/components/visuals/AlmanacSection.tsx
+  h_6984196a933a03 1,23,26-31,294-324
+src/components/visuals/BadgeEmblem2K.tsx
+  h_6984196a933a03 1,445-446
+src/features/draft/DraftPage.tsx
+  h_6984196a933a03 1,83-89,334-363,607-631,859-860,863,865-877,879-883,1280
+src/features/overview/OverviewPage.tsx
+  h_6984196a933a03 1,39-45,67-73,448-510,523-542
+src/features/roster/RosterPage.tsx
+  h_6984196a933a03 80-86,669-670,675-727
+src/features/saves/SaveManagerModal.tsx
+  h_6984196a933a03 36,40-45,73,159-164,166-169,272-301,310-336
+src/features/schedule/SchedulePage.tsx
+  h_6984196a933a03 1,35-63,89,93-116,840-841,911-912,957,960-972,974-979,1030-1031
+src/features/tactics/TacticsPage.tsx
+  h_6984196a933a03 31,80-91,116,169-174,177,182-185,191,200,203,247-256,294-310,786,795-799,801,1045-1114,1117-1139,1141-1158,1160-1162,1165-1167
+src/features/trade/TradePage.tsx
+  h_6984196a933a03 905-909,914,1195-1233
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "0a17ed89b8e5c8fd3e7dc5b9a0621f83ea79fea2",
+  "prompts": {},
+  "humans": {
+    "h_6984196a933a03": {
+      "author": "qiyi <1724747604@qq.com>"
+    }
+  }
+}

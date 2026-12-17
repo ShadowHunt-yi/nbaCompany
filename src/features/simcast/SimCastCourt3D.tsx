@@ -65,16 +65,43 @@ import {
 import {
   createCgFaceTexture,
   loadPbrTexturePack,
+  type PbrTexturePack,
 } from './pbrPlayerTextures';
 import {
   CONTACT_BIT,
+  SHARED_MOCAP_FINGER_BUF,
+  SHARED_MOTION_MATCH_RESULT,
   createMocapSampleMeta,
+  getMocapClip,
   getMocapRuntimeStatus,
   loadMocapLibraries,
+  sampleClipFingers,
+  selectMotionMatchedClipForAction,
   subscribeMocapRuntimeStatus,
   type MocapRuntimeStatus,
   type MocapSampleMeta,
 } from './mocapClipRuntime';
+import {
+  applyFiveFingerBallWrap,
+  applyHeroAthleteBuild,
+  applyHeroTeamUniform,
+  createHeroSkinnedRigFromAsset,
+  preloadHeroAthleteAsset,
+  setHeroShadowCasting,
+  type FiveFingerBallWrapOpts,
+  type HeroSkinnedRig,
+} from './heroSkinnedRig';
+import {
+  HeroLodManager,
+  MAX_HERO_LOD_SLOTS,
+  computeMocapSamplePhase,
+  createFiveFingerWrapPlan,
+  resolveFiveFingerWrapPlan,
+  syncHeroRigFromArticulatedRig,
+  type HeroLodCandidateInput,
+  type HeroLodFrameInput,
+} from './heroLodManager';
+import { attachHeadAppearanceNodes } from './rigAppearanceBuilder';
 import {
   applyBallSurfaceHandIK,
   createDualFootLockState,
@@ -107,7 +134,11 @@ import {
   resolveSignatureProfile,
 } from './signatureProfiles';
 import { BALL_RADIUS, evaluatePhysicsDribbleBall } from './motionPackages';
-import { resolvePlayerAppearanceDNA, type HairStyleId } from './playerAppearanceDNA';
+import {
+  resolvePlayerAppearanceDNA,
+  type FacialHairId,
+  type HairStyleId,
+} from './playerAppearanceDNA';
 import {
   createBasketballTexture,
   createCourtCanvasTexture,
@@ -754,11 +785,235 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       documentHidden: false,
     };
     let loadedScultaPack: ScultaAssetPack | null = null;
+    let loadedPbrPack: PbrTexturePack | null = null;
+    let loadedHeroTemplate: THREE.Group | null = null;
     const entityActiveHairSlots: ActiveSculptedHairSlot[] = allEntities.map(() => ({
       style: null,
       group: null,
       fallbackDetached: false,
     }));
+
+    // 2-Slot Pooled Continuous Hero SkinnedMesh LOD (M2b: strict <= 2 Hero instances, zero per-frame GC)
+    interface HeroPoolSlot {
+      rig: HeroSkinnedRig;
+      boundEntityIdx: number;
+      boundSignatureKey: string;
+      hairMat: THREE.MeshStandardMaterial;
+      beardMat: THREE.MeshStandardMaterial;
+      headbandMat: THREE.MeshStandardMaterial;
+      headbandMesh: THREE.Mesh;
+      hairNodes: Record<Exclude<HairStyleId, 'bald'>, THREE.Object3D>;
+      beardNodes: Record<Exclude<FacialHairId, 'none'>, THREE.Object3D>;
+      gogglesGroup: THREE.Group;
+      sculptedHairMount: THREE.Group;
+      sculptedHairSlot: ActiveSculptedHairSlot;
+      pbrApplied: boolean;
+    }
+    const heroPool: Array<HeroPoolSlot | null> = Array.from(
+      { length: MAX_HERO_LOD_SLOTS },
+      () => null
+    );
+    const heroLodManager = new HeroLodManager();
+    const heroLodCandidates: HeroLodCandidateInput[] = allEntities.map((_, idx) => ({
+      entityIndex: idx,
+      playerId: '',
+      dist: 25,
+      heightM: 2.0,
+      isFocusPlayer: false,
+      isBallHandler: false,
+      isClosestDefender: false,
+      isReplayHighlight: false,
+    }));
+    const scratchHeroLodInput: HeroLodFrameInput = {
+      cameraMode: camModeRef.current,
+      qualityTier: qualityTierRef.current,
+      fovDeg: camera.fov,
+      isReplay: false,
+      possessionCut: false,
+      heroAssetReady: false,
+      candidates: heroLodCandidates,
+      candidateCount: allEntities.length,
+    };
+    const scratchHeroWrapPlan = createFiveFingerWrapPlan();
+    const scratchHeroWrapOpts: FiveFingerBallWrapOpts = {
+      hand: 'right',
+      ballWorldPos: new THREE.Vector3(),
+      ballRadius: BALL_RADIUS,
+      mode: 'hold',
+      releaseProgress: 0,
+    };
+    const scratchHeroPrimaryCol = new THREE.Color();
+    const scratchHeroSecondaryCol = new THREE.Color();
+    const scratchEntCenter = new THREE.Vector3();
+    const scratchHeroAngVel = {
+      spinePitch: 0,
+      lShoulderX: 0,
+      rShoulderX: 0,
+      rElbowX: 0,
+      lHipX: 0,
+      rHipX: 0,
+    };
+    const scratchMotionMatchQuery = {
+      currentPose: allEntities[0].curPose,
+      desiredVelLocalX: 0,
+      desiredVelLocalY: 0,
+      desiredVelLocalZ: 0,
+      currentAngVel: scratchHeroAngVel,
+      desiredContactMask: 0,
+      currentClipId: undefined as string | undefined,
+      maxEntryWindow: 0.3,
+      switchHysteresis: 0.16,
+    };
+    let pendingHeroLodCut = false;
+
+    const ensureHeroPoolSlot = (slotIdx: number): HeroPoolSlot | null => {
+      if (slotIdx < 0 || slotIdx >= MAX_HERO_LOD_SLOTS || !loadedHeroTemplate) return null;
+      const existing = heroPool[slotIdx];
+      if (existing) return existing;
+
+      const rig = createHeroSkinnedRigFromAsset(loadedHeroTemplate, {
+        castShadow: SIM_QUALITY_PRESETS[appliedQualityTier].enableShadows,
+      });
+      rig.root.visible = false;
+
+      const headApp = attachHeadAppearanceNodes(
+        rig.headAccessoryMount,
+        sharedRigGeos.appearanceGeos
+      );
+      const headbandMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 });
+      const headbandMesh = new THREE.Mesh(sharedRigGeos.headband, headbandMat);
+      headbandMesh.rotation.x = Math.PI / 2;
+      headbandMesh.position.y = 0.26;
+      headbandMesh.scale.set(0.92, 0.92, 1);
+      headbandMesh.visible = false;
+      rig.headAccessoryMount.add(headbandMesh);
+
+      const sculptedHairMount = new THREE.Group();
+      sculptedHairMount.position.set(0, 0.032, 0);
+      rig.headAccessoryMount.add(sculptedHairMount);
+
+      scene.add(rig.root);
+
+      const slot: HeroPoolSlot = {
+        rig,
+        boundEntityIdx: -1,
+        boundSignatureKey: '',
+        hairMat: headApp.hairMat,
+        beardMat: headApp.beardMat,
+        headbandMat,
+        headbandMesh,
+        hairNodes: headApp.hairNodes,
+        beardNodes: headApp.beardNodes,
+        gogglesGroup: headApp.gogglesGroup,
+        sculptedHairMount,
+        sculptedHairSlot: {
+          style: null,
+          group: null,
+          fallbackDetached: false,
+        },
+        pbrApplied: false,
+      };
+      heroPool[slotIdx] = slot;
+      return slot;
+    };
+
+    const bindHeroSlotToEntity = (
+      slot: HeroPoolSlot,
+      ent: PersistentPlayer3D,
+      entityIdx: number
+    ) => {
+      const sigKey = `${ent.playerId}|${ent.lastAppearanceKey}|${ent.lastJerseyTexKey}|${loadedScultaPack ? 1 : 0}|${loadedPbrPack ? 1 : 0}`;
+      if (slot.boundEntityIdx === entityIdx && slot.boundSignatureKey === sigKey) {
+        return;
+      }
+
+      const nextFaceMap = ent.rig.faceMat.map ?? null;
+      const faceMapChanged = Boolean(slot.rig.materials.headMat.map) !== Boolean(nextFaceMap);
+      slot.rig.materials.headMat.map = nextFaceMap;
+      if (faceMapChanged) {
+        slot.rig.materials.headMat.needsUpdate = true;
+      }
+
+      scratchHeroPrimaryCol.set(ent.teamHex);
+      scratchHeroSecondaryCol.set(ent.secondaryHex);
+      applyHeroTeamUniform(slot.rig, {
+        jerseyTexture: ent.rig.torsoMat.map,
+        primaryColor: scratchHeroPrimaryCol,
+        secondaryColor: scratchHeroSecondaryCol,
+        skinHex: ent.appearanceDNA.skinHex,
+        isHome: ent.teamSide === 'home',
+      });
+
+      if (loadedPbrPack && !slot.pbrApplied) {
+        slot.pbrApplied = true;
+        slot.rig.materials.jerseyMat.normalMap = loadedPbrPack.jerseyNormal;
+        slot.rig.materials.jerseyMat.normalScale.set(0.55, 0.55);
+        slot.rig.materials.jerseyMat.roughnessMap = loadedPbrPack.jerseyRoughness;
+        slot.rig.materials.jerseyMat.needsUpdate = true;
+        slot.rig.materials.shortsMat.normalMap = loadedPbrPack.jerseyNormal;
+        slot.rig.materials.shortsMat.normalScale.set(0.45, 0.45);
+        slot.rig.materials.shortsMat.needsUpdate = true;
+        slot.headbandMat.normalMap = loadedPbrPack.knitNormal;
+        slot.headbandMat.normalScale.set(0.45, 0.45);
+        slot.headbandMat.needsUpdate = true;
+      }
+
+      applyHeroAthleteBuild(
+        slot.rig,
+        ent.appearanceDNA,
+        ent.appearanceDNA.heightScale * 198,
+        ent.appearanceDNA.wingspanScale
+      );
+      setHeroShadowCasting(slot.rig, SIM_QUALITY_PRESETS[appliedQualityTier].enableShadows);
+
+      // Hair / Headband / Beard / Goggles parity on Hero headAccessoryMount
+      const dna = ent.appearanceDNA;
+      slot.hairMat.color.setHex(dna.hairHex);
+      slot.beardMat.color.setHex(dna.hairHex);
+      slot.headbandMat.color.set(ent.teamHex);
+      slot.headbandMesh.visible = dna.hasHeadband;
+      slot.gogglesGroup.visible = dna.hasGoggles;
+
+      for (const [beardId, node] of Object.entries(slot.beardNodes)) {
+        node.visible = dna.facialHair === beardId;
+      }
+
+      if (loadedScultaPack) {
+        if (!slot.sculptedHairSlot.fallbackDetached) {
+          for (const oldNode of Object.values(slot.hairNodes)) {
+            oldNode.visible = false;
+            oldNode.removeFromParent();
+          }
+          slot.sculptedHairSlot.fallbackDetached = true;
+        }
+        if (
+          slot.sculptedHairSlot.style !== dna.hairStyle ||
+          (dna.hairStyle !== 'bald' && !slot.sculptedHairSlot.group)
+        ) {
+          if (slot.sculptedHairSlot.group) {
+            slot.sculptedHairSlot.group.removeFromParent();
+            slot.sculptedHairSlot.group = null;
+          }
+          if (dna.hairStyle !== 'bald') {
+            const cfg = SCULPTED_HAIR_CONFIGS[dna.hairStyle];
+            const sculpted = instantiateModularHair(loadedScultaPack, cfg.key, slot.hairMat);
+            sculpted.scale.multiply(SCRATCH_HAIR_SCALE.set(cfg.sx, cfg.sy, cfg.sz));
+            sculpted.position.set(0, cfg.oy, cfg.oz);
+            sculpted.visible = true;
+            slot.sculptedHairMount.add(sculpted);
+            slot.sculptedHairSlot.group = sculpted;
+          }
+          slot.sculptedHairSlot.style = dna.hairStyle;
+        }
+      } else {
+        for (const [styleId, node] of Object.entries(slot.hairNodes)) {
+          node.visible = dna.hairStyle === styleId;
+        }
+      }
+
+      slot.boundEntityIdx = entityIdx;
+      slot.boundSignatureKey = sigKey;
+    };
     const disposedGeosOnHotSwap = new Set<THREE.BufferGeometry>();
     const disposedMatsOnHotSwap = new Set<THREE.Material>();
     const detachedMaterialsToDispose = new Set<THREE.Material>();
@@ -855,10 +1110,18 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
     // 异步懒加载双源离线编译动捕库（Rokoko FBX 精选 + SkillMimic BallPlay-M，首屏零预载，缺失优雅降级）
     void loadMocapLibraries();
 
+    // 非阻塞预加载 M2a 连续蒙皮 Hero 球员资产（最多按需实例化 2 个池化槽位，加载完成前平滑保持模块化 LOD）
+    void preloadHeroAthleteAsset().then((tpl) => {
+      if (disposed || !tpl) return;
+      loadedHeroTemplate = tpl;
+      dirtyAuditSample = true;
+    });
+
     // 异步热替换全套模块化高精度 CG Sculta 球员部位 GLB + 真实 CC0 Poly Haven PBR 法线/粗糙度贴图！
     void Promise.all([loadScultaAssets(), loadPbrTexturePack()]).then(([pack, pbr]) => {
       if (disposed || !pack) return;
       loadedScultaPack = pack;
+      loadedPbrPack = pbr;
       enablePropShadows(leftHoop.stanchionFallbackGroup, false);
       enablePropShadows(rightHoop.stanchionFallbackGroup, false);
       disposeSubtreeFallback(leftHoop.stanchionFallbackGroup);
@@ -1619,6 +1882,12 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       }
       courtMat.needsUpdate = true;
       appliedQualityTier = tier;
+      for (let s = 0; s < heroPool.length; s++) {
+        const slot = heroPool[s];
+        if (slot) {
+          setHeroShadowCasting(slot.rig, preset.enableShadows);
+        }
+      }
       visualAudit.resetFrameWindow();
       autoDowngradeState.warmupSecRemaining = 1.5;
       autoDowngradeState.evalElapsedSec = 0;
@@ -1722,6 +1991,9 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         setLiveBeatLabel(null);
         setMotionHudLabel(pos.motionHudLabel);
         pendingDeadBallSnap = !isConsecutive;
+        if (!isConsecutive || replayTriggered) {
+          pendingHeroLodCut = true;
+        }
         pendingSubInIds = pos.subInPlayerIds.length > 0 ? [...pos.subInPlayerIds] : [];
 
         if (!isConsecutive) {
@@ -1934,6 +2206,9 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         ent.ikBlend = THREE.MathUtils.lerp(pA.ikBlend, pB.ikBlend, alpha);
 
         // 落地屈膝冲量（Inertialization Landing Squash）
+        const velLocalY = isPausedFrozen
+          ? 0
+          : THREE.MathUtils.clamp((ent.jumpY - ent.prevJumpY) / rawDtAcc, -8, 8);
         if (ent.prevJumpY > 0.14 && ent.jumpY <= 0.02) {
           const impactMag = Math.min(2.0, ent.prevJumpY * 1.45);
           ent.springState.pelvisY.v -= 2.0 * impactMag;
@@ -1987,6 +2262,58 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           scratchPoseSearchQuery,
           scratchPoseSearchResult
         );
+
+        // Motion Matching 2.0 速度/轨迹/接触图协同精选（15Hz 零 GC，保留签名投篮包与左手运球强路由优先权）
+        const isSignatureShotAct =
+          ent.action === 'shoot-jumper' ||
+          ent.action === 'shoot-stepback' ||
+          ent.action === 'shoot-fadeaway';
+        if (
+          !forcedClipId &&
+          !isSignatureShotAct &&
+          (scratchPoseSearchResult.actionChanged ||
+            scratchPoseSearchResult.clipSwitched ||
+            frameParity % 4 === i % 4)
+        ) {
+          let desiredContact = ent.jumpY <= 0.05 ? CONTACT_BIT.L_FOOT_FLOOR | CONTACT_BIT.R_FOOT_FLOOR : 0;
+          if (ent.ikMode === 'both-ball') {
+            desiredContact |= CONTACT_BIT.L_HAND_BALL | CONTACT_BIT.R_HAND_BALL;
+          } else if (ent.ikMode === 'right-ball') {
+            desiredContact |= CONTACT_BIT.R_HAND_BALL;
+          } else if (ent.ikMode === 'left-ball') {
+            desiredContact |= CONTACT_BIT.L_HAND_BALL;
+          }
+          scratchHeroAngVel.spinePitch = ent.springState.spinePitch.v;
+          scratchHeroAngVel.lShoulderX = ent.springState.lShoulderX.v;
+          scratchHeroAngVel.rShoulderX = ent.springState.rShoulderX.v;
+          scratchHeroAngVel.rElbowX = ent.springState.rElbowX.v;
+          scratchHeroAngVel.lHipX = ent.springState.lHipX.v;
+          scratchHeroAngVel.rHipX = ent.springState.rHipX.v;
+
+          scratchMotionMatchQuery.currentPose = ent.curPose;
+          scratchMotionMatchQuery.desiredVelLocalX = velLocalLat;
+          scratchMotionMatchQuery.desiredVelLocalY = velLocalY;
+          scratchMotionMatchQuery.desiredVelLocalZ = velLocalFwd;
+          scratchMotionMatchQuery.desiredContactMask = desiredContact;
+          scratchMotionMatchQuery.currentClipId = entityPoseSearchStates[i].selectedClipId;
+
+          const mmRes = selectMotionMatchedClipForAction(
+            ent.action,
+            scratchMotionMatchQuery,
+            SHARED_MOTION_MATCH_RESULT
+          );
+          if (mmRes.clip) {
+            const switched = entityPoseSearchStates[i].selectedClipId !== mmRes.clip.id;
+            entityPoseSearchStates[i].selectedClipId = mmRes.clip.id;
+            if (switched || scratchPoseSearchResult.actionChanged) {
+              entityPoseSearchStates[i].phaseOffset = ent.action.startsWith('dribble-')
+                ? 0
+                : mmRes.entryPhase;
+            }
+            scratchPoseSearchResult.clipId = mmRes.clip.id;
+            scratchPoseSearchResult.phaseOffset = entityPoseSearchStates[i].phaseOffset;
+          }
+        }
 
         scratchEvalInput.action = ent.action;
         scratchEvalInput.phase = ent.actionPhase;
@@ -2667,6 +2994,122 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
 
       camera.lookAt(camLookTarget);
       camera.updateMatrixWorld();
+
+      // 8a. Dual-LOD 滞回调度 + 2 槽位池化连续蒙皮 Hero 球员无缝同步（严格 <= 2 实例，单源姿态+IK+10指+5指包裹零漂移！）
+      const focusEntIdx = focusEnt === handlerEnt ? handlerEntIdx : actorEntIdx;
+      let closestDefenderIdx = -1;
+      let closestDefDistSq = Infinity;
+      for (let ei = 0; ei < allEntities.length; ei++) {
+        const candEnt = allEntities[ei];
+        if (candEnt.teamSide === focusEnt.teamSide) continue;
+        const dxD = candEnt.pos.x - focusEnt.pos.x;
+        const dzD = candEnt.pos.z - focusEnt.pos.z;
+        const dSq = dxD * dxD + dzD * dzD;
+        if (dSq < closestDefDistSq) {
+          closestDefDistSq = dSq;
+          closestDefenderIdx = ei;
+        }
+      }
+
+      for (let ei = 0; ei < allEntities.length; ei++) {
+        const ent = allEntities[ei];
+        const cand = heroLodCandidates[ei];
+        scratchEntCenter.set(ent.pos.x, ent.jumpY + 1.0, ent.pos.z);
+        cand.entityIndex = ei;
+        cand.playerId = ent.playerId || `${ent.teamSide}-${ent.slotIndex}`;
+        cand.dist = camera.position.distanceTo(scratchEntCenter);
+        cand.heightM = 2.0 * ent.sigProfile.heightScale;
+        cand.isFocusPlayer = ei === focusEntIdx;
+        cand.isBallHandler = ei === activeCarrierIdx || ei === handlerEntIdx;
+        cand.isClosestDefender = ei === closestDefenderIdx;
+        cand.isReplayHighlight =
+          replayModeRef.current && (ei === actorEntIdx || ei === focusEntIdx);
+      }
+
+      scratchHeroLodInput.cameraMode = effectiveCamMode;
+      scratchHeroLodInput.qualityTier = appliedQualityTier;
+      scratchHeroLodInput.fovDeg = camera.fov;
+      scratchHeroLodInput.isReplay = replayModeRef.current;
+      scratchHeroLodInput.possessionCut = pendingHeroLodCut;
+      scratchHeroLodInput.heroAssetReady = loadedHeroTemplate !== null;
+      pendingHeroLodCut = false;
+
+      const heroLodRes = heroLodManager.evaluate(scratchHeroLodInput);
+
+      // 默认所有球员维持模块化 LOD，仅对晋升至 Hero 槽位（0..2 名）的球员无缝隐藏模块化主体并接管连续蒙皮！
+      for (let ei = 0; ei < allEntities.length; ei++) {
+        allEntities[ei].rig.pelvisPivot.visible = true;
+      }
+      for (let s = 0; s < MAX_HERO_LOD_SLOTS; s++) {
+        const ei = heroLodRes.slotToEntity[s];
+        if (ei < 0) {
+          const idleSlot = heroPool[s];
+          if (idleSlot) idleSlot.rig.root.visible = false;
+          continue;
+        }
+        const slot = ensureHeroPoolSlot(s);
+        if (!slot) continue;
+
+        const ent = allEntities[ei];
+        bindHeroSlotToEntity(slot, ent, ei);
+
+        // 采样 M1 零 GC 10 指独立动捕通道（与躯干动捕相位 100% 锁定）
+        let activeFingers10: Float32Array | null = null;
+        const meta = entityMocapMetas[ei];
+        if (meta.matched && meta.clipId) {
+          const clip = getMocapClip(meta.clipId);
+          if (clip) {
+            const mPhase = computeMocapSamplePhase(
+              clip,
+              ent.action,
+              ent.actionPhase,
+              ent.dribblePhase,
+              nowSec,
+              ent.slotIndex,
+              entityPoseSearchStates[ei].phaseOffset
+            );
+            activeFingers10 = sampleClipFingers(clip, mPhase, SHARED_MOCAP_FINGER_BUF);
+          }
+        }
+
+        // 单一运动真相源：同步 46 通道姿态 + SO(3) 惯性化 + 双脚接地 IK + 球面手臂 IK + 10 指弯曲
+        syncHeroRigFromArticulatedRig(slot.rig, ent.rig, ent.curPose, activeFingers10);
+        slot.rig.root.position.set(ent.pos.x, ent.jumpY, ent.pos.z);
+        slot.rig.root.rotation.set(0, ent.facingYaw, 0);
+        slot.rig.root.updateMatrixWorld(true);
+
+        // 解析式 5 指篮球包络（持球 / 投篮口袋 / 鹅颈压腕 / 运球下压 / 抢板抓扣）
+        resolveFiveFingerWrapPlan(
+          ent.action,
+          ent.actionPhase,
+          ent.ikMode,
+          meta.contactMask,
+          ei === activeCarrierIdx,
+          isBallFlightLocked,
+          bCur.mode,
+          scratchHeroWrapPlan
+        );
+        if (scratchHeroWrapPlan.leftMode) {
+          scratchHeroWrapOpts.hand = 'left';
+          scratchHeroWrapOpts.ballWorldPos = ballMesh.position;
+          scratchHeroWrapOpts.ballRadius = BALL_RADIUS;
+          scratchHeroWrapOpts.mode = scratchHeroWrapPlan.leftMode;
+          scratchHeroWrapOpts.releaseProgress = scratchHeroWrapPlan.releaseProgress;
+          applyFiveFingerBallWrap(slot.rig, scratchHeroWrapOpts);
+        }
+        if (scratchHeroWrapPlan.rightMode) {
+          scratchHeroWrapOpts.hand = 'right';
+          scratchHeroWrapOpts.ballWorldPos = ballMesh.position;
+          scratchHeroWrapOpts.ballRadius = BALL_RADIUS;
+          scratchHeroWrapOpts.mode = scratchHeroWrapPlan.rightMode;
+          scratchHeroWrapOpts.releaseProgress = scratchHeroWrapPlan.releaseProgress;
+          applyFiveFingerBallWrap(slot.rig, scratchHeroWrapOpts);
+        }
+
+        ent.rig.pelvisPivot.visible = false;
+        slot.rig.root.visible = true;
+      }
+
       renderer.render(scene, camera);
 
       // 8b. 实时像素级画质与按时间步进的性能保护（不依赖帧数预热，5fps 设备也可在 ~3.5s 内可靠自动降档）
@@ -2771,6 +3214,9 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           drawCalls: renderer.info.render.calls,
           triangles: renderer.info.render.triangles,
           pixelMetrics: latestPixelMetrics,
+          heroLodActiveCount: heroLodRes.activeCount,
+          heroLodPlayerIds: heroLodRes.activePlayerIds.slice(),
+          heroAssetLoaded: loadedHeroTemplate !== null,
         });
       }
 
@@ -2831,6 +3277,9 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         setCameraMode: (m: SimCameraMode) => {
           camModeRef.current = m;
           setCameraMode(m);
+          if (auditFreezeSecRef.current !== null) {
+            pendingHeroLodCut = true;
+          }
           dirtyAuditSample = true;
         },
         setQualityTier: (tier: SimQualityTier, auto = false) => {
@@ -2900,6 +3349,25 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       stadium.ledTex.dispose();
       stadium.jumbotronTex.dispose();
       stadium.rafterTextures.forEach((tex) => tex.dispose());
+      // 先安全销毁池化 Hero 连续蒙皮实例（保留全局共享 heroSharedGeo 与 sharedRigGeos），避免被下方 scene.traverse 误伤
+      for (let s = 0; s < heroPool.length; s++) {
+        const slot = heroPool[s];
+        if (!slot) continue;
+        slot.rig.root.removeFromParent();
+        slot.hairMat.dispose();
+        slot.beardMat.dispose();
+        slot.headbandMat.dispose();
+        slot.gogglesGroup.traverse((gObj) => {
+          const gm = gObj as unknown as { material?: THREE.Material | THREE.Material[] };
+          if (gm.material) {
+            const mats = Array.isArray(gm.material) ? gm.material : [gm.material];
+            for (const mat of mats) mat.dispose();
+          }
+        });
+        slot.rig.dispose();
+        heroPool[s] = null;
+      }
+      heroLodManager.reset();
       const disposedGeos = new Set<THREE.BufferGeometry>(disposedGeosOnHotSwap);
       const disposedMats = new Set<THREE.Material>(disposedMatsOnHotSwap);
       scene.traverse((obj) => {
@@ -2910,7 +3378,12 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           geometry?: THREE.BufferGeometry;
           material?: THREE.Material | THREE.Material[];
         };
-        if (m.geometry && !m.geometry.userData?.scultaShared && !disposedGeos.has(m.geometry)) {
+        if (
+          m.geometry &&
+          !m.geometry.userData?.scultaShared &&
+          !m.geometry.userData?.heroSharedGeo &&
+          !disposedGeos.has(m.geometry)
+        ) {
           disposedGeos.add(m.geometry);
           m.geometry.dispose();
         }

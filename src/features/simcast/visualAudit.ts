@@ -44,6 +44,9 @@ export interface SimCastVisualAuditSnapshot {
   readonly drawCalls: number;
   readonly triangles: number;
   readonly pixelMetrics: PixelLuminanceMetrics | null;
+  readonly heroLodActiveCount?: number;
+  readonly heroLodPlayerIds?: readonly string[];
+  readonly heroAssetLoaded?: boolean;
 }
 
 declare global {

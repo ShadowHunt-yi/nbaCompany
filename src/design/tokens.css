@@ -41,6 +41,7 @@
   --z-backdrop: 0;
   --z-content: 10;
   --z-header: 30;
+  --z-sticky: 30;
   --z-modal: 50;
   --z-submodal: 60;
   --z-drawer: 70;
@@ -62,19 +63,19 @@ body,
   padding: 0;
   background-color: var(--bg-deep);
   color: var(--text-primary);
-  font-family: 'Inter', 'PingFang SC', 'Noto Sans SC', system-ui, -apple-system, sans-serif;
+  font-family: 'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 
 /* 纪念碑式奢华衬线标题（Bienville 风格开场） */
 .font-editorial {
-  font-family: 'Cormorant Garamond', 'Noto Serif SC', Georgia, serif;
+  font-family: 'Cormorant Garamond', Georgia, serif;
   letter-spacing: 0.02em;
 }
 
 /* 力量感赛事比分与数字字体 */
 .font-display {
-  font-family: 'Barlow Condensed', 'Oswald', 'DIN Condensed', 'Noto Sans SC', sans-serif;
+  font-family: 'Barlow Condensed', 'Oswald', 'DIN Condensed', 'PingFang SC', 'Microsoft YaHei', sans-serif;
   letter-spacing: 0.03em;
 }
 

@@ -23,6 +23,7 @@ import { Button } from '@/components/primitives/Button';
 import { ModeSwitcher } from '@/components/primitives/ModeSwitcher';
 import { Term } from '@/components/glossary/Term';
 import { TeamLogo } from '@/components/visuals/TeamLogo';
+import { cn } from '@/utils/cn';
 
 interface NavItem {
   id: RouteId;
@@ -146,9 +147,9 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   };
 
   return (
-    <div className="relative z-10 h-screen w-screen overflow-hidden flex flex-col text-[var(--text-primary)]">
+    <div className="relative z-[var(--z-content)] h-screen w-screen overflow-hidden flex flex-col text-[var(--text-primary)]">
       {/* 顶部转播态 HUD Bar */}
-      <header className="relative h-14 shrink-0 bg-[#070A12]/80 backdrop-blur-xl border-b border-white/10 px-3 flex items-center justify-between gap-2 z-30">
+      <header className="relative h-14 shrink-0 bg-[#070A12]/80 backdrop-blur-xl border-b border-white/10 px-3 flex items-center justify-between gap-2 z-[var(--z-sticky)]">
         {/* 顶部球队主题色 + 香槟金流光光带 */}
         <div
           className="absolute top-0 left-0 right-0 h-[2.5px] pointer-events-none"
@@ -374,11 +375,12 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                   key={item.id}
                   type="button"
                   onClick={() => setRoute(item.id)}
-                  className={`relative w-full py-2 rounded-xl flex flex-col items-center justify-center gap-1 transition-all duration-150 cursor-pointer ${
+                  className={cn(
+                    'relative w-full py-2 rounded-xl flex flex-col items-center justify-center gap-1 transition-all duration-150 cursor-pointer',
                     active
                       ? 'text-[var(--text-primary)]'
                       : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-white/[0.05]'
-                  }`}
+                  )}
                   style={
                     active
                       ? {
@@ -395,9 +397,10 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                     />
                   )}
                   <Icon
-                    className={`w-4 h-4 ${
+                    className={cn(
+                      'w-4 h-4',
                       active ? 'text-[var(--accent-gold)]' : 'text-[var(--text-secondary)]'
-                    }`}
+                    )}
                   />
                   <span className="text-[10px] font-medium leading-none">{item.label}</span>
                 </button>
@@ -452,7 +455,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               <div className="flex items-center gap-2 min-w-0">
                 <Newspaper className="w-3.5 h-3.5 text-[var(--accent-gold)] shrink-0" />
                 <span className="font-mono-code text-[10px] text-[var(--accent-gold)] shrink-0">
-                  LEAGUE WIRE
+                  联盟快讯
                 </span>
                 <span className="text-[var(--text-primary)] font-medium truncate">
                   {latestNewsHeadline}

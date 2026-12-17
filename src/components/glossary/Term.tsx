@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { getGlossaryEntry } from '@/domain';
 import { useGameStore } from '@/store/useGameStore';
+import { cn } from '@/utils/cn';
 
 interface TermProps {
   /** 必须对应 src/domain/glossary.ts 中的 GlossaryEntry.id */
@@ -124,7 +125,7 @@ export const Term: React.FC<TermProps> = ({ id, children, className = '' }) => {
         onBlur={handleMouseLeave}
         onClick={handleOpen}
         onKeyDown={handleKeyDown}
-        className={`term-trigger ${className}`}
+        className={cn('term-trigger', className)}
       >
         {children ?? entry.term}
       </span>
@@ -141,20 +142,20 @@ export const Term: React.FC<TermProps> = ({ id, children, className = '' }) => {
               left: coords.left,
               transform: coords.placeAbove ? 'translateY(-100%)' : 'none',
               width: 288,
-              zIndex: 90,
             }}
-            className="pointer-events-none rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-gold)] shadow-[var(--shadow-popover)] p-3 text-left"
+            className="z-[var(--z-tooltip)] pointer-events-none rounded-lg bg-[var(--bg-elevated)] border border-[var(--border-gold)] shadow-[var(--shadow-popover)] p-3 text-left"
           >
             <div className="flex items-center justify-between gap-2 mb-1.5">
               <span className="text-xs font-semibold text-[var(--accent-gold-hover)]">
                 {entry.term}
               </span>
               <span
-                className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${
+                className={cn(
+                  'text-[10px] px-1.5 py-0.5 rounded font-medium',
                   entry.appliesTo === 'pro-only'
                     ? 'bg-[var(--accent-gold-soft)] text-[var(--accent-gold-hover)] border border-[var(--border-gold)]'
                     : 'bg-white/6 text-[var(--text-secondary)] border border-[var(--border-subtle)]'
-                }`}
+                )}
               >
                 {entry.appliesTo === 'pro-only' ? '仅专业模式' : '双模式通用'}
               </span>

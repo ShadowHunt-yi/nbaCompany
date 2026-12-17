@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type { BadgeTier } from '@/domain';
 import { ensureAllHistoryPortraitIndex, getPlayerPortraitUrl } from '@/data/playerMedia';
+import { cn } from '@/utils/cn';
 
 interface SignatureTagSummary {
   readonly isSuperstar: boolean;
@@ -174,7 +175,7 @@ export const PlayerCard2K: React.FC<PlayerCard2KProps> = React.memo(
     if (variant === 'grid') {
       return (
         <div
-          className={`card2k-perspective select-none ${className}`}
+          className={cn('card2k-perspective select-none', className)}
           onMouseMove={handleMouseMove}
           onMouseLeave={handleMouseLeave}
         >
@@ -194,7 +195,7 @@ export const PlayerCard2K: React.FC<PlayerCard2KProps> = React.memo(
                   }
                 : undefined
             }
-            className={`card2k-tilt relative group ${onClick ? 'cursor-pointer' : ''}`}
+            className={cn('card2k-tilt relative group', onClick && 'cursor-pointer')}
             style={{
               filter: `drop-shadow(0 12px 22px rgba(0,0,0,0.62)) drop-shadow(0 0 14px ${theme.glowRgba})`,
             }}
@@ -386,7 +387,7 @@ export const PlayerCard2K: React.FC<PlayerCard2KProps> = React.memo(
     // ===================== 典藏赏析翻转形态（Showcase Card） =====================
     return (
       <div
-        className={`card2k-perspective w-full max-w-[348px] mx-auto select-none ${className}`}
+        className={cn('card2k-perspective w-full max-w-[348px] mx-auto select-none', className)}
         onMouseMove={handleMouseMove}
         onMouseLeave={handleMouseLeave}
       >
@@ -397,7 +398,7 @@ export const PlayerCard2K: React.FC<PlayerCard2KProps> = React.memo(
             filter: `drop-shadow(0 18px 34px rgba(0,0,0,0.75)) drop-shadow(0 0 22px ${theme.glowRgba})`,
           }}
         >
-          <div className={`card2k-flip-inner ${flipped ? 'is-flipped' : ''}`}>
+          <div className={cn('card2k-flip-inner', flipped && 'is-flipped')}>
             {/* ========== 正面：典藏全息英雄卡面 ========== */}
             <div
               className="card2k-face card2k-chamfer p-[2px]"
@@ -747,7 +748,10 @@ export const PlayerCard2K: React.FC<PlayerCard2KProps> = React.memo(
                       data.topBadges.map((b) => (
                         <span
                           key={b.id}
-                          className={`text-[9px] px-1.5 py-0.5 rounded border font-medium ${BADGE_CHIP_CLS[b.tier]}`}
+                          className={cn(
+                            'text-[9px] px-1.5 py-0.5 rounded border font-medium',
+                            BADGE_CHIP_CLS[b.tier]
+                          )}
                         >
                           {b.tier === 'legend' ? '🔥 ' : b.tier === 'hof' ? '✦ ' : ''}
                           {b.name}
@@ -790,7 +794,7 @@ export const PlayerCard2K: React.FC<PlayerCard2KProps> = React.memo(
 PlayerCard2K.displayName = 'PlayerCard2K';
 
 /**
- * 典藏球员卡全屏放大赏析弹窗（Portal z-[85]，支持 3D 倾角、正反面翻转、一键导出 760×1060 高清 PNG）
+ * 典藏球员卡全屏放大赏析弹窗（Portal --z-inspector (85)，支持 3D 倾角、正反面翻转、一键导出 760×1060 高清 PNG）
  */
 export const PlayerCardInspectorModal: React.FC<{
   data: UnifiedPlayerCardData | null;
@@ -880,7 +884,7 @@ export const PlayerCardInspectorModal: React.FC<{
   return createPortal(
     <div
       data-modal-layer="inspector"
-      className="fixed inset-0 z-[85] bg-[#04060B]/88 backdrop-blur-xl flex items-center justify-center p-4"
+      className="fixed inset-0 z-[var(--z-inspector)] bg-[#04060B]/88 backdrop-blur-xl flex items-center justify-center p-4"
       onClick={onClose}
     >
       <div

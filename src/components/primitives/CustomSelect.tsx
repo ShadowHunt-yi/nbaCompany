@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown } from 'lucide-react';
+import { cn } from '@/utils/cn';
 
 export interface SelectOption<T extends string = string> {
   value: T;
@@ -267,7 +268,7 @@ export function CustomSelect<T extends string = string>({
   const heightCls = size === 'sm' ? 'h-8 px-2.5 text-xs' : 'h-9 px-3 text-sm';
 
   return (
-    <div ref={rootRef} className={`relative ${className}`}>
+    <div ref={rootRef} className={cn('relative', className)}>
       <button
         ref={buttonRef}
         type="button"
@@ -278,11 +279,13 @@ export function CustomSelect<T extends string = string>({
         aria-activedescendant={activeDescendantId}
         onClick={() => (open ? closeMenu(false) : openMenu())}
         onKeyDown={handleKeyDown}
-        className={`w-full inline-flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-elevated)] border transition-colors duration-150 cursor-pointer focus:outline-none focus-visible:border-[var(--accent-gold)] focus-visible:ring-1 focus-visible:ring-[var(--accent-gold)]/50 ${heightCls} ${
+        className={cn(
+          'w-full inline-flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-elevated)] border transition-colors duration-150 cursor-pointer focus:outline-none focus-visible:border-[var(--accent-gold)] focus-visible:ring-1 focus-visible:ring-[var(--accent-gold)]/50',
+          heightCls,
           open
             ? 'border-[var(--border-gold)] text-[var(--text-primary)]'
             : 'border-[var(--border-strong)] text-[var(--text-primary)] hover:border-[var(--border-gold)]'
-        }`}
+        )}
       >
         <span className="flex items-center gap-2 min-w-0 truncate">
           {selected?.accentColor && (
@@ -294,9 +297,10 @@ export function CustomSelect<T extends string = string>({
           <span className="truncate font-medium">{selected?.label ?? placeholder}</span>
         </span>
         <ChevronDown
-          className={`w-3.5 h-3.5 shrink-0 text-[var(--text-secondary)] transition-transform duration-150 ${
-            open ? 'rotate-180 text-[var(--accent-gold)]' : ''
-          }`}
+          className={cn(
+            'w-3.5 h-3.5 shrink-0 text-[var(--text-secondary)] transition-transform duration-150',
+            open && 'rotate-180 text-[var(--accent-gold)]'
+          )}
         />
       </button>
 
@@ -318,9 +322,8 @@ export function CustomSelect<T extends string = string>({
               top: coords.top,
               bottom: coords.bottom,
               maxHeight: coords.maxHeight,
-              zIndex: 80,
             }}
-            className="overflow-y-auto rounded-lg bg-[#141925]/98 backdrop-blur-xl border border-[var(--border-strong)] shadow-[0_18px_42px_rgba(0,0,0,0.82)] py-1"
+            className="z-[var(--z-popover)] overflow-y-auto rounded-lg bg-[#141925]/98 backdrop-blur-xl border border-[var(--border-strong)] shadow-[0_18px_42px_rgba(0,0,0,0.82)] py-1"
           >
             {options.map((opt, idx) => {
               const isSelected = opt.value === value;
@@ -342,7 +345,8 @@ export function CustomSelect<T extends string = string>({
                     if (!opt.disabled) setActiveIndex(idx);
                   }}
                   onClick={() => commitIndex(idx)}
-                  className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                  className={cn(
+                    'w-full px-3 py-2 text-left text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed',
                     isSelected
                       ? isActive
                         ? 'bg-[var(--accent-gold-soft)] text-[var(--accent-gold-hover)] font-medium ring-1 ring-inset ring-[var(--border-gold)]/70'
@@ -350,7 +354,7 @@ export function CustomSelect<T extends string = string>({
                       : isActive
                         ? 'bg-[var(--surface-hover)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--border-gold)]/45'
                         : 'text-[var(--text-primary)] hover:bg-[var(--surface-hover)]'
-                  }`}
+                  )}
                 >
                   <span className="flex items-center gap-2 min-w-0">
                     {opt.accentColor && (

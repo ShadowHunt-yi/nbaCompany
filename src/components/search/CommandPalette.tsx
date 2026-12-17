@@ -3,6 +3,7 @@ import { Award, BookOpen, Building2, Compass, Search, User, X } from 'lucide-rea
 import { GLOSSARY_ENTRIES } from '@/domain';
 import { HISTORICAL_PLAYERS } from '@/data/historicalPlayers';
 import { useGameStore, type RouteId } from '@/store/useGameStore';
+import { cn } from '@/utils/cn';
 
 type ResultKind = 'action' | 'term' | 'player' | 'legend' | 'team';
 
@@ -331,7 +332,7 @@ export const CommandPalette: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 z-[75] flex items-start justify-center pt-[12vh] px-4 bg-black/70 backdrop-blur-md"
+      className="fixed inset-0 z-[var(--z-command)] flex items-start justify-center pt-[12vh] px-4 bg-black/70 backdrop-blur-md"
       role="dialog"
       aria-modal="true"
       aria-label="全局快速检索与命令面板"
@@ -399,11 +400,12 @@ export const CommandPalette: React.FC = () => {
                   type="button"
                   onMouseEnter={() => setSelectedIndex(idx)}
                   onClick={() => handleSelect(item)}
-                  className={`w-full rounded-xl px-3 py-2.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
+                  className={cn(
+                    'w-full rounded-xl px-3 py-2.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer',
                     active
                       ? 'bg-[var(--accent-gold-soft)] border border-[var(--border-gold)]/70'
                       : 'border border-transparent hover:bg-white/[0.05]'
-                  }`}
+                  )}
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <div

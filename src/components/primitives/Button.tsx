@@ -1,4 +1,5 @@
 import React from 'react';
+import { cn } from '@/utils/cn';
 
 type ButtonVariant = 'gold' | 'secondary' | 'ghost' | 'danger';
 type ButtonSize = 'sm' | 'md' | 'lg';
@@ -37,7 +38,12 @@ export const Button: React.FC<ButtonProps> = ({
     <button
       type="button"
       disabled={disabled}
-      className={`inline-flex items-center justify-center select-none transition-all duration-150 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none ${VARIANT_STYLES[variant]} ${SIZE_STYLES[size]} ${className}`}
+      className={cn(
+        'inline-flex items-center justify-center select-none transition-all duration-150 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none',
+        VARIANT_STYLES[variant],
+        SIZE_STYLES[size],
+        className
+      )}
       {...rest}
     >
       {children}

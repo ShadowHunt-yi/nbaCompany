@@ -46,6 +46,7 @@ import {
 } from '@/components/visuals/playerCardTheme';
 import { TeamLogo } from '@/components/visuals/TeamLogo';
 import type { PlayerBioMeta } from '@/data/playerBioMeta';
+import { cn } from '@/utils/cn';
 
 function getViewLabel(view: DrawerView, state: ReturnType<typeof useGameStore.getState>): string {
   switch (view.type) {
@@ -101,9 +102,10 @@ export const RightContextDrawer: React.FC = () => {
   return (
     <aside
       aria-label="上下文详情面板"
-      className={`fixed right-0 bottom-0 w-[392px] max-w-[94vw] z-[70] bg-[#0D111A]/95 backdrop-blur-2xl border-l border-white/15 shadow-[-20px_0_48px_rgba(0,0,0,0.72)] flex flex-col ${
+      className={cn(
+        'fixed right-0 bottom-0 w-[392px] max-w-[94vw] z-[var(--z-drawer)] bg-[#0D111A]/95 backdrop-blur-2xl border-l border-white/15 shadow-[-20px_0_48px_rgba(0,0,0,0.72)] flex flex-col',
         hasCompletedOnboarding && !anyModalOpen ? 'top-14' : 'top-0'
-      }`}
+      )}
     >
       {/* 顶部返回与关闭栏 */}
       <div className="h-12 px-4 border-b border-white/10 flex items-center justify-between gap-2 shrink-0 bg-white/[0.03]">
@@ -201,11 +203,12 @@ const GlossaryPanelContent: React.FC<{
             {catMeta.label}
           </span>
           <span
-            className={`inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded font-medium border ${
+            className={cn(
+              'inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded font-medium border',
               entry.appliesTo === 'pro-only'
                 ? 'bg-[var(--accent-gold-soft)] text-[var(--accent-gold-hover)] border-[var(--border-gold)]'
                 : 'bg-[#5896F7]/12 text-[#8AB4FA] border-[#5896F7]/30'
-            }`}
+            )}
           >
             {entry.appliesTo === 'pro-only' ? (
               <>
@@ -437,13 +440,14 @@ const PlayerPanelContent: React.FC<{
         <div className="flex items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5 font-medium">
             <HeartPulse
-              className={`w-3.5 h-3.5 ${
+              className={cn(
+                'w-3.5 h-3.5',
                 player.injury
                   ? player.injury.playable
                     ? 'text-[#EAB33D]'
                     : 'text-[#F06060]'
                   : 'text-[#3FD085]'
-              }`}
+              )}
             />
             {player.injury ? (
               <span className={player.injury.playable ? 'text-[#FDE68A]' : 'text-[#FCA5A5]'}>
@@ -466,13 +470,14 @@ const PlayerPanelContent: React.FC<{
               体能储备（疲劳值 {player.fatigue}%）
             </span>
             <span
-              className={`font-mono-code font-semibold ${
+              className={cn(
+                'font-mono-code font-semibold',
                 energyPct >= 70
                   ? 'text-[#3FD085]'
                   : energyPct >= 45
                     ? 'text-[#EAB33D]'
                     : 'text-[#F06060]'
-              }`}
+              )}
             >
               {energyPct}%
             </span>
@@ -504,11 +509,12 @@ const PlayerPanelContent: React.FC<{
             key={tab.id}
             type="button"
             onClick={() => setSubTab(tab.id)}
-            className={`h-8 rounded-md cursor-pointer transition-colors px-1 truncate ${
+            className={cn(
+              'h-8 rounded-md cursor-pointer transition-colors px-1 truncate',
               subTab === tab.id
                 ? 'bg-[var(--accent-gold-soft)] text-[var(--accent-gold-hover)] font-semibold border border-[var(--border-gold)]/50'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-            }`}
+            )}
           >
             {tab.label}
           </button>
@@ -644,7 +650,7 @@ const PlayerPanelContent: React.FC<{
                 ).map((item) => {
                   const cnt = player.traits.filter((t) => t.tier === item.tier).length;
                   return (
-                    <div key={item.tier} className={`rounded-md border py-1 ${item.cls}`}>
+                    <div key={item.tier} className={cn('rounded-md border py-1', item.cls)}>
                       <div className="font-bold text-xs tabular-nums">{cnt}</div>
                       <div className="text-[9px] opacity-85">{item.label}</div>
                     </div>
@@ -673,11 +679,12 @@ const PlayerPanelContent: React.FC<{
                       setBadgeCatFilter(cat.id);
                       setSelectedBadgeId(null);
                     }}
-                    className={`px-2 py-0.5 rounded-md border cursor-pointer transition-colors ${
+                    className={cn(
+                      'px-2 py-0.5 rounded-md border cursor-pointer transition-colors',
                       badgeCatFilter === cat.id
                         ? 'bg-[var(--accent-gold-soft)] border-[var(--border-gold)] text-[var(--accent-gold-hover)] font-semibold'
                         : 'bg-black/35 border-white/10 text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                    }`}
+                    )}
                   >
                     {cat.label}
                   </button>
@@ -717,11 +724,12 @@ const PlayerPanelContent: React.FC<{
                             key={badge.id}
                             type="button"
                             onClick={() => setSelectedBadgeId(badge.id)}
-                            className={`rounded-xl px-1.5 py-2 border flex flex-col items-center text-center gap-1 transition-all cursor-pointer ${
+                            className={cn(
+                              'rounded-xl px-1.5 py-2 border flex flex-col items-center text-center gap-1 transition-all cursor-pointer',
                               isSel
                                 ? 'bg-white/[0.08] border-[var(--accent-gold)] shadow-[0_0_14px_rgba(212,175,55,0.2)]'
                                 : 'bg-black/45 border-white/10 hover:border-white/25 hover:bg-white/[0.04]'
-                            }`}
+                            )}
                           >
                             <BadgeEmblem2K
                               badgeId={badge.id}
@@ -759,7 +767,10 @@ const PlayerPanelContent: React.FC<{
                                 {activeBadge.name}
                               </span>
                               <span
-                                className={`text-[10px] px-1.5 py-0.5 rounded border font-semibold shrink-0 ${BADGE_TIER_STYLE[activeBadge.tier].badgeCls}`}
+                                className={cn(
+                                  'text-[10px] px-1.5 py-0.5 rounded border font-semibold shrink-0',
+                                  BADGE_TIER_STYLE[activeBadge.tier].badgeCls
+                                )}
                               >
                                 {BADGE_TIER_STYLE[activeBadge.tier].label}
                               </span>
@@ -783,13 +794,14 @@ const PlayerPanelContent: React.FC<{
                             return (
                               <div
                                 key={t}
-                                className={`rounded px-1 py-0.5 text-center text-[9px] font-mono-code border ${
+                                className={cn(
+                                  'rounded px-1 py-0.5 text-center text-[9px] font-mono-code border',
                                   isCur
-                                    ? BADGE_TIER_STYLE[t].badgeCls + ' font-bold'
+                                    ? cn(BADGE_TIER_STYLE[t].badgeCls, 'font-bold')
                                     : reached
                                       ? 'bg-white/10 border-white/20 text-[var(--text-primary)]'
                                       : 'bg-black/35 border-white/8 text-[var(--text-muted)] opacity-55'
-                                }`}
+                                )}
                               >
                                 {BADGE_TIER_LABELS[t].short}
                               </div>
@@ -876,9 +888,10 @@ const PlayerPanelContent: React.FC<{
               return (
                 <div
                   key={scheme}
-                  className={`rounded-lg px-2 py-1.5 ${
-                    isCurrent ? 'bg-[var(--accent-gold-soft)] border border-[var(--border-gold)]/50' : ''
-                  }`}
+                  className={cn(
+                    'rounded-lg px-2 py-1.5',
+                    isCurrent && 'bg-[var(--accent-gold-soft)] border border-[var(--border-gold)]/50'
+                  )}
                 >
                   <div className="flex justify-between text-[11px] mb-0.5">
                     <span className={isCurrent ? 'text-[var(--accent-gold-hover)] font-semibold' : 'text-[var(--text-secondary)]'}>

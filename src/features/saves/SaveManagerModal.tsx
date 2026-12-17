@@ -17,6 +17,7 @@ import {
 } from '@/storage/saveRepository';
 import { useGameStore } from '@/store/useGameStore';
 import { Button } from '@/components/primitives/Button';
+import { cn } from '@/utils/cn';
 
 export const SaveManagerModal: React.FC = () => {
   const open = useGameStore((s) => s.saveModalOpen);
@@ -154,7 +155,7 @@ export const SaveManagerModal: React.FC = () => {
       onClick={(e) => {
         if (e.target === e.currentTarget) setOpen(false);
       }}
-      className="fixed inset-0 z-50 bg-[#04060A]/80 backdrop-blur-md flex items-center justify-center p-4"
+      className="fixed inset-0 z-[var(--z-modal)] bg-[#04060A]/80 backdrop-blur-md flex items-center justify-center p-4"
     >
       <div
         role="dialog"
@@ -291,9 +292,10 @@ export const SaveManagerModal: React.FC = () => {
                           }
                         >
                           <Save
-                            className={`w-3.5 h-3.5 ${
+                            className={cn(
+                              'w-3.5 h-3.5',
                               confirmingOw ? 'text-[#FCA5A5]' : 'text-[#6EE7A8]'
-                            }`}
+                            )}
                           />
                           <span>{confirmingOw ? '确认覆盖?' : '覆盖'}</span>
                         </Button>

@@ -32,6 +32,7 @@ import os
 import re
 import sys
 import tempfile
+import unicodedata
 import urllib.request
 from collections import defaultdict
 from pathlib import Path
@@ -110,6 +111,69 @@ NAME_CANONICAL_MAP = {
     "Mo Williams": "Mo Williams",
     "Isiah Thomas": "Isiah Thomas",
     "Isaiah Thomas": "Isaiah Thomas",
+    "DeAndre Ayton": "Deandre Ayton",
+    "Nicolas Claxton": "Nic Claxton",
+    "Mohamed Bamba": "Mo Bamba",
+    "Kenyon Martin Jr.": "KJ Martin",
+    "R.J. Barrett": "RJ Barrett",
+    "Enes Freedom": "Enes Kanter",
+    "Otto Porter Jr.": "Otto Porter",
+    "Kelly Oubre Jr.": "Kelly Oubre",
+    "Marvin Bagley III": "Marvin Bagley",
+    "Robert Williams III": "Robert Williams",
+    "Cameron Thomas": "Cam Thomas",
+    "Cameron Johnson": "Cam Johnson",
+    "Cameron Payne": "Cam Payne",
+    "Cameron Reddish": "Cam Reddish",
+    "Herbert Jones": "Herb Jones",
+    "Sviatoslav Mykhailiuk": "Svi Mykhailiuk",
+    "Guillermo Hernangomez": "Willy Hernangomez",
+    "Juan Hernangomez": "Juancho Hernangomez",
+}
+
+# Lowercase/punctuation-normalized alias keys used for strict player deduplication across archives
+PLAYER_DEDUP_ALIASES: dict[str, str] = {
+    "nicolas claxton": "nic claxton",
+    "mohamed bamba": "mo bamba",
+    "kenyon martin jr": "kj martin",
+    "enes freedom": "enes kanter",
+    "anfernee hardaway": "penny hardaway",
+    "ron artest": "metta world peace",
+    "predrag stojakovic": "peja stojakovic",
+    "nene hilario": "nene",
+    "otto porter jr": "otto porter",
+    "kelly oubre jr": "kelly oubre",
+    "marvin bagley iii": "marvin bagley",
+    "robert williams iii": "robert williams",
+    "cameron thomas": "cam thomas",
+    "cameron johnson": "cam johnson",
+    "cameron payne": "cam payne",
+    "cameron reddish": "cam reddish",
+    "herbert jones": "herb jones",
+    "sviatoslav mykhailiuk": "svi mykhailiuk",
+    "guillermo hernangomez": "willy hernangomez",
+    "juan hernangomez": "juancho hernangomez",
+    "nahshon hyland": "bones hyland",
+    "ishmael smith": "ish smith",
+    "maurice williams": "mo williams",
+    "louis williams": "lou williams",
+    "marcus morris sr": "marcus morris",
+    "xavier tillman sr": "xavier tillman",
+    "kevin knox ii": "kevin knox",
+    "lonnie walker iv": "lonnie walker",
+    "trey murphy iii": "trey murphy",
+    "dereck lively ii": "dereck lively",
+    "jaime jaquez jr": "jaime jaquez",
+    "gg jackson ii": "gg jackson",
+    "jabari smith jr": "jabari smith",
+    "danuel house jr": "danuel house",
+    "troy brown jr": "troy brown",
+    "kira lewis jr": "kira lewis",
+    "brandon boston jr": "brandon boston",
+    "harry giles iii": "harry giles",
+    "vernon carey jr": "vernon carey",
+    "alexandre sarr": "alex sarr",
+    "carlton carrington": "bub carrington",
 }
 
 # Fix rare 1-season BRef positional quirks for recognizable icons so lineups stay natural
@@ -755,6 +819,23 @@ def normalize_name(raw: str) -> str:
     return NAME_CANONICAL_MAP.get(s, s)
 
 
+def normalize_dedup_key(raw: str) -> str:
+    """Case-insensitive, diacritic/punctuation-stripped, alias-resolved deduplication key."""
+    nfd = unicodedata.normalize("NFD", raw.strip())
+    ascii_s = "".join(ch for ch in nfd if unicodedata.category(ch) != "Mn")
+    ascii_s = (
+        ascii_s.replace("đ", "d")
+        .replace("Đ", "d")
+        .replace("ł", "l")
+        .replace("Ł", "l")
+        .lower()
+    )
+    ascii_s = re.sub(r"['’`.]", "", ascii_s)
+    ascii_s = re.sub(r"[-_]", " ", ascii_s)
+    ascii_s = re.sub(r"\s+", " ", ascii_s).strip()
+    return PLAYER_DEDUP_ALIASES.get(ascii_s, ascii_s)
+
+
 def parse_existing_repo_metadata() -> tuple[dict[str, str], dict[str, int], dict[str, list[int]], set[str]]:
     """Extract canonical Chinese names, career peak POT, and scouting athletic priors from repo data."""
     zh_map: dict[str, str] = dict(CURATED_ZH_NAMES)
@@ -792,10 +873,15 @@ def parse_existing_repo_metadata() -> tuple[dict[str, str], dict[str, int], dict
         if ovr >= 87 or pot >= 91:
             iconic_names.add(eng)
 
-    # 3. Also load realBenchCatalog.ts if present for Chinese names
+    # 3. Also load realBenchCatalog.ts if present for Chinese names (supports both JSON-object and tuple styles)
     bench_path = ROOT / "src/data/realBenchCatalog.ts"
     if bench_path.exists():
         b_src = bench_path.read_text(encoding="utf-8")
+        for m in re.finditer(r'"name"\s*:\s*"([^"]+)"\s*,\s*"englishName"\s*:\s*"([^"]+)"', b_src):
+            zh = m.group(1)
+            eng = m.group(2)
+            if eng:
+                zh_map.setdefault(eng, zh)
         for m in re.finditer(r"\[\s*'([^']+)'\s*,\s*(?:'([^']+)'|\"([^\"]+)\")", b_src):
             zh = m.group(1)
             eng = (m.group(2) or m.group(3)).replace("\\'", "'")
@@ -903,10 +989,11 @@ def aggregate_bbgm_2019_2024_rows() -> dict[int, list[dict[str, Any]]]:
                 .replace("Ž", "Z").replace("Ö", "O").replace("Ü", "U").replace("É", "E")
                 .replace("Kristaps Porzingis", "Kristaps Porzingis")
             )
-            bbgm_pos_by_name[eng] = normalize_bbgm_pos(p.get("pos", "SF"))
+            dedup_key = normalize_dedup_key(eng)
+            bbgm_pos_by_name[dedup_key] = normalize_bbgm_pos(p.get("pos", "SF"))
             born_yr = p.get("born", {}).get("year")
             if isinstance(born_yr, int) and 1960 <= born_yr <= 2010:
-                bbgm_born_by_name[eng] = born_yr
+                bbgm_born_by_name[dedup_key] = born_yr
 
             for s in p.get("stats") or []:
                 if s.get("playoffs"):
@@ -923,9 +1010,11 @@ def aggregate_bbgm_2019_2024_rows() -> dict[int, list[dict[str, Any]]]:
                 if mins <= 0 or gp <= 0:
                     continue
 
-                key = (start_year, eng)
-                # Keep the most complete archive snapshot for each (start_year, player, team)
+                key = (start_year, dedup_key)
+                # Keep the most complete archive snapshot for each (start_year, normalized player, team)
                 entry = stints.setdefault(key, {"by_team": {}, "eng": eng, "startYear": start_year})
+                # Prefer later-archive canonical spelling (e.g. Nic Claxton / Deandre Ayton / Mo Bamba)
+                entry["eng"] = eng
                 tid_str = team_map[tid_int]
                 prev = entry["by_team"].get(tid_str)
                 if prev is None or mins >= prev.get("min", 0):
@@ -933,7 +1022,8 @@ def aggregate_bbgm_2019_2024_rows() -> dict[int, list[dict[str, Any]]]:
 
     seasons: dict[int, list[dict[str, Any]]] = defaultdict(list)
 
-    for (start_year, eng), entry in stints.items():
+    for (start_year, dedup_key), entry in stints.items():
+        eng = entry["eng"]
         rows = sorted(entry["by_team"].items(), key=lambda kv: float(kv[1].get("min", 0) or 0), reverse=True)
         if not rows:
             continue
@@ -997,9 +1087,9 @@ def aggregate_bbgm_2019_2024_rows() -> dict[int, list[dict[str, Any]]]:
         ewa_tot = sum(float(r.get("ewa", 0) or 0) for _, r in rows)
         war = max(-3.0, min(24.0, ewa_tot * 0.85))
 
-        born_yr = bbgm_born_by_name.get(eng, start_year - 25)
+        born_yr = bbgm_born_by_name.get(dedup_key, start_year - 25)
         age = max(19, min(43, (start_year + 1) - born_yr))
-        pos = STAR_POS_OVERRIDES.get((eng, start_year), bbgm_pos_by_name.get(eng, "SF"))
+        pos = STAR_POS_OVERRIDES.get((eng, start_year), bbgm_pos_by_name.get(dedup_key, "SF"))
 
         seasons[start_year].append({
             "pid": f"bbgm-{eng.lower().replace(' ', '-')}",
@@ -1431,6 +1521,12 @@ def build_outputs() -> None:
             if eng not in player_first_season:
                 player_first_season[eng] = (sy, r, ovr)
 
+    # Build normalized-key lookup for zh_map so spelling/casing variants resolve cleanly
+    zh_by_dedup: dict[str, str] = {}
+    for k, v in zh_map.items():
+        if v:
+            zh_by_dedup.setdefault(normalize_dedup_key(k), v)
+
     # 1. Build 10 Per-Era Lazy JSON files under src/data/generated/eras/era-{sy}.json (0 KB cold-start preload!)
     OUT_ERAS_DIR.mkdir(parents=True, exist_ok=True)
     for sy in PRESET_START_YEARS:
@@ -1438,13 +1534,14 @@ def build_outputs() -> None:
         avg_ts, avg_3par = era_avgs[sy]
 
         scored = []
-        seen_names: set[str] = set()
+        seen_keys: set[str] = set()
         for r in recs:
             if r["min"] < 80 and r["eng"] not in iconic_names:
                 continue
-            if r["eng"] in seen_names:
+            dedup_key = normalize_dedup_key(r["eng"])
+            if dedup_key in seen_keys:
                 continue
-            seen_names.add(r["eng"])
+            seen_keys.add(dedup_key)
             ovr, pot, ratings, baseline = compute_era_ratings(
                 r, career_peak_ovr.get(r["eng"], 0), legend_ratings_map.get(r["eng"]), avg_ts, avg_3par
             )
@@ -1492,7 +1589,7 @@ def build_outputs() -> None:
         matched_ids = 0
         zh_hits = 0
         for r, ovr, pot, ratings, baseline in chosen:
-            zh = zh_map.get(r["eng"], "")
+            zh = zh_map.get(r["eng"]) or zh_by_dedup.get(normalize_dedup_key(r["eng"]), "")
             if zh:
                 zh_hits += 1
             if r["eng"].lower() in nba_index_keys:

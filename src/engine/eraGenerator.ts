@@ -20,17 +20,73 @@ import {
   type EraSnapshotTuple,
 } from '@/data/eraSnapshotLoader';
 import { HISTORICAL_PLAYERS } from '@/data/historicalPlayers';
+import { normalizePlayerDedupKey, resolveHistoricalZhName } from '@/data/historicalZhNames';
 import { buildInboxForTeam, buildScheduleForTeam, createInitialLeagueState } from '@/data/initialLeague';
 import { getSeasonStaffBudget } from '@/data/staffMarket';
+import { INITIAL_TEAMS } from '@/data/teams';
 import { getHistoricalFranchiseIdentity } from './eraFranchises';
 import { getEraRulesProfile } from './eraRules';
 import { generateFreeAgentPool } from './freeAgency';
 import { generateOwnerGoals } from './livingLeague';
 import { canPlayerPlaySlot } from './tacticsFit';
 
-const LEGEND_BY_ENG_LOWER = new Map<string, HistoricalPlayer>(
-  HISTORICAL_PLAYERS.map((lg) => [lg.englishName.toLowerCase(), lg])
+const LEGEND_BY_DEDUP_KEY = new Map<string, HistoricalPlayer>(
+  HISTORICAL_PLAYERS.map((lg) => [normalizePlayerDedupKey(lg.englishName), lg])
 );
+
+/**
+ * 构造 30 支球队的干净空壳（克隆自 INITIAL_TEAMS 并清空战绩、轮换与薪资占位），
+ * 专供历史纪元（1980–2024）高速初始化，彻底免除构造并丢弃 360 名 2026–27 现代球员的冷启动开销。
+ */
+export function createEmptyTeamsShell(): Record<string, Team> {
+  const teams = structuredClone(INITIAL_TEAMS);
+  for (const tid of Object.keys(teams)) {
+    const t = teams[tid];
+    t.wins = 0;
+    t.losses = 0;
+    t.hardCappedAtFirstApron = false;
+    t.capHoldsTotal = 0;
+    t.deadCapTotal = 0;
+    t.deadCapSchedule = [];
+    t.mentorships = [];
+    t.tactics.startingLineup = { PG: '', SG: '', SF: '', PF: '', C: '' };
+    t.tactics.defensiveMatchup = { stopperId: null, doubleTeamStar: false };
+    t.tactics.rotationMinutes = {};
+  }
+  return teams;
+}
+
+/**
+ * 对原始历史快照球员元组执行大小写不敏感 + 已知别名（如 DeAndre/Deandre Ayton、Nicolas/Nic Claxton、
+ * Mohamed/Mo Bamba、Kenyon Martin Jr./KJ Martin）去重：
+ * 若同一球员出现多条变体，优先保留带中文译名、OVR 更高、出场数更多的完整条目，杜绝同队/跨队重复生成。
+ */
+export function deduplicateEraSnapshotTuples(tuples: EraSnapshotTuple[]): EraSnapshotTuple[] {
+  const indexByKey = new Map<string, number>();
+  const deduped: EraSnapshotTuple[] = [];
+
+  for (const tuple of tuples) {
+    const key = normalizePlayerDedupKey(tuple[0]);
+    const existingIdx = indexByKey.get(key);
+    if (existingIdx === undefined) {
+      indexByKey.set(key, deduped.length);
+      deduped.push(tuple);
+      continue;
+    }
+    const prev = deduped[existingIdx];
+    const prevHasZh = Boolean(prev[1]?.trim());
+    const currHasZh = Boolean(tuple[1]?.trim());
+    const shouldReplace =
+      (currHasZh && !prevHasZh) ||
+      (currHasZh === prevHasZh &&
+        (tuple[5] > prev[5] || (tuple[5] === prev[5] && (tuple[8]?.[0] ?? 0) > (prev[8]?.[0] ?? 0))));
+    if (shouldReplace) {
+      deduped[existingIdx] = tuple;
+    }
+  }
+
+  return deduped;
+}
 
 export interface EraPreset {
   startYear: number;
@@ -509,8 +565,8 @@ function buildRealEraPlayerFromSnapshot(
   const [gp, mpg, ppg, rpg, apg, tsPct, threePct, usgPct, threePar, ftar, raptorWar] = st;
 
   const seasonLabel = `${startYear}–${String(startYear + 1).slice(-2)}`;
-  const legendMeta = LEGEND_BY_ENG_LOWER.get(englishName.toLowerCase());
-  const displayName = zhRaw || legendMeta?.name || englishName;
+  const legendMeta = LEGEND_BY_DEDUP_KEY.get(normalizePlayerDedupKey(englishName));
+  const displayName = resolveHistoricalZhName(englishName, zhRaw) || legendMeta?.name || englishName;
   const ratings: PlayerRatings = {
     finishing: fin,
     shooting: sht,
@@ -932,10 +988,10 @@ export function buildHistoricalDraftClass(
   rand: () => number = mulberry32(nextDraftYear * 7919),
   existingEnglishNames?: Set<string>
 ): DraftProspect[] {
-  const existingLower = new Set<string>(
-    Array.from(existingEnglishNames ?? []).map((n) => n.toLowerCase())
+  const existingKeys = new Set<string>(
+    Array.from(existingEnglishNames ?? []).map((n) => normalizePlayerDedupKey(n))
   );
-  const seenEngLower = new Set<string>();
+  const seenKeys = new Set<string>();
   const list: DraftProspect[] = [];
 
   // 1. 优先载入由真实历史数据自动抽取的当年完整新秀批次（1980–2024），2025/2026 无缝衔接真实顶流新秀届！
@@ -944,10 +1000,11 @@ export function buildHistoricalDraftClass(
     MODERN_REAL_DRAFT_COHORTS[nextDraftYear] ??
     [];
   for (const [eng, zhRaw, pos, age, rookieOvr, peakPot] of cachedCohort) {
-    const key = eng.toLowerCase();
-    if (existingLower.has(key) || seenEngLower.has(key)) continue;
-    seenEngLower.add(key);
-    const lgMeta = LEGEND_BY_ENG_LOWER.get(key);
+    const key = normalizePlayerDedupKey(eng);
+    if (existingKeys.has(key) || seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    const lgMeta = LEGEND_BY_DEDUP_KEY.get(key);
+    const resolvedName = resolveHistoricalZhName(eng, zhRaw) || lgMeta?.name || eng;
     const loOvr = Math.max(70, rookieOvr - 3);
     const hiOvr = Math.min(92, rookieOvr + 3);
     const loPot = Math.max(loOvr + 2, peakPot - 3);
@@ -956,7 +1013,7 @@ export function buildHistoricalDraftClass(
     const slug = eng.toLowerCase().replace(/[^a-z0-9]+/g, '-');
     list.push({
       id: `hist-prospect-${nextDraftYear}-${slug}`,
-      name: zhRaw || lgMeta?.name || eng,
+      name: resolvedName,
       englishName: eng,
       age,
       position: pos,
@@ -973,7 +1030,7 @@ export function buildHistoricalDraftClass(
         (peakPot >= 93 ? '历史级建队核心' : peakPot >= 86 ? '全明星级主力拼图' : 'NBA 实力派轮换新秀'),
       strengths: peakPot >= 93 ? ['历史级天赋天花板', '即战力出众'] : ['真实 NBA 赛场历练', '即插即用轮换'],
       weaknesses: ['新秀赛季尚需适应联盟节奏'],
-      comparison: `${zhRaw || eng}（真实历史原型）`,
+      comparison: `${resolvedName}（真实历史原型）`,
     });
   }
 
@@ -981,15 +1038,15 @@ export function buildHistoricalDraftClass(
   const realRookies = HISTORICAL_PLAYERS.filter((lg) => {
     const [s] = parseActiveRange(lg.activeYears);
     if (s !== nextDraftYear) return false;
-    const key = lg.englishName.toLowerCase();
-    if (existingLower.has(key) || seenEngLower.has(key)) return false;
+    const key = normalizePlayerDedupKey(lg.englishName);
+    if (existingKeys.has(key) || seenKeys.has(key)) return false;
     return true;
   })
     .sort((a, b) => b.peakOvr - a.peakOvr)
     .slice(0, 8);
 
   for (const lg of realRookies) {
-    seenEngLower.add(lg.englishName.toLowerCase());
+    seenKeys.add(normalizePlayerDedupKey(lg.englishName));
     const idx = list.length;
     const loOvr = Math.max(75, lg.peakOvr - 14);
     const hiOvr = Math.max(82, lg.peakOvr - 7);
@@ -1065,7 +1122,7 @@ export function buildHistoricalDraftClass(
 }
 
 function finalizeTeamsLineupsAndPicks(
-  base: LeagueState,
+  baseTeams: Record<string, Team>,
   players: Record<string, Player>,
   startYear: number,
   capRules: LeagueCapRules,
@@ -1075,9 +1132,14 @@ function finalizeTeamsLineupsAndPicks(
   const teams: Record<string, Team> = {};
   const positions: Position[] = ['PG', 'SG', 'SF', 'PF', 'C'];
   const directions: TeamDirection[] = ['contender', 'playoff', 'retool', 'rebuild'];
+  const isHistoricalEra = startYear < 2026;
+  const activeNamesInEra = isHistoricalEra
+    ? new Set(Object.values(players).map((p) => p.name))
+    : null;
+  const eraRules = getEraRulesProfile(startYear + 1);
 
   const topAvgByTeam: Record<string, number> = {};
-  for (const [tid, t] of Object.entries(base.teams)) {
+  for (const [tid, t] of Object.entries(baseTeams)) {
     const roster = Object.values(players)
       .filter((p) => p.teamId === tid)
       .sort((a, b) => b.ovr - a.ovr);
@@ -1104,7 +1166,6 @@ function finalizeTeamsLineupsAndPicks(
     const rotationMinutes = normalizeRotationMinutes(roster, rawRotationMinutes, startingLineup);
 
     const payroll = roster.reduce((s, p) => s + p.contract.currentSalary, 0);
-    const eraRules = getEraRulesProfile(startYear + 1);
     const isUnderCap = payroll < capRules.salaryCap;
     const isOverFirst = eraRules.doubleApronCba && payroll >= capRules.firstApron;
     const isOverSecond = eraRules.doubleApronCba && payroll >= capRules.secondApron;
@@ -1122,10 +1183,6 @@ function finalizeTeamsLineupsAndPicks(
             : 'rebuild';
 
     // 历史时代（< 2026）过滤掉未来年份总冠军、避免把 1984 现役球星写成已退役名宿，并挂载真实历史名帅与时代战术
-    const isHistoricalEra = startYear < 2026;
-    const activeNamesInEra = isHistoricalEra
-      ? new Set(Object.values(players).map((p) => p.name))
-      : null;
     const eraChampYears = isHistoricalEra
       ? t.championshipYears.filter((y) => y <= startYear)
       : t.championshipYears;
@@ -1248,7 +1305,7 @@ export function createEraLeagueState(startYear: number, userTeamId = 'LAL'): Lea
     };
   }
 
-  const base = createInitialLeagueState(userTeamId);
+  const baseTeams = createEmptyTeamsShell();
   const rand = mulberry32(clampedYear * 2654435761);
   const capRules = buildHistoricalCapRules(clampedYear);
   const seasonYear = clampedYear + 1;
@@ -1256,10 +1313,10 @@ export function createEraLeagueState(startYear: number, userTeamId = 'LAL'): Lea
 
   const players: Record<string, Player> = {};
   const countByTeam: Record<string, number> = {};
-  const validTeamIds = new Set(Object.keys(base.teams));
+  const validTeamIds = new Set(Object.keys(baseTeams));
   for (const tid of validTeamIds) countByTeam[tid] = 0;
 
-  const usedEnglishLower = new Set<string>();
+  const usedDedupKeys = new Set<string>();
   const usedNames = new Set<string>();
   let realHistoricalCount = 0;
 
@@ -1268,14 +1325,15 @@ export function createEraLeagueState(startYear: number, userTeamId = 'LAL'): Lea
   if (presetPayload && presetPayload.players.length > 0) {
     const srcLabel =
       clampedYear <= 2018 ? 'FiveThirtyEight CC-BY 4.0' : 'BBGM Open-Source NBA Stats (2019–2025)';
-    for (const tuple of presetPayload.players) {
-      const engLower = tuple[0].toLowerCase();
+    const dedupedTuples = deduplicateEraSnapshotTuples(presetPayload.players);
+    for (const tuple of dedupedTuples) {
+      const dedupKey = normalizePlayerDedupKey(tuple[0]);
       const tid = validTeamIds.has(tuple[2]) ? tuple[2] : 'LAL';
-      if (usedEnglishLower.has(engLower) || countByTeam[tid] >= 12) continue;
+      if (usedDedupKeys.has(dedupKey) || countByTeam[tid] >= 12) continue;
       const pl = buildRealEraPlayerFromSnapshot(tuple, clampedYear, capRules, rand, srcLabel);
       if (usedNames.has(pl.name)) continue;
       players[pl.id] = pl;
-      usedEnglishLower.add(engLower);
+      usedDedupKeys.add(dedupKey);
       usedNames.add(pl.name);
       countByTeam[tid] += 1;
       realHistoricalCount += 1;
@@ -1289,13 +1347,13 @@ export function createEraLeagueState(startYear: number, userTeamId = 'LAL'): Lea
         if (!match) continue;
         const [sy, tidRaw, pos, age, ovr, r6, st9] = match;
         const tid = validTeamIds.has(tidRaw) ? tidRaw : 'LAL';
-        const engLower = eng.toLowerCase();
-        if (usedEnglishLower.has(engLower) || countByTeam[tid] >= 12) continue;
-        const lgMeta = LEGEND_BY_ENG_LOWER.get(engLower);
+        const dedupKey = normalizePlayerDedupKey(eng);
+        if (usedDedupKeys.has(dedupKey) || countByTeam[tid] >= 12) continue;
+        const lgMeta = LEGEND_BY_DEDUP_KEY.get(dedupKey);
         const pot = age <= 24 ? Math.max(ovr + (25 - age) * 2, lgMeta?.peakOvr ?? ovr + 4) : ovr;
         const synthTuple: EraSnapshotTuple = [
           eng,
-          lgMeta?.name ?? '',
+          resolveHistoricalZhName(eng, lgMeta?.name) ?? '',
           tid,
           pos,
           age,
@@ -1307,7 +1365,7 @@ export function createEraLeagueState(startYear: number, userTeamId = 'LAL'): Lea
         const pl = buildRealEraPlayerFromSnapshot(synthTuple, clampedYear, capRules, rand);
         if (usedNames.has(pl.name)) continue;
         players[pl.id] = pl;
-        usedEnglishLower.add(engLower);
+        usedDedupKeys.add(dedupKey);
         usedNames.add(pl.name);
         countByTeam[tid] += 1;
         realHistoricalCount += 1;
@@ -1321,8 +1379,8 @@ export function createEraLeagueState(startYear: number, userTeamId = 'LAL'): Lea
     });
 
     for (const lg of activeLegends) {
-      const engLower = lg.englishName.toLowerCase();
-      if (usedEnglishLower.has(engLower) || usedNames.has(lg.name)) continue;
+      const dedupKey = normalizePlayerDedupKey(lg.englishName);
+      if (usedDedupKeys.has(dedupKey) || usedNames.has(lg.name)) continue;
       const validPlayed = lg.teamsPlayed.filter((tid) => validTeamIds.has(tid));
       const [s, e] = parseActiveRange(lg.activeYears);
       const ratio = (clampedYear - s) / Math.max(1, e - s);
@@ -1347,7 +1405,7 @@ export function createEraLeagueState(startYear: number, userTeamId = 'LAL'): Lea
         ...pl,
         eraVersionTag: `${clampedYear}–${String(clampedYear + 1).slice(-2)}`,
       };
-      usedEnglishLower.add(engLower);
+      usedDedupKeys.add(dedupKey);
       usedNames.add(pl.name);
       countByTeam[teamId] += 1;
       realHistoricalCount += 1;
@@ -1399,7 +1457,7 @@ export function createEraLeagueState(startYear: number, userTeamId = 'LAL'): Lea
   }
 
   const { teams, picks } = finalizeTeamsLineupsAndPicks(
-    base,
+    baseTeams,
     players,
     clampedYear,
     capRules,
@@ -1412,7 +1470,6 @@ export function createEraLeagueState(startYear: number, userTeamId = 'LAL'): Lea
   const eraRules = getEraRulesProfile(seasonYear);
   const label = preset ? `${preset.seasonLabel} · ${preset.title}` : `${capRules.seasonLabel} 历史穿越`;
   const league: LeagueState = {
-    ...base,
     seasonYear,
     currentDate: `${clampedYear}-10-24`,
     phase: 'REGULAR_SEASON',
@@ -1423,10 +1480,14 @@ export function createEraLeagueState(startYear: number, userTeamId = 'LAL'): Lea
     players,
     picks,
     prospects,
+    scoutingPoints: 12,
+    lotteryCompleted: false,
+    gmFired: false,
     schedule: buildScheduleForTeam(userTeamId, clampedYear, 0),
     playInResults: [],
     playoffs: null,
     lotteryResults: [],
+    freeAgents: [],
     latestAwards: null,
     allStarRosters: null,
     allNbaTeams: null,
@@ -1442,6 +1503,8 @@ export function createEraLeagueState(startYear: number, userTeamId = 'LAL'): Lea
       seasonPpg: { playerName: '历史单季得分王', teamId: 'CHI', value: 34.0, seasonLabel: `${clampedYear - 1}–${String(clampedYear).slice(-2)}` },
     },
     inbox: buildInboxForTeam(teams, players, userTeamId, capRules.seasonLabel, `${clampedYear}-10-24`),
+    ownerGoals: [],
+    lastWeekRecap: null,
     dynastyHistory: [],
     isFantasyLegendsMode: false,
     scenarioMeta: {
@@ -1603,7 +1666,7 @@ export function createRandomNbaUniverse(
   }
 
   const { teams, picks } = finalizeTeamsLineupsAndPicks(
-    base,
+    base.teams,
     players,
     2026,
     capRules,

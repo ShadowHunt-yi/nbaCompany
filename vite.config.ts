@@ -20,22 +20,14 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          // 1. Rollup commonjsHelpers 与核心运行时独立归入 vendor-core，彻底消除 vendor-core <-> vendor-charts 循环分包
+          // 1. Rollup commonjsHelpers 与核心运行时独立归入 vendor-core
           if (
             id.includes('commonjsHelpers') ||
             /node_modules\/(react|react-dom|scheduler|zustand|lucide-react|idb)\//.test(id)
           ) {
             return 'vendor-core';
           }
-          // 2. Recharts 及其完整依赖子树归入 vendor-charts（仅打开详情抽屉雷达图时按需懒加载，首屏 0 预载）
-          if (
-            /node_modules\/(recharts|recharts-scale|victory-vendor|d3-|lodash|decimal\.js-light|eventemitter3|react-smooth|react-is|prop-types|clsx)\//.test(
-              id
-            )
-          ) {
-            return 'vendor-charts';
-          }
-          // 3. Three.js 按 WebGPU/TSL、Core 与 WebGL 三层拆分，全量随 3D 舞台/播报室异步按需加载
+          // 2. Three.js 按 WebGPU/TSL、Core 与 WebGL 三层拆分，全量随 3D 舞台/播报室异步按需加载
           if (
             id.includes('node_modules/three/build/three.webgpu') ||
             id.includes('node_modules/three/build/three.tsl')

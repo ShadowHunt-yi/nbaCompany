@@ -140,13 +140,8 @@ interface SimCastShotChartProps {
   onReplayShot: (eventIndex: number) => void;
 }
 
-export const SimCastShotChart: React.FC<SimCastShotChartProps> = ({
-  events,
-  homeTeam,
-  awayTeam,
-  activeReplayIdx,
-  onReplayShot,
-}) => {
+export const SimCastShotChart: React.FC<SimCastShotChartProps> = React.memo(
+  ({ events, homeTeam, awayTeam, activeReplayIdx, onReplayShot }) => {
   const [filter, setFilter] = useState<'all' | 'away' | 'home'>('all');
   const [hovered, setHovered] = useState<ShotChartDot | null>(null);
 
@@ -404,4 +399,7 @@ export const SimCastShotChart: React.FC<SimCastShotChartProps> = ({
       </div>
     </div>
   );
-};
+  }
+);
+
+SimCastShotChart.displayName = 'SimCastShotChart';

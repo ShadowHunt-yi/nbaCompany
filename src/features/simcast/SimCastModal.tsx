@@ -1,11 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Area,
-  AreaChart,
-  ReferenceLine,
-  ResponsiveContainer,
-  YAxis,
-} from 'recharts';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -28,7 +21,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import type { DefenseScheme, OffenseScheme, Position } from '@/domain';
+import type { DefenseScheme, OffenseScheme, Player, Position, Team } from '@/domain';
 import { soundEngine } from '@/audio/soundEngine';
 import { cn } from '@/utils/cn';
 import { exportPosterPng } from '@/utils/posterExport';
@@ -301,6 +294,540 @@ const SIMCAST_LAYOUT = {
     ),
 };
 
+interface ShotClockStore {
+  subscribe: (listener: () => void) => () => void;
+  getSnapshot: () => number;
+  set: (next: number) => void;
+}
+
+function createShotClockStore(initial = 24): ShotClockStore {
+  let value = initial;
+  const listeners = new Set<() => void>();
+  return {
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    getSnapshot() {
+      return value;
+    },
+    set(next) {
+      if (next === value) return;
+      value = next;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+/**
+ * 独立订阅 24 秒进攻计时器胶囊：4x/12x 高频读秒仅重绘该 1 个节点，彻底隔离 SimCastModal 全树重渲染！
+ */
+const ShotClockPill: React.FC<{ store: ShotClockStore }> = React.memo(({ store }) => {
+  const seconds = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  return (
+    <div
+      title="24 秒 / 前场板 14 秒进攻计时器"
+      className={SIMCAST_LAYOUT.shotClock(seconds)}
+    >
+      {seconds}
+    </div>
+  );
+});
+ShotClockPill.displayName = 'ShotClockPill';
+
+interface MomentumPoint {
+  idx: number;
+  prob: number;
+  quarter: number;
+  clockStr: string;
+  homeScore: number;
+  awayScore: number;
+  leadDelta: number;
+}
+
+const MOMENTUM_SVG_W = 400;
+const MOMENTUM_SVG_H = 64;
+const MOMENTUM_PAD_Y = 4;
+const MOMENTUM_PLOT_H = MOMENTUM_SVG_H - MOMENTUM_PAD_Y * 2;
+const MOMENTUM_MID_Y = MOMENTUM_SVG_H / 2;
+
+function momentumProbToY(prob: number): number {
+  const clamped = Math.max(0, Math.min(100, prob));
+  return MOMENTUM_PAD_Y + ((100 - clamped) / 100) * MOMENTUM_PLOT_H;
+}
+
+function ensureReadableChartColor(color: string, fallback: string): string {
+  const match = /^#([0-9a-f]{6})$/i.exec(color.trim());
+  if (!match) return color || fallback;
+  const hex = match[1];
+  const r = parseInt(hex.slice(0, 2), 16);
+  const g = parseInt(hex.slice(2, 4), 16);
+  const b = parseInt(hex.slice(4, 6), 16);
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  if (lum >= 92) return color;
+  const lift = 0.48;
+  const nr = Math.round(r + (255 - r) * lift);
+  const ng = Math.round(g + (255 - g) * lift);
+  const nb = Math.round(b + (255 - b) * lift);
+  return `#${nr.toString(16).padStart(2, '0')}${ng.toString(16).padStart(2, '0')}${nb.toString(16).padStart(2, '0')}`;
+}
+
+function buildMonotoneCubicPath(pts: ReadonlyArray<{ x: number; y: number }>): string {
+  const n = pts.length;
+  if (n === 0) return '';
+  if (n === 1) return `M 0 ${pts[0].y.toFixed(2)} L ${MOMENTUM_SVG_W} ${pts[0].y.toFixed(2)}`;
+  if (n === 2) {
+    return `M ${pts[0].x.toFixed(2)} ${pts[0].y.toFixed(2)} L ${pts[1].x.toFixed(2)} ${pts[1].y.toFixed(2)}`;
+  }
+
+  const dx: number[] = new Array(n - 1);
+  const slopes: number[] = new Array(n - 1);
+  for (let i = 0; i < n - 1; i++) {
+    dx[i] = Math.max(1e-4, pts[i + 1].x - pts[i].x);
+    slopes[i] = (pts[i + 1].y - pts[i].y) / dx[i];
+  }
+
+  const tangents: number[] = new Array(n);
+  tangents[0] = slopes[0];
+  tangents[n - 1] = slopes[n - 2];
+  for (let i = 1; i < n - 1; i++) {
+    const s0 = slopes[i - 1];
+    const s1 = slopes[i];
+    if (s0 * s1 <= 0) {
+      tangents[i] = 0;
+    } else {
+      const avg = (s0 + s1) * 0.5;
+      const limit = 3 * Math.min(Math.abs(s0), Math.abs(s1));
+      tangents[i] = Math.sign(avg) * Math.min(Math.abs(avg), limit);
+    }
+  }
+
+  let d = `M ${pts[0].x.toFixed(2)} ${pts[0].y.toFixed(2)}`;
+  for (let i = 0; i < n - 1; i++) {
+    const step = dx[i] / 3;
+    const cp1x = pts[i].x + step;
+    const cp1y = Math.max(MOMENTUM_PAD_Y, Math.min(MOMENTUM_SVG_H - MOMENTUM_PAD_Y, pts[i].y + tangents[i] * step));
+    const cp2x = pts[i + 1].x - step;
+    const cp2y = Math.max(MOMENTUM_PAD_Y, Math.min(MOMENTUM_SVG_H - MOMENTUM_PAD_Y, pts[i + 1].y - tangents[i + 1] * step));
+    d += ` C ${cp1x.toFixed(2)} ${cp1y.toFixed(2)}, ${cp2x.toFixed(2)} ${cp2y.toFixed(2)}, ${pts[i + 1].x.toFixed(2)} ${pts[i + 1].y.toFixed(2)}`;
+  }
+  return d;
+}
+
+interface MomentumAreaChartProps {
+  data: ReadonlyArray<MomentumPoint>;
+  homeAbbr: string;
+  awayAbbr: string;
+  homeColor: string;
+  awayColor: string;
+}
+
+/**
+ * 零依赖原生 SVG 胜率动量图（主客队配色按 50%/0 分差中轴自动分色渐变 + 悬浮十字线与分差提示）
+ */
+const MomentumAreaChart: React.FC<MomentumAreaChartProps> = React.memo(
+  ({ data, homeAbbr, awayAbbr, homeColor, awayColor }) => {
+    const uid = useId().replace(/:/g, '');
+    const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+
+    const safeHomeColor = useMemo(
+      () => ensureReadableChartColor(homeColor, '#E5C158'),
+      [homeColor]
+    );
+    const safeAwayColor = useMemo(
+      () => ensureReadableChartColor(awayColor, '#38BDF8'),
+      [awayColor]
+    );
+
+    const { points, linePath, areaPath } = useMemo(() => {
+      if (data.length === 0) {
+        return { points: [] as Array<{ x: number; y: number }>, linePath: '', areaPath: '' };
+      }
+      if (data.length === 1) {
+        const y = momentumProbToY(data[0].prob);
+        return {
+          points: [{ x: MOMENTUM_SVG_W, y }],
+          linePath: `M 0 ${y.toFixed(2)} L ${MOMENTUM_SVG_W} ${y.toFixed(2)}`,
+          areaPath: `M 0 ${MOMENTUM_MID_Y} L 0 ${y.toFixed(2)} L ${MOMENTUM_SVG_W} ${y.toFixed(2)} L ${MOMENTUM_SVG_W} ${MOMENTUM_MID_Y} Z`,
+        };
+      }
+      const denom = data.length - 1;
+      const pts = data.map((d, i) => ({
+        x: (i / denom) * MOMENTUM_SVG_W,
+        y: momentumProbToY(d.prob),
+      }));
+      const line = buildMonotoneCubicPath(pts);
+      const firstX = pts[0].x.toFixed(2);
+      const lastX = pts[pts.length - 1].x.toFixed(2);
+      const area = `${line} L ${lastX} ${MOMENTUM_MID_Y} L ${firstX} ${MOMENTUM_MID_Y} Z`;
+      return { points: pts, linePath: line, areaPath: area };
+    }, [data]);
+
+    const handleMouseMove = useCallback(
+      (e: React.MouseEvent<HTMLDivElement>) => {
+        if (data.length === 0) return;
+        const rect = e.currentTarget.getBoundingClientRect();
+        if (rect.width <= 0) return;
+        const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+        const idx = data.length === 1 ? 0 : Math.round(ratio * (data.length - 1));
+        setHoverIdx((prev) => (prev === idx ? prev : idx));
+      },
+      [data.length]
+    );
+
+    const handleMouseLeave = useCallback(() => {
+      setHoverIdx(null);
+    }, []);
+
+    const hoveredPoint =
+      hoverIdx !== null && hoverIdx < data.length ? data[hoverIdx] : null;
+    const hoveredCoord =
+      hoverIdx !== null && hoverIdx < points.length ? points[hoverIdx] : null;
+    const hoverPctX =
+      hoveredCoord !== null ? (hoveredCoord.x / MOMENTUM_SVG_W) * 100 : 0;
+    const hoverPctY =
+      hoveredCoord !== null ? (hoveredCoord.y / MOMENTUM_SVG_H) * 100 : 50;
+
+    const latestProb = data.length > 0 ? Math.round(data[data.length - 1].prob) : 50;
+    const fillGradId = `simcast-mom-fill-${uid}`;
+    const strokeGradId = `simcast-mom-stroke-${uid}`;
+
+    return (
+      <div
+        className="relative h-[64px] w-full select-none cursor-crosshair"
+        onMouseMove={handleMouseMove}
+        onMouseLeave={handleMouseLeave}
+      >
+        <svg
+          viewBox={`0 0 ${MOMENTUM_SVG_W} ${MOMENTUM_SVG_H}`}
+          preserveAspectRatio="none"
+          width="100%"
+          height="100%"
+          role="img"
+          aria-label={`实时胜率动量曲线：${homeAbbr} ${latestProb}%，${awayAbbr} ${100 - latestProb}%`}
+          className="block w-full h-full overflow-visible"
+        >
+          <defs>
+            <linearGradient
+              id={fillGradId}
+              x1="0"
+              y1={MOMENTUM_PAD_Y}
+              x2="0"
+              y2={MOMENTUM_SVG_H - MOMENTUM_PAD_Y}
+              gradientUnits="userSpaceOnUse"
+            >
+              <stop offset="0%" stopColor={safeHomeColor} stopOpacity={0.36} />
+              <stop offset="50%" stopColor={safeHomeColor} stopOpacity={0.05} />
+              <stop offset="50%" stopColor={safeAwayColor} stopOpacity={0.05} />
+              <stop offset="100%" stopColor={safeAwayColor} stopOpacity={0.36} />
+            </linearGradient>
+            <linearGradient
+              id={strokeGradId}
+              x1="0"
+              y1={MOMENTUM_PAD_Y}
+              x2="0"
+              y2={MOMENTUM_SVG_H - MOMENTUM_PAD_Y}
+              gradientUnits="userSpaceOnUse"
+            >
+              <stop offset="0%" stopColor={safeHomeColor} />
+              <stop offset="50%" stopColor={safeHomeColor} />
+              <stop offset="50%" stopColor={safeAwayColor} />
+              <stop offset="100%" stopColor={safeAwayColor} />
+            </linearGradient>
+          </defs>
+
+          {/* 50% 胜率 / 0 分差中轴虚线 */}
+          <line
+            x1={0}
+            y1={MOMENTUM_MID_Y}
+            x2={MOMENTUM_SVG_W}
+            y2={MOMENTUM_MID_Y}
+            stroke="rgba(255,255,255,0.18)"
+            strokeDasharray="3 3"
+            strokeWidth={1}
+            vectorEffect="non-scaling-stroke"
+          />
+
+          {areaPath && <path d={areaPath} fill={`url(#${fillGradId})`} />}
+          {linePath && (
+            <path
+              d={linePath}
+              fill="none"
+              stroke={`url(#${strokeGradId})`}
+              strokeWidth={1.75}
+              strokeLinejoin="round"
+              strokeLinecap="round"
+              vectorEffect="non-scaling-stroke"
+            />
+          )}
+        </svg>
+
+        {hoveredPoint && hoveredCoord && (
+          <>
+            <div
+              className="pointer-events-none absolute top-0 bottom-0 w-px bg-white/35"
+              style={{ left: `${hoverPctX}%` }}
+            />
+            <div
+              className="pointer-events-none absolute w-2 h-2 rounded-full border border-[#070A12] -translate-x-1/2 -translate-y-1/2"
+              style={{
+                left: `${hoverPctX}%`,
+                top: `${hoverPctY}%`,
+                backgroundColor: hoveredPoint.prob >= 50 ? safeHomeColor : safeAwayColor,
+                boxShadow: `0 0 6px ${hoveredPoint.prob >= 50 ? safeHomeColor : safeAwayColor}`,
+              }}
+            />
+            <div
+              className="pointer-events-none absolute top-0.5 z-20 rounded-md bg-[#090D18]/95 border border-white/15 px-2 py-0.5 text-[10px] font-mono-code tabular-nums text-[var(--text-primary)] whitespace-nowrap shadow-lg"
+              style={
+                hoverPctX > 55
+                  ? { right: `${Math.min(Math.max(100 - hoverPctX + 2, 2), 62)}%` }
+                  : { left: `${Math.min(Math.max(hoverPctX + 2, 2), 62)}%` }
+              }
+            >
+              <span className="text-[var(--accent-gold)] mr-1.5">
+                {hoveredPoint.quarter <= 4 ? `Q${hoveredPoint.quarter}` : `OT${hoveredPoint.quarter - 4}`}{' '}
+                {hoveredPoint.clockStr}
+              </span>
+              <span className="font-semibold">
+                {hoveredPoint.leadDelta > 0
+                  ? `${homeAbbr} +${hoveredPoint.leadDelta}`
+                  : hoveredPoint.leadDelta < 0
+                    ? `${awayAbbr} +${Math.abs(hoveredPoint.leadDelta)}`
+                    : '平分'}
+              </span>
+              <span className="text-[var(--text-muted)] ml-1.5">
+                ({hoveredPoint.awayScore}-{hoveredPoint.homeScore} · {homeAbbr} {Math.round(hoveredPoint.prob)}%)
+              </span>
+            </div>
+          </>
+        )}
+      </div>
+    );
+  }
+);
+MomentumAreaChart.displayName = 'MomentumAreaChart';
+
+interface TeamLineScoreStats {
+  fgm: number;
+  fga: number;
+  tpm: number;
+  tpa: number;
+  reb: number;
+  ast: number;
+  stl: number;
+  blk: number;
+}
+
+interface SimCastLineScoreTableProps {
+  awayTeam: Team;
+  homeTeam: Team;
+  homeQ: number[];
+  awayQ: number[];
+  stats: { home: TeamLineScoreStats; away: TeamLineScoreStats };
+  displayedAwayScore: number;
+  displayedHomeScore: number;
+  currentQuarter: number;
+  isFinished: boolean;
+}
+
+const SimCastLineScoreTable: React.FC<SimCastLineScoreTableProps> = React.memo(
+  ({
+    awayTeam,
+    homeTeam,
+    homeQ,
+    awayQ,
+    stats,
+    displayedAwayScore,
+    displayedHomeScore,
+    currentQuarter,
+    isFinished,
+  }) => (
+    <div className="rounded-lg bg-[var(--bg-deep)]/90 border border-[var(--border-subtle)] px-2.5 py-2 text-[10px] font-mono-code tabular-nums">
+      <table className="w-full text-right border-collapse">
+        <thead>
+          <tr className="text-[var(--text-muted)] border-b border-white/10">
+            <th className="text-left py-0.5 font-sans font-semibold">球队分节</th>
+            {homeQ.map((_, qi) => (
+              <th key={qi} className="py-0.5 px-1">
+                {qi < 4 ? `Q${qi + 1}` : `OT${qi - 3}`}
+              </th>
+            ))}
+            <th className="py-0.5 px-1 text-[var(--accent-gold-hover)]">总</th>
+            <th className="py-0.5 pl-1.5">投篮%</th>
+            <th className="py-0.5 pl-1.5">三分</th>
+            <th className="py-0.5 pl-1.5">板/助</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-white/5">
+          {[
+            {
+              team: awayTeam,
+              qs: awayQ,
+              tot: displayedAwayScore,
+              st: stats.away,
+            },
+            {
+              team: homeTeam,
+              qs: homeQ,
+              tot: displayedHomeScore,
+              st: stats.home,
+            },
+          ].map((r) => {
+            const fgPct = r.st.fga > 0 ? Math.round((r.st.fgm / r.st.fga) * 100) : 0;
+            return (
+              <tr key={r.team.id}>
+                <td className="text-left py-1 font-bold text-[var(--text-primary)] flex items-center gap-1.5">
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: r.team.colors.primary }}
+                  />
+                  <span>{r.team.abbr}</span>
+                </td>
+                {r.qs.map((val, qi) => (
+                  <td
+                    key={qi}
+                    className={SIMCAST_LAYOUT.quarterCell(
+                      qi === currentQuarter - 1 && !isFinished
+                    )}
+                  >
+                    {val}
+                  </td>
+                ))}
+                <td className="py-1 px-1 font-bold text-[var(--accent-gold-hover)]">{r.tot}</td>
+                <td className="py-1 pl-1.5 text-[var(--text-primary)]">{fgPct}%</td>
+                <td className="py-1 pl-1.5 text-[var(--text-secondary)]">
+                  {r.st.tpm}/{r.st.tpa}
+                </td>
+                <td className="py-1 pl-1.5 text-[var(--text-secondary)]">
+                  {r.st.reb}/{r.st.ast}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  )
+);
+SimCastLineScoreTable.displayName = 'SimCastLineScoreTable';
+
+interface SimCastBoxScorePanelProps {
+  boxViewMode: 'compact' | 'full';
+  awayTeam: Team;
+  homeTeam: Team;
+  awayTop: PlayerBoxLine[];
+  homeTop: PlayerBoxLine[];
+  awayBoxSorted: PlayerBoxLine[];
+  homeBoxSorted: PlayerBoxLine[];
+  staminaSnap: Record<string, number> | undefined;
+  players: Record<string, Player>;
+}
+
+const SimCastBoxScorePanel: React.FC<SimCastBoxScorePanelProps> = React.memo(
+  ({
+    boxViewMode,
+    awayTeam,
+    homeTeam,
+    awayTop,
+    homeTop,
+    awayBoxSorted,
+    homeBoxSorted,
+    staminaSnap,
+    players,
+  }) => {
+    const getStamina = (pid: string): number => {
+      if (staminaSnap && staminaSnap[pid] !== undefined) {
+        return staminaSnap[pid];
+      }
+      const baseFatigue = players[pid]?.fatigue ?? 18;
+      return Math.max(52, Math.round(100 - baseFatigue * 0.48));
+    };
+
+    if (boxViewMode === 'compact') {
+      return (
+        <div className="grid grid-cols-2 gap-2">
+          {[
+            { label: awayTeam.name, color: awayTeam.colors.primary, list: awayTop },
+            { label: homeTeam.name, color: homeTeam.colors.primary, list: homeTop },
+          ].map((side) => (
+            <div
+              key={side.label}
+              className="rounded-lg bg-[var(--bg-deep)]/85 border border-[var(--border-subtle)] p-2.5"
+            >
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-primary)] mb-1.5">
+                <span className="w-2 h-2 rounded-full" style={{ backgroundColor: side.color }} />
+                <span>{side.label} 核心数据</span>
+              </div>
+              <div className="space-y-1 text-[11px]">
+                {side.list.map((p) => (
+                  <div key={p.playerId} className="flex items-center justify-between gap-1 tabular-nums">
+                    <span className="text-[var(--text-secondary)] truncate">{p.name}</span>
+                    <span className="font-mono-code text-[var(--text-primary)] shrink-0">
+                      <strong className="text-[var(--accent-gold-hover)]">{p.pts}</strong>分
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      );
+    }
+
+    return (
+      <div className="rounded-lg bg-[var(--bg-deep)]/90 border border-[var(--border-subtle)] p-2 max-h-[220px] overflow-y-auto space-y-2 text-[10px]">
+        {[
+          { team: awayTeam, list: awayBoxSorted },
+          { team: homeTeam, list: homeBoxSorted },
+        ].map((grp) => (
+          <div key={grp.team.id}>
+            <div className="font-semibold text-[var(--accent-gold-hover)] mb-1">{grp.team.name} 全队技术统计</div>
+            <table className="w-full text-right border-collapse tabular-nums">
+              <thead>
+                <tr className="text-[var(--text-muted)] border-b border-white/10">
+                  <th className="text-left py-0.5">球员</th>
+                  <th className="py-0.5">分</th>
+                  <th className="py-0.5">板</th>
+                  <th className="py-0.5">助</th>
+                  <th className="py-0.5">投篮</th>
+                  <th className="py-0.5">三分</th>
+                  <th className="py-0.5">犯</th>
+                  <th className="py-0.5">体能</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/5">
+                {grp.list.map((p) => {
+                  const stam = getStamina(p.playerId);
+                  return (
+                    <tr key={p.playerId}>
+                      <td className="text-left py-0.5 text-[var(--text-primary)] truncate max-w-[90px]">{p.name}</td>
+                      <td className="font-bold text-[var(--accent-gold-hover)]">{p.pts}</td>
+                      <td className="text-[var(--text-secondary)]">{p.reb}</td>
+                      <td className="text-[var(--text-secondary)]">{p.ast}</td>
+                      <td className="text-[var(--text-secondary)]">{p.fgm}-{p.fga}</td>
+                      <td className="text-[var(--text-secondary)]">{p.tpm}-{p.tpa}</td>
+                      <td className={(p.pf ?? 0) >= 6 ? 'text-[#F06060] font-bold' : (p.pf ?? 0) >= 4 ? 'text-[#FDE68A]' : 'text-[var(--text-muted)]'}>
+                        {(p.pf ?? 0) >= 6 ? '6犯' : (p.pf ?? 0)}
+                      </td>
+                      <td className={stam < 55 ? 'text-[#FCA5A5]' : 'text-[#6EE7A8]'}>
+                        {stam}%
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ))}
+      </div>
+    );
+  }
+);
+SimCastBoxScorePanel.displayName = 'SimCastBoxScorePanel';
+
 /**
  * NBA 2K SimCast Live 虚拟播报模拟室（支持常规赛 + 季后赛逐场播报 + 暂停实时重算剩余回合！）
  */
@@ -423,7 +950,11 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
   const [cursor, setCursor] = useState(0);
   // 物理命中同步游标：只有 3D 球入网/打铁/封盖/生断发生的一瞬才翻比分与揭晓解说，彻底杜绝提前剧透！
   const [revealedCursor, setRevealedCursor] = useState(-1);
-  const [liveShotClock, setLiveShotClock] = useState(24);
+  // 24 秒进攻计时器独立外置轻量 store：高频 4x/12x 读秒仅更新 ShotClockPill，绝不触发 SimCastModal 全树重渲染！
+  const shotClockStoreRef = useRef<ShotClockStore | null>(null);
+  if (shotClockStoreRef.current === null) {
+    shotClockStoreRef.current = createShotClockStore(24);
+  }
   const [playing, setPlaying] = useState(true);
   const [speedIdx, setSpeedIdx] = useState(1);
   const [timeoutOpen, setTimeoutOpen] = useState(false);
@@ -443,6 +974,7 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
   const [replayNonce, setReplayNonce] = useState(0);
   const [finalPossessionDone, setFinalPossessionDone] = useState(false);
   const [inspectedMvpCard, setInspectedMvpCard] = useState<UnifiedPlayerCardData | null>(null);
+  const handleCloseMvpCard = useCallback(() => setInspectedMvpCard(null), []);
   const [cameraCycleSignal, setCameraCycleSignal] = useState(0);
   const [cinemaMode, setCinemaMode] = useState(false);
   const handleToggleCinemaMode = useCallback(() => {
@@ -457,13 +989,9 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
   const [tacticToast, setTacticToast] = useState<string | null>(null);
   // 中途退出状态机：未终场时点击关闭或按 Esc 必须暂停并弹出二次确认，彻底杜绝静默丢弃或静默提交！
   const [exitConfirmOpen, setExitConfirmOpen] = useState(false);
-  // 双引擎可审计逐时刻空间日志资产缓冲（ref 存放全量采样帧零高频重渲染，抽屉打开时按需懒生成完整报告快照）
+  // 双引擎可审计逐时刻空间日志资产缓冲（ref 存放全量采样帧零高频重渲染，仅在异常数变化时更新顶栏徽标）
   const [auditDrawerOpen, setAuditDrawerOpen] = useState(false);
-  const [auditLiveStats, setAuditLiveStats] = useState({
-    samples: 0,
-    releases: 0,
-    renderAnomalies: 0,
-  });
+  const [auditRenderAnomalies, setAuditRenderAnomalies] = useState(0);
   const auditSamplesRef = useRef<Render3DFrameSample[]>([]);
   const wasPlayingBeforeAuditRef = useRef(false);
   const wasPlayingBeforeExitRef = useRef(false);
@@ -569,6 +1097,18 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
     revealedCursor >= totalEvents - 1 &&
     finalPossessionDone;
 
+  // 稳定高频回调引用的同步快照 refs（避免 playing / cursor / replayEventIdx 变化使 SimCastShotChart & SimCastCourt3D 回调失稳）
+  const replayEventIdxRef = useRef<number | null>(replayEventIdx);
+  replayEventIdxRef.current = replayEventIdx;
+  const cursorRef = useRef(cursor);
+  cursorRef.current = cursor;
+  const revealedCursorRef = useRef(revealedCursor);
+  revealedCursorRef.current = revealedCursor;
+  const playingRef = useRef(playing);
+  playingRef.current = playing;
+  const isFinishedRef = useRef(isFinished);
+  isFinishedRef.current = isFinished;
+
   const handleToggleMute = useCallback(() => {
     toggleSoundMute();
   }, [toggleSoundMute]);
@@ -578,19 +1118,25 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
       if (!syncedSimulation || syncedSimulation.events.length === 0) return;
       // 严防未应用的暂停草稿战术与 ATO/故意犯规草稿泄漏！
       cancelTimeoutDraft();
-      const maxAllowed = isFinished
+      const maxAllowed = isFinishedRef.current
         ? syncedSimulation.events.length - 1
-        : Math.max(0, Math.min(syncedSimulation.events.length - 1, Math.max(cursor, revealedCursor)));
+        : Math.max(
+            0,
+            Math.min(
+              syncedSimulation.events.length - 1,
+              Math.max(cursorRef.current, revealedCursorRef.current)
+            )
+          );
       const clamped = Math.max(0, Math.min(maxAllowed, targetIdx));
-      if (replayEventIdx === null) {
-        wasPlayingBeforeReplayRef.current = playing;
+      if (replayEventIdxRef.current === null) {
+        wasPlayingBeforeReplayRef.current = playingRef.current;
       }
       setTimeoutOpen(false);
       setReplayEventIdx(clamped);
       setReplayNonce((n) => n + 1);
       setPlaying(true);
     },
-    [syncedSimulation, isFinished, cursor, revealedCursor, replayEventIdx, playing, cancelTimeoutDraft]
+    [syncedSimulation, cancelTimeoutDraft]
   );
 
   // 审计抽屉点击「3D 复现」原子接管：关闭抽屉并保留打开抽屉前的真实播放态，严禁被 auditDrawer 的 playing=false 误覆盖！
@@ -618,14 +1164,11 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
     [syncedSimulation, isFinished, revealedCursor, replayEventIdx, cancelTimeoutDraft]
   );
 
-  const handleShotClockTick = useCallback(
-    (seconds: number) => {
-      // 回放历史回合时不覆盖顶部直播进攻计时器！
-      if (replayEventIdx !== null) return;
-      setLiveShotClock(seconds);
-    },
-    [replayEventIdx]
-  );
+  const handleShotClockTick = useCallback((seconds: number) => {
+    // 回放历史回合时不覆盖顶部直播进攻计时器！
+    if (replayEventIdxRef.current !== null) return;
+    shotClockStoreRef.current?.set(seconds);
+  }, []);
 
   const handleExitReplay = useCallback(() => {
     if (replayEventIdx === null) return;
@@ -918,8 +1461,16 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
   }, [liveBox, homeTeam, awayTeam]);
 
   const fullMomentumPoints = useMemo(() => {
-    if (!syncedSimulation) return [] as Array<{ idx: number; prob: number }>;
-    return syncedSimulation.events.map((e) => ({ idx: e.index, prob: e.homeWinProb }));
+    if (!syncedSimulation) return [] as MomentumPoint[];
+    return syncedSimulation.events.map((e) => ({
+      idx: e.index,
+      prob: e.homeWinProb,
+      quarter: e.quarter,
+      clockStr: e.clockStr,
+      homeScore: e.homeScore,
+      awayScore: e.awayScore,
+      leadDelta: e.homeScore - e.awayScore,
+    }));
   }, [syncedSimulation]);
 
   // 严格遵守 React Rules of Hooks：所有 useMemo 必须在条件 return 之前调用！
@@ -983,9 +1534,9 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
 
   const momentumData = useMemo(() => {
     if (feedEnd < 0 || fullMomentumPoints.length === 0) {
-      return [] as Array<{ idx: number; prob: number }>;
+      return [] as MomentumPoint[];
     }
-    const out: Array<{ idx: number; prob: number }> = [];
+    const out: MomentumPoint[] = [];
     const maxI = Math.min(feedEnd, fullMomentumPoints.length - 1);
     for (let i = 0; i <= maxI; i += 3) {
       out.push(fullMomentumPoints[i]);
@@ -995,6 +1546,16 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
     }
     return out;
   }, [fullMomentumPoints, feedEnd]);
+
+  const latestVisibleStaminaSnap = useMemo(() => {
+    if (!syncedSimulation || feedEnd < 0) return undefined;
+    for (let i = Math.min(feedEnd, syncedSimulation.events.length - 1); i >= 0; i--) {
+      if (syncedSimulation.events[i]?.staminaSnapshot) {
+        return syncedSimulation.events[i].staminaSnapshot;
+      }
+    }
+    return undefined;
+  }, [syncedSimulation, feedEnd]);
 
   const handleCompleteAndExit = useCallback(() => {
     restoreUnappliedTimeoutTactics();
@@ -1072,20 +1633,14 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
       (sample.physicsAnomalies?.length ?? 0) +
       (sample.releaseAudit ? sample.releaseAudit.anomalies.length : 0);
     if (sample.releaseAudit !== undefined || newAnoms > 0 || buf.length % 12 === 0) {
-      let releases = 0;
       let renderAnoms = 0;
       for (const s of auditSamplesRef.current) {
         if (s.releaseAudit !== undefined) {
-          releases += 1;
           renderAnoms += s.releaseAudit.anomalies.length;
         }
         renderAnoms += s.boundsAnomalies.length + (s.physicsAnomalies?.length ?? 0);
       }
-      setAuditLiveStats({
-        samples: auditSamplesRef.current.length,
-        releases,
-        renderAnomalies: renderAnoms,
-      });
+      setAuditRenderAnomalies(renderAnoms);
     }
   }, []);
 
@@ -1204,7 +1759,6 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
     }
     return undefined;
   };
-  const latestVisibleStaminaSnap = feedEnd >= 0 ? getLatestStaminaSnapshot(feedEnd) : undefined;
   const getDisplayedStamina = (pid: string): number => {
     if (latestVisibleStaminaSnap && latestVisibleStaminaSnap[pid] !== undefined) {
       return latestVisibleStaminaSnap[pid];
@@ -1365,20 +1919,14 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
     // 裁剪暂停断点之后的旧 3D 审计采样帧，确保审计资产严格对应最新推演分支
     const keptSamples = auditSamplesRef.current.filter((s) => s.eventIndex <= anchorIdx);
     auditSamplesRef.current = keptSamples;
-    let keptReleases = 0;
     let keptAnoms = 0;
     for (const s of keptSamples) {
       if (s.releaseAudit !== undefined) {
-        keptReleases += 1;
         keptAnoms += s.releaseAudit.anomalies.length;
       }
       keptAnoms += s.boundsAnomalies.length + (s.physicsAnomalies?.length ?? 0);
     }
-    setAuditLiveStats({
-      samples: keptSamples.length,
-      releases: keptReleases,
-      renderAnomalies: keptAnoms,
-    });
+    setAuditRenderAnomalies(keptAnoms);
     // 重置断点后的音效去重锚点，确保新分支的同索引回合完整播报刷网/暴扣/罚球音效！
     lastAudioIdxRef.current = anchorIdx;
     lastFt1AudioIdxRef.current = anchorIdx;
@@ -1388,7 +1936,7 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
     setFinalPossessionDone(false);
     setCursor(nextCursor);
     setRevealedCursor(anchorIdx);
-    setLiveShotClock(reSimmed.events[nextCursor]?.shotClockStart ?? 24);
+    shotClockStoreRef.current?.set(reSimmed.events[nextCursor]?.shotClockStart ?? 24);
     const nextUsed = timeoutsUsed + 1;
     const atoLabelMap: Record<NonNullable<SimCheckpoint['atoPlayCall']>, string> = {
       auto: '',
@@ -1495,13 +2043,8 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
                   {isFinished ? '00:00' : currentEvent.clockStr}
                 </div>
               </div>
-              {!isFinished && (
-                <div
-                  title="24 秒 / 前场板 14 秒进攻计时器"
-                  className={SIMCAST_LAYOUT.shotClock(liveShotClock)}
-                >
-                  {liveShotClock}
-                </div>
+              {!isFinished && shotClockStoreRef.current && (
+                <ShotClockPill store={shotClockStoreRef.current} />
               )}
             </div>
 
@@ -1555,7 +2098,7 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
             {(() => {
               const totalAuditAnoms = auditReport
                 ? auditReport.summary.simAnomalies + auditReport.summary.render3DAnomalies
-                : auditLiveStats.renderAnomalies;
+                : auditRenderAnomalies;
               return (
                 <button
                   type="button"
@@ -1901,23 +2444,13 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
                   {homeTeam.abbr} {displayedWinProb}% · {awayTeam.abbr} {100 - displayedWinProb}%
                 </span>
               </div>
-              <div className="h-[64px] w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={momentumData}>
-                    <YAxis domain={[0, 100]} hide />
-                    <ReferenceLine y={50} stroke="rgba(255,255,255,0.16)" strokeDasharray="3 3" />
-                    <Area
-                      type="monotone"
-                      dataKey="prob"
-                      stroke="var(--accent-gold)"
-                      strokeWidth={1.75}
-                      fill="var(--accent-gold)"
-                      fillOpacity={0.18}
-                      isAnimationActive={false}
-                    />
-                  </AreaChart>
-                </ResponsiveContainer>
-              </div>
+              <MomentumAreaChart
+                data={momentumData}
+                homeAbbr={homeTeam.abbr}
+                awayAbbr={awayTeam.abbr}
+                homeColor={homeTeam.colors.primary}
+                awayColor={awayTeam.colors.primary}
+              />
             </div>
             )}
 
@@ -2282,71 +2815,17 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
             })()}
 
             {/* ESPN / NBA 2K 分节记分牌 + 实时团队命中率/篮板/助攻对比 */}
-            <div className="rounded-lg bg-[var(--bg-deep)]/90 border border-[var(--border-subtle)] px-2.5 py-2 text-[10px] font-mono-code tabular-nums">
-              <table className="w-full text-right border-collapse">
-                <thead>
-                  <tr className="text-[var(--text-muted)] border-b border-white/10">
-                    <th className="text-left py-0.5 font-sans font-semibold">球队分节</th>
-                    {liveLineScore.homeQ.map((_, qi) => (
-                      <th key={qi} className="py-0.5 px-1">
-                        {qi < 4 ? `Q${qi + 1}` : `OT${qi - 3}`}
-                      </th>
-                    ))}
-                    <th className="py-0.5 px-1 text-[var(--accent-gold-hover)]">总</th>
-                    <th className="py-0.5 pl-1.5">投篮%</th>
-                    <th className="py-0.5 pl-1.5">三分</th>
-                    <th className="py-0.5 pl-1.5">板/助</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/5">
-                  {[
-                    {
-                      team: awayTeam,
-                      qs: liveLineScore.awayQ,
-                      tot: displayedAwayScore,
-                      st: liveLineScore.stats.away,
-                    },
-                    {
-                      team: homeTeam,
-                      qs: liveLineScore.homeQ,
-                      tot: displayedHomeScore,
-                      st: liveLineScore.stats.home,
-                    },
-                  ].map((r) => {
-                    const fgPct = r.st.fga > 0 ? Math.round((r.st.fgm / r.st.fga) * 100) : 0;
-                    return (
-                      <tr key={r.team.id}>
-                        <td className="text-left py-1 font-bold text-[var(--text-primary)] flex items-center gap-1.5">
-                          <span
-                            className="w-2 h-2 rounded-full shrink-0"
-                            style={{ backgroundColor: r.team.colors.primary }}
-                          />
-                          <span>{r.team.abbr}</span>
-                        </td>
-                        {r.qs.map((val, qi) => (
-                          <td
-                            key={qi}
-                            className={SIMCAST_LAYOUT.quarterCell(
-                              qi === currentEvent.quarter - 1 && !isFinished
-                            )}
-                          >
-                            {val}
-                          </td>
-                        ))}
-                        <td className="py-1 px-1 font-bold text-[var(--accent-gold-hover)]">{r.tot}</td>
-                        <td className="py-1 pl-1.5 text-[var(--text-primary)]">{fgPct}%</td>
-                        <td className="py-1 pl-1.5 text-[var(--text-secondary)]">
-                          {r.st.tpm}/{r.st.tpa}
-                        </td>
-                        <td className="py-1 pl-1.5 text-[var(--text-secondary)]">
-                          {r.st.reb}/{r.st.ast}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+            <SimCastLineScoreTable
+              awayTeam={awayTeam}
+              homeTeam={homeTeam}
+              homeQ={liveLineScore.homeQ}
+              awayQ={liveLineScore.awayQ}
+              stats={liveLineScore.stats}
+              displayedAwayScore={displayedAwayScore}
+              displayedHomeScore={displayedHomeScore}
+              currentQuarter={currentEvent.quarter}
+              isFinished={isFinished}
+            />
 
             <div className="flex items-center justify-between text-[11px]">
               <span className="font-semibold text-[var(--text-secondary)]">实时球员技术统计</span>
@@ -2368,77 +2847,17 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
               </div>
             </div>
 
-            {boxViewMode === 'compact' ? (
-              <div className="grid grid-cols-2 gap-2">
-                {[
-                  { label: awayTeam.name, color: awayTeam.colors.primary, list: awayTop },
-                  { label: homeTeam.name, color: homeTeam.colors.primary, list: homeTop },
-                ].map((side) => (
-                  <div
-                    key={side.label}
-                    className="rounded-lg bg-[var(--bg-deep)]/85 border border-[var(--border-subtle)] p-2.5"
-                  >
-                    <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-primary)] mb-1.5">
-                      <span className="w-2 h-2 rounded-full" style={{ backgroundColor: side.color }} />
-                      <span>{side.label} 核心数据</span>
-                    </div>
-                    <div className="space-y-1 text-[11px]">
-                      {side.list.map((p) => (
-                        <div key={p.playerId} className="flex items-center justify-between gap-1 tabular-nums">
-                          <span className="text-[var(--text-secondary)] truncate">{p.name}</span>
-                          <span className="font-mono-code text-[var(--text-primary)] shrink-0">
-                            <strong className="text-[var(--accent-gold-hover)]">{p.pts}</strong>分
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="rounded-lg bg-[var(--bg-deep)]/90 border border-[var(--border-subtle)] p-2 max-h-[220px] overflow-y-auto space-y-2 text-[10px]">
-                {[
-                  { team: awayTeam, list: awayBoxSorted },
-                  { team: homeTeam, list: homeBoxSorted },
-                ].map((grp) => (
-                  <div key={grp.team.id}>
-                    <div className="font-semibold text-[var(--accent-gold-hover)] mb-1">{grp.team.name} 全队技术统计</div>
-                    <table className="w-full text-right border-collapse tabular-nums">
-                      <thead>
-                        <tr className="text-[var(--text-muted)] border-b border-white/10">
-                          <th className="text-left py-0.5">球员</th>
-                          <th className="py-0.5">分</th>
-                          <th className="py-0.5">板</th>
-                          <th className="py-0.5">助</th>
-                          <th className="py-0.5">投篮</th>
-                          <th className="py-0.5">三分</th>
-                          <th className="py-0.5">犯</th>
-                          <th className="py-0.5">体能</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-white/5">
-                        {grp.list.map((p) => (
-                          <tr key={p.playerId}>
-                            <td className="text-left py-0.5 text-[var(--text-primary)] truncate max-w-[90px]">{p.name}</td>
-                            <td className="font-bold text-[var(--accent-gold-hover)]">{p.pts}</td>
-                            <td className="text-[var(--text-secondary)]">{p.reb}</td>
-                            <td className="text-[var(--text-secondary)]">{p.ast}</td>
-                            <td className="text-[var(--text-secondary)]">{p.fgm}-{p.fga}</td>
-                            <td className="text-[var(--text-secondary)]">{p.tpm}-{p.tpa}</td>
-                            <td className={(p.pf ?? 0) >= 6 ? 'text-[#F06060] font-bold' : (p.pf ?? 0) >= 4 ? 'text-[#FDE68A]' : 'text-[var(--text-muted)]'}>
-                              {(p.pf ?? 0) >= 6 ? '6犯' : (p.pf ?? 0)}
-                            </td>
-                            <td className={getDisplayedStamina(p.playerId) < 55 ? 'text-[#FCA5A5]' : 'text-[#6EE7A8]'}>
-                              {getDisplayedStamina(p.playerId)}%
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                ))}
-              </div>
-            )}
+            <SimCastBoxScorePanel
+              boxViewMode={boxViewMode}
+              awayTeam={awayTeam}
+              homeTeam={homeTeam}
+              awayTop={awayTop}
+              homeTop={homeTop}
+              awayBoxSorted={awayBoxSorted}
+              homeBoxSorted={homeBoxSorted}
+              staminaSnap={latestVisibleStaminaSnap}
+              players={league.players}
+            />
 
             <div className="flex-1 min-h-[210px] rounded-lg bg-[var(--bg-deep)]/75 border border-[var(--border-subtle)] p-3 flex flex-col overflow-hidden">
               <div className="text-[11px] font-semibold text-[var(--text-secondary)] mb-2 flex flex-wrap items-center justify-between gap-1.5">
@@ -2741,7 +3160,7 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
       />
       <PlayerCardInspectorModal
         data={inspectedMvpCard}
-        onClose={() => setInspectedMvpCard(null)}
+        onClose={handleCloseMvpCard}
       />
     </div>
   );

@@ -328,11 +328,13 @@ export function buildHoopAssembly(side: -1 | 1): {
   const netMat = new THREE.MeshStandardMaterial({
     map: netTex,
     color: 0xffffff,
+    emissive: 0xe2e8f0,
+    emissiveIntensity: 0.55,
     transparent: true,
-    alphaTest: 0.15,
+    alphaTest: 0.08,
     side: THREE.DoubleSide,
     roughness: 0.9,
-    metalness: 0.02,
+    metalness: 0.0,
   });
   netMat.addEventListener('dispose', () => {
     if (!netTexDisposed) {
@@ -341,10 +343,10 @@ export function buildHoopAssembly(side: -1 | 1): {
     }
   });
   const netMesh = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.245, 0.145, 0.44, 16, 4, true),
+    new THREE.CylinderGeometry(0.33, 0.195, 0.58, 16, 4, true),
     netMat
   );
-  netMesh.position.set(-side * 0.36, -0.23, 0);
+  netMesh.position.set(-side * 0.36, -0.30, 0);
   rimPivot.add(netMesh);
   group.add(rimPivot);
 
@@ -683,7 +685,8 @@ uniform float uCrowdEnergy;`
           `#include <begin_vertex>
 #ifdef USE_INSTANCING
 float crowdPhase = dot(instanceMatrix[3].xz, vec2(1.73, 2.91));
-float crowdBounce = abs(sin(uCrowdTime * 6.5 + crowdPhase)) * (0.04 + uCrowdEnergy * 0.14);
+float crowdActive = smoothstep(0.02, 0.10, uCrowdEnergy);
+float crowdBounce = abs(sin(uCrowdTime * 6.5 + crowdPhase)) * (0.04 + uCrowdEnergy * 0.14) * crowdActive;
 transformed.y += crowdBounce;
 #endif`
         );

@@ -268,6 +268,9 @@ describe('Phase 3 SimCast GPU Crowd Shader, Diamond-Weave Net & POT Court Textur
     expect(standaloneTex.colorSpace).toBe(THREE.SRGBColorSpace);
     expect(standaloneTex.wrapS).toBe(THREE.RepeatWrapping);
     expect(standaloneTex.wrapT).toBe(THREE.ClampToEdgeWrapping);
+    // Disable mipmap alpha collapse so the diamond net stays crisp at broadcast/2K distance
+    expect(standaloneTex.generateMipmaps).toBe(false);
+    expect(standaloneTex.minFilter).toBe(THREE.LinearFilter);
     // Transparent clear + rim loops + diagonal criss-cross cords + diamond knots
     expect(standaloneCanvas.ops).toContain('clearRect');
     expect(standaloneCanvas.ops).toContain('quadraticCurveTo');
@@ -281,9 +284,10 @@ describe('Phase 3 SimCast GPU Crowd Shader, Diamond-Weave Net & POT Court Textur
     const netMat = hoop.netMesh.material as THREE.MeshStandardMaterial;
 
     expect(netGeo).toBeInstanceOf(THREE.CylinderGeometry);
-    expect(netGeo.parameters.radiusTop).toBeCloseTo(0.245, 4);
-    expect(netGeo.parameters.radiusBottom).toBeCloseTo(0.145, 4);
-    expect(netGeo.parameters.height).toBeCloseTo(0.44, 4);
+    // Matches rim torus radius (0.34) flush with authentic NBA drop
+    expect(netGeo.parameters.radiusTop).toBeCloseTo(0.33, 4);
+    expect(netGeo.parameters.radiusBottom).toBeCloseTo(0.195, 4);
+    expect(netGeo.parameters.height).toBeCloseTo(0.58, 4);
     expect(netGeo.parameters.radialSegments).toBe(16);
     expect(netGeo.parameters.heightSegments).toBe(4);
     expect(netGeo.parameters.openEnded).toBe(true);
@@ -292,9 +296,10 @@ describe('Phase 3 SimCast GPU Crowd Shader, Diamond-Weave Net & POT Court Textur
     expect(netMat.wireframe).toBe(false);
     expect(netMat.map).toBe(hoop.netTex);
     expect(netMat.transparent).toBe(true);
-    expect(netMat.alphaTest).toBeCloseTo(0.15, 4);
+    expect(netMat.alphaTest).toBeCloseTo(0.08, 4);
     expect(netMat.side).toBe(THREE.DoubleSide);
     expect(netMat.roughness).toBeCloseTo(0.9, 4);
+    expect(netMat.emissiveIntensity).toBeGreaterThanOrEqual(0.45);
 
     // Preserves swish ripple scale interface used by SimCastCourt3D
     hoop.netMesh.scale.set(1.12, 0.92, 1.12);

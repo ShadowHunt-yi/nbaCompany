@@ -278,25 +278,29 @@ function drawHardwoodPattern(
   w: number,
   h: number,
   baseHex: string,
-  pattern: CourtFloorPattern
+  pattern: CourtFloorPattern,
+  yScale: number
 ): void {
   ctx.save();
   ctx.fillStyle = baseHex;
   ctx.fillRect(x0, y0, w, h);
 
   if (pattern === 'parquet') {
-    // 凯尔特人 TD 花园标志性 5 条红橡木正交方块拼花（44×44 px 棋盘格横竖交错！）
-    const tile = 44;
-    for (let y = y0; y < y0 + h; y += tile) {
-      const ty = Math.floor((y - y0) / tile);
-      for (let x = x0; x < x0 + w; x += tile) {
-        const tx = Math.floor((x - x0) / tile);
+    // 凯尔特人 TD 花园标志性 5 条红橡木正交方块拼花（按 yScale 严格保真世界空间棋盘格横竖交错！）
+    const tileX = 44;
+    const tileY = 44 * yScale;
+    const rowsCount = Math.ceil(h / tileY);
+    for (let ty = 0; ty < rowsCount; ty++) {
+      const y = y0 + ty * tileY;
+      for (let x = x0; x < x0 + w; x += tileX) {
+        const tx = Math.floor((x - x0) / tileX);
         const horiz = ((tx + ty) & 1) === 0;
         ctx.fillStyle = horiz ? 'rgba(255, 240, 200, 0.085)' : 'rgba(65, 36, 12, 0.095)';
-        ctx.fillRect(x, y, tile, tile);
+        ctx.fillRect(x, y, tileX, tileY);
         // 方块内部 5 根细木条拼缝
         const strips = 5;
-        const step = tile / strips;
+        const stepX = tileX / strips;
+        const stepY = tileY / strips;
         for (let s = 0; s < strips; s++) {
           const jitter = ((tx * 13 + ty * 7 + s * 5) % 3) - 1;
           ctx.fillStyle =
@@ -305,25 +309,28 @@ function drawHardwoodPattern(
               : jitter < 0
                 ? 'rgba(55, 30, 10, 0.08)'
                 : 'rgba(0,0,0,0)';
-          if (horiz) ctx.fillRect(x, y + s * step, tile, step - 1);
-          else ctx.fillRect(x + s * step, y, step - 1, tile);
+          if (horiz) ctx.fillRect(x, y + s * stepY, tileX, Math.max(1, stepY - 1));
+          else ctx.fillRect(x + s * stepX, y, stepX - 1, tileY);
           ctx.fillStyle = 'rgba(42, 22, 6, 0.16)';
-          if (horiz) ctx.fillRect(x, y + s * step, tile, 1);
-          else ctx.fillRect(x + s * step, y, 1, tile);
+          if (horiz) ctx.fillRect(x, y + s * stepY, tileX, 1);
+          else ctx.fillRect(x + s * stepX, y, 1, tileY);
         }
         ctx.strokeStyle = 'rgba(38, 20, 6, 0.24)';
         ctx.lineWidth = 1.2;
-        ctx.strokeRect(x + 0.5, y + 0.5, tile - 1, tile - 1);
+        ctx.strokeRect(x + 0.5, y + 0.5, tileX - 1, Math.max(1, tileY - 1));
       }
     }
   } else if (pattern === 'herringbone') {
     // 篮网巴克莱中心标志性 45° 炭灰人字拼花地板
     const colW = 36;
-    const rowH = 18;
+    const rowH = 18 * yScale;
+    const yPad = colW * yScale;
     for (let x = x0 - colW; x < x0 + w + colW; x += colW) {
       const col = Math.floor((x - x0) / colW);
       const goDown = (col & 1) === 0;
-      for (let y = y0 - colW; y < y0 + h + colW; y += rowH) {
+      const rowSteps = Math.ceil((h + yPad * 2) / rowH);
+      for (let rIdx = 0; rIdx <= rowSteps; rIdx++) {
+        const y = y0 - yPad + rIdx * rowH;
         const row = Math.floor((y - y0) / rowH);
         const shade = ((col * 11 + row * 7) % 5) - 2;
         ctx.fillStyle =
@@ -333,7 +340,7 @@ function drawHardwoodPattern(
               ? `rgba(0, 0, 0, ${0.045 * Math.abs(shade)})`
               : 'rgba(255, 255, 255, 0.015)';
         ctx.beginPath();
-        const dy = goDown ? colW * 0.55 : -colW * 0.55;
+        const dy = (goDown ? colW * 0.55 : -colW * 0.55) * yScale;
         ctx.moveTo(x, y);
         ctx.lineTo(x + colW, y + dy);
         ctx.lineTo(x + colW, y + dy + rowH);
@@ -347,9 +354,10 @@ function drawHardwoodPattern(
     }
   } else {
     // 真实 NBA 精细硬枫木长条拼接地板（每根木条独立明暗色差 + 端头错缝 + 清漆纹理）
-    const plankH = 14;
-    for (let y = y0; y < y0 + h; y += plankH) {
-      const row = Math.floor((y - y0) / plankH);
+    const plankH = 14 * yScale;
+    const plankRows = Math.ceil(h / plankH);
+    for (let row = 0; row < plankRows; row++) {
+      const y = y0 + row * plankH;
       let x = x0 - ((row * 67) % 140);
       let idx = 0;
       while (x < x0 + w) {
@@ -361,7 +369,7 @@ function drawHardwoodPattern(
             : tone < 0
               ? `rgba(68, 36, 10, ${Math.abs(tone) * 0.032})`
               : 'rgba(0, 0, 0, 0)';
-        ctx.fillRect(x, y, len - 1, plankH - 1);
+        ctx.fillRect(x, y, len - 1, Math.max(1, plankH - 1));
         // 板条横缝与竖向接头缝
         ctx.fillStyle = 'rgba(58, 32, 10, 0.16)';
         ctx.fillRect(x + len - 1, y, 1, plankH);
@@ -376,7 +384,7 @@ function drawHardwoodPattern(
       // 夏洛特黄蜂光谱中心标志性六边形蜂巢木纹暗印！
       const r = 30;
       const dx = r * 1.5;
-      const dy = r * Math.sqrt(3);
+      const dy = r * Math.sqrt(3) * yScale;
       ctx.strokeStyle = 'rgba(0, 120, 140, 0.22)';
       ctx.lineWidth = 1.6;
       for (let row = -1; row < h / dy + 2; row++) {
@@ -387,7 +395,7 @@ function drawHardwoodPattern(
           for (let s = 0; s < 6; s++) {
             const a = (Math.PI / 3) * s;
             const px = cx + Math.cos(a) * r;
-            const py = cy + Math.sin(a) * r;
+            const py = cy + Math.sin(a) * r * yScale;
             if (s === 0) ctx.moveTo(px, py);
             else ctx.lineTo(px, py);
           }
@@ -474,7 +482,7 @@ function drawTeamCourtMotifs(
   switch (theme.centerMotif) {
     case 'shamrock-ring': {
       // 凯尔特人：三叶草复古双圆环 + 四角幸运草暗印
-      ctx.strokeStyle = 'rgba(11, 93, 54, 0.34)';
+      ctx.strokeStyle = 'rgba(11, 93, 54, 0.29)';
       ctx.lineWidth = 10;
       ctx.beginPath();
       ctx.ellipse(midX, midY, 170, 170 * yScale, 0, 0, Math.PI * 2);
@@ -783,7 +791,7 @@ export function createCourtCanvasTexture(
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
   // 2. 比赛场内区专属木地板（红橡木正交拼花 / 灰调人字拼花 / 蜂巢纹 / 双色硬枫木！）
-  drawHardwoodPattern(ctx, leftEdge, topEdge, cw, ch, theme.woodOuterHex, theme.floorPattern);
+  drawHardwoodPattern(ctx, leftEdge, topEdge, cw, ch, theme.woodOuterHex, theme.floorPattern, yScale);
 
   // 3. 双色木纹层次：三分线内区采用独立对比木色（真实 NBA 现代球场标准工艺！）
   if (theme.woodInnerHex !== theme.woodOuterHex) {
@@ -791,7 +799,16 @@ export function createCourtCanvasTexture(
       ctx.save();
       buildThreeArcClipPath(ctx, isRight, wxToPx, wzToPy, pxPerMeterX, pxPerMeterZ);
       ctx.clip();
-      drawHardwoodPattern(ctx, leftEdge, topEdge, cw, ch, theme.woodInnerHex, theme.floorPattern);
+      drawHardwoodPattern(
+        ctx,
+        leftEdge,
+        topEdge,
+        cw,
+        ch,
+        theme.woodInnerHex,
+        theme.floorPattern,
+        yScale
+      );
       ctx.restore();
     }
   }
@@ -1008,11 +1025,9 @@ export function createCourtCanvasTexture(
     img.onload = () => {
       pendingImg = null;
       if (isDisposed() || img.naturalWidth <= 0 || img.naturalHeight <= 0) return;
-      const logoRx = 1.8 * pxPerMeterX;
-      const logoRy = 1.8 * pxPerMeterZ;
       ctx.save();
       ctx.beginPath();
-      ctx.ellipse(midX, midY, logoRx, logoRy, 0, 0, Math.PI * 2);
+      ctx.ellipse(midX, midY, 118, 118 * yScale, 0, 0, Math.PI * 2);
       ctx.fillStyle = theme.woodInnerHex;
       ctx.fill();
       ctx.fillStyle = `${theme.paintFillHex}24`;
@@ -1020,11 +1035,11 @@ export function createCourtCanvasTexture(
       ctx.clip();
       ctx.globalAlpha = 0.94;
       const logoW = 198;
-      const logoH = 198 * (pxPerMeterZ / pxPerMeterX);
+      const logoH = 198 * yScale;
       ctx.drawImage(img, midX - logoW / 2, midY - logoH / 2, logoW, logoH);
       ctx.restore();
       ctx.beginPath();
-      ctx.ellipse(midX, midY, 1.83 * pxPerMeterX, 1.83 * pxPerMeterZ, 0, 0, Math.PI * 2);
+      ctx.ellipse(midX, midY, 120, 120 * yScale, 0, 0, Math.PI * 2);
       ctx.strokeStyle = theme.apronAccentHex;
       ctx.lineWidth = 6;
       ctx.stroke();
@@ -1128,7 +1143,8 @@ export function createBasketballTexture(): THREE.CanvasTexture {
 
 /**
  * 256×256 (Power-Of-Two) 程序化透明 NBA 白色棉绳菱形编织篮网贴图
- * 包含：顶部挂环横绳 + 双向交叉斜织棉绳 + 绳结暗影层次 + 底部收口流苏
+ * 包含：顶部挂环横绳 + 粗壮高可读性双向交叉斜织棉绳 + 绳结立体层次 + 底部收口流苏
+ * 关闭 Mipmap 衰减避免广播/2K 远景下 alpha 均值跌破 alphaTest 导致篮网消失！
  */
 export function createBasketballNetTexture(): THREE.CanvasTexture {
   const size = 256;
@@ -1138,21 +1154,21 @@ export function createBasketballNetTexture(): THREE.CanvasTexture {
   const ctx = canvas.getContext('2d')!;
   ctx.clearRect(0, 0, size, size);
 
-  const cols = 12;
-  const rows = 5;
+  const cols = 10;
+  const rows = 4;
   const cellW = size / cols;
-  const topY = 22;
-  const botY = 242;
+  const topY = 24;
+  const botY = 238;
   const cellH = (botY - topY) / rows;
 
-  // 1. 顶部挂环（12 组标准 NBA 篮筐挂钩绳圈 + 顶部加粗加固横绳）
+  // 1. 顶部挂环（加粗加固横绳 + 10 组清晰挂钩绳圈，确保远景篮筐下沿轮廓饱满分明）
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   for (let pass = 0; pass < 2; pass++) {
     const isShadow = pass === 0;
-    const dy = isShadow ? 2.0 : 0;
-    ctx.strokeStyle = isShadow ? 'rgba(100, 116, 139, 0.52)' : '#F8FAFC';
-    ctx.lineWidth = isShadow ? 7.2 : 4.2;
+    const dy = isShadow ? 2.2 : 0;
+    ctx.strokeStyle = isShadow ? 'rgba(203, 213, 225, 0.72)' : '#FFFFFF';
+    ctx.lineWidth = isShadow ? 11.5 : 8.2;
 
     // 顶部水平加固绳带
     ctx.beginPath();
@@ -1160,17 +1176,17 @@ export function createBasketballNetTexture(): THREE.CanvasTexture {
     ctx.lineTo(size, topY + dy);
     ctx.stroke();
 
-    // 12 个挂环半圆弧（无缝跨越左右接缝）
+    // 挂环半圆弧（无缝跨越左右接缝）
     for (let c = -1; c <= cols; c++) {
       const cx = (c + 0.5) * cellW;
       ctx.beginPath();
-      ctx.moveTo(cx - cellW * 0.28, topY + dy);
-      ctx.quadraticCurveTo(cx, 5 + dy, cx + cellW * 0.28, topY + dy);
+      ctx.moveTo(cx - cellW * 0.3, topY + dy);
+      ctx.quadraticCurveTo(cx, 5 + dy, cx + cellW * 0.3, topY + dy);
       ctx.stroke();
     }
   }
 
-  // 2. 双向斜织菱形棉绳（含深层阴影 -> 乳白棉绳主干 -> 柔和纤维高光三层渲染）
+  // 2. 双向斜织菱形棉绳（高可读性粗棉绳：柔灰底影 -> 亮白棉绳主干 -> 纯白纤维高光）
   const drawDiamondCords = (strokeStyle: string, lineWidth: number, yOffset: number) => {
     ctx.strokeStyle = strokeStyle;
     ctx.lineWidth = lineWidth;
@@ -1183,12 +1199,10 @@ export function createBasketballNetTexture(): THREE.CanvasTexture {
         const xLeft = c * cellW;
         const xMid = xLeft + cellW * 0.5;
         const xRight = xLeft + cellW;
-        // 上半菱形：从顶节点向两侧中节点张开
         ctx.moveTo(xMid, y0);
         ctx.lineTo(xLeft, yMid);
         ctx.moveTo(xMid, y0);
         ctx.lineTo(xRight, yMid);
-        // 下半菱形：从两侧中节点向底节点收拢
         ctx.moveTo(xLeft, yMid);
         ctx.lineTo(xMid, y1);
         ctx.moveTo(xRight, yMid);
@@ -1198,50 +1212,50 @@ export function createBasketballNetTexture(): THREE.CanvasTexture {
     ctx.stroke();
   };
 
-  drawDiamondCords('rgba(100, 116, 139, 0.55)', 6.4, 2.0);
-  drawDiamondCords('#F1F5F9', 3.8, 0);
-  drawDiamondCords('rgba(255, 255, 255, 0.94)', 1.6, -0.7);
+  drawDiamondCords('rgba(203, 213, 225, 0.70)', 10.8, 1.8);
+  drawDiamondCords('#F8FAFC', 7.4, 0);
+  drawDiamondCords('#FFFFFF', 3.6, -0.6);
 
-  // 3. 菱形交叉绳结（饱满棉绳双结立体高光与压暗）
+  // 3. 菱形交叉绳结（饱满棉绳双结，增强近景质感与远景白色像素填充率）
   for (let r = 0; r <= rows; r++) {
     const yNode = topY + r * cellH;
     for (let c = 0; c <= cols; c++) {
       const xMid = (c + 0.5) * cellW;
-      if (xMid >= -4 && xMid <= size + 4) {
-        ctx.fillStyle = 'rgba(100, 116, 139, 0.55)';
+      if (xMid >= -6 && xMid <= size + 6) {
+        ctx.fillStyle = 'rgba(203, 213, 225, 0.72)';
         ctx.beginPath();
-        ctx.arc(xMid, yNode + 1.6, 3.6, 0, Math.PI * 2);
+        ctx.arc(xMid, yNode + 1.6, 5.4, 0, Math.PI * 2);
         ctx.fill();
 
         ctx.fillStyle = '#FFFFFF';
         ctx.beginPath();
-        ctx.arc(xMid, yNode, 2.7, 0, Math.PI * 2);
+        ctx.arc(xMid, yNode, 4.4, 0, Math.PI * 2);
         ctx.fill();
       }
 
       if (r < rows) {
         const xEdge = c * cellW;
         const yMid = yNode + cellH * 0.5;
-        ctx.fillStyle = 'rgba(100, 116, 139, 0.55)';
+        ctx.fillStyle = 'rgba(203, 213, 225, 0.72)';
         ctx.beginPath();
-        ctx.arc(xEdge, yMid + 1.6, 3.6, 0, Math.PI * 2);
+        ctx.arc(xEdge, yMid + 1.6, 5.4, 0, Math.PI * 2);
         ctx.fill();
 
         ctx.fillStyle = '#FFFFFF';
         ctx.beginPath();
-        ctx.arc(xEdge, yMid, 2.7, 0, Math.PI * 2);
+        ctx.arc(xEdge, yMid, 4.4, 0, Math.PI * 2);
         ctx.fill();
       }
     }
   }
 
-  // 4. 底部收口小环（NBA 经典波浪底沿）
-  ctx.strokeStyle = '#F8FAFC';
-  ctx.lineWidth = 3.2;
+  // 4. 底部收口波浪环（NBA 经典白网底沿）
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.lineWidth = 5.6;
   for (let c = 0; c < cols; c++) {
     const cx = (c + 0.5) * cellW;
     ctx.beginPath();
-    ctx.arc(cx, botY + 2, 4.2, 0, Math.PI);
+    ctx.arc(cx, botY + 3, 5.8, 0, Math.PI);
     ctx.stroke();
   }
 
@@ -1249,7 +1263,9 @@ export function createBasketballNetTexture(): THREE.CanvasTexture {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.anisotropy = 4;
+  tex.generateMipmaps = false;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
   return tex;
 }
 

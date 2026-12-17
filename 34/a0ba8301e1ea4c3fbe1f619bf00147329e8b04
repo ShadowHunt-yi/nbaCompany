@@ -1,0 +1,34 @@
+index.html
+  h_6984196a933a03 33,40
+src/components/glossary/Term.tsx
+  h_6984196a933a03 5,128,146,153-154,158
+src/components/layout/AppShell.tsx
+  h_6984196a933a03 26,150,152,378-379,383,400-401,403,458
+src/components/layout/RightContextDrawer.tsx
+  h_6984196a933a03 49,105-106,108,206-207,211,443-444,450,473-474,480,512-513,517,653,682-683,687,727-728,732,770-773,797-798,800,804,891-894
+src/components/primitives/Button.tsx
+  h_6984196a933a03 2,41-46
+src/components/primitives/CustomSelect.tsx
+  h_6984196a933a03 4,271,282-284,288,300-303,326,348-349,357
+src/components/search/CommandPalette.tsx
+  h_6984196a933a03 6,335,403-404,408
+src/components/visuals/PlayerCard2K.tsx
+  h_6984196a933a03 17,178,198,390,401,751-754,797,887
+src/design/tokens.css
+  h_6984196a933a03 44,66,72,78
+src/features/saves/SaveManagerModal.tsx
+  h_6984196a933a03 20,158,295-296,298
+src/test/setupEras.ts
+  h_6984196a933a03 1,6-9,12-77
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "34a0ba8301e1ea4c3fbe1f619bf00147329e8b04",
+  "prompts": {},
+  "humans": {
+    "h_6984196a933a03": {
+      "author": "qiyi <1724747604@qq.com>"
+    }
+  }
+}

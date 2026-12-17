@@ -24,6 +24,7 @@ import {
   type PlayerAppearanceDNA,
 } from './playerAppearanceDNA';
 import { resolveTeamArenaTheme } from './arenaThemes';
+import { createBasketballNetTexture } from './simcastTextures';
 
 export const SKIN_TONES = [0xdcb995, 0xc6946b, 0x9c6844, 0x7b4e31, 0xe8c4a2];
 
@@ -237,6 +238,7 @@ export function buildHoopAssembly(side: -1 | 1): {
   stanchionFallbackGroup: THREE.Group;
   rimPivot: THREE.Group;
   netMesh: THREE.Mesh;
+  netTex: THREE.CanvasTexture;
   ledStripMat: THREE.MeshBasicMaterial;
   shotClockTex: THREE.CanvasTexture;
   updateShotClock: (sec: number) => void;
@@ -318,16 +320,31 @@ export function buildHoopAssembly(side: -1 | 1): {
   rim.position.set(-side * 0.36, 0, 0);
   rimPivot.add(rim);
 
+  const netTex = createBasketballNetTexture();
+  let netTexDisposed = false;
+  netTex.addEventListener('dispose', () => {
+    netTexDisposed = true;
+  });
+  const netMat = new THREE.MeshStandardMaterial({
+    map: netTex,
+    color: 0xffffff,
+    transparent: true,
+    alphaTest: 0.15,
+    side: THREE.DoubleSide,
+    roughness: 0.9,
+    metalness: 0.02,
+  });
+  netMat.addEventListener('dispose', () => {
+    if (!netTexDisposed) {
+      netTexDisposed = true;
+      netTex.dispose();
+    }
+  });
   const netMesh = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.33, 0.2, 0.64, 14, 5, true),
-    new THREE.MeshBasicMaterial({
-      color: 0xf8fafc,
-      wireframe: true,
-      transparent: true,
-      opacity: 0.78,
-    })
+    new THREE.CylinderGeometry(0.245, 0.145, 0.44, 16, 4, true),
+    netMat
   );
-  netMesh.position.set(-side * 0.36, -0.33, 0);
+  netMesh.position.set(-side * 0.36, -0.23, 0);
   rimPivot.add(netMesh);
   group.add(rimPivot);
 
@@ -372,7 +389,16 @@ export function buildHoopAssembly(side: -1 | 1): {
   scCube.position.set(x + side * 0.56, 4.46, 0);
   group.add(scCube);
 
-  return { group, stanchionFallbackGroup, rimPivot, netMesh, ledStripMat, shotClockTex, updateShotClock };
+  return {
+    group,
+    stanchionFallbackGroup,
+    rimPivot,
+    netMesh,
+    netTex,
+    ledStripMat,
+    shotClockTex,
+    updateShotClock,
+  };
 }
 
 export interface StadiumAtmosphere {
@@ -393,7 +419,7 @@ export interface StadiumAtmosphere {
   jumboScreenMat: THREE.MeshBasicMaterial;
   updateLedText: (msg: string, accentHex: string) => void;
   updateJumbotron: (awayScore: number, homeScore: number, qLabel: string, clockStr: string) => void;
-  updateCrowd: (nowSec: number, energy: number, frameParity: number) => void;
+  updateCrowd: (nowSec: number, energy: number, frameParity?: number) => void;
 }
 
 /**
@@ -624,15 +650,6 @@ export function buildStadiumAtmosphere(homeTeam: Team, awayTeam: Team): StadiumA
   };
 
   const fanCount = seats.length;
-  const baseX = new Float32Array(fanCount);
-  const baseY = new Float32Array(fanCount);
-  const baseZ = new Float32Array(fanCount);
-  const basePhase = new Float32Array(fanCount);
-  const baseSx = new Float32Array(fanCount);
-  const baseSy = new Float32Array(fanCount);
-  const baseSz = new Float32Array(fanCount);
-  const baseYaw = new Float32Array(fanCount);
-  const baseLeanX = new Float32Array(fanCount);
   const seatVariant = new Uint8Array(fanCount);
   const seatVariantSlot = new Uint16Array(fanCount);
   const variantCounts: [number, number, number] = [0, 0, 0];
@@ -643,7 +660,43 @@ export function buildStadiumAtmosphere(homeTeam: Team, awayTeam: Team): StadiumA
     seatVariantSlot[i] = variantCounts[v]++;
   }
 
+  // GPU 顶点着色器驱动观众欢呼弹跳（0 CPU Matrix4 重建 & 0 帧内 instanceMatrix 上传！）
+  const crowdUniforms = {
+    uCrowdTime: { value: 0 },
+    uCrowdEnergy: { value: 0 },
+  };
+  const attachCrowdBounceShader = (mat: THREE.MeshStandardMaterial) => {
+    mat.userData.crowdUniforms = crowdUniforms;
+    mat.customProgramCacheKey = () => 'simcast-crowd-bounce-v1';
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uCrowdTime = crowdUniforms.uCrowdTime;
+      shader.uniforms.uCrowdEnergy = crowdUniforms.uCrowdEnergy;
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+uniform float uCrowdTime;
+uniform float uCrowdEnergy;`
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+#ifdef USE_INSTANCING
+float crowdPhase = dot(instanceMatrix[3].xz, vec2(1.73, 2.91));
+float crowdBounce = abs(sin(uCrowdTime * 6.5 + crowdPhase)) * (0.04 + uCrowdEnergy * 0.14);
+transformed.y += crowdBounce;
+#endif`
+        );
+    };
+  };
+
   const bodyMat = new THREE.MeshStandardMaterial({ roughness: 0.86, metalness: 0.03 });
+  const headMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.82, metalness: 0.01 });
+  const hairMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88, metalness: 0.02 });
+  attachCrowdBounceShader(bodyMat);
+  attachCrowdBounceShader(headMat);
+  attachCrowdBounceShader(hairMat);
+
   const bodyInsts: [THREE.InstancedMesh, THREE.InstancedMesh, THREE.InstancedMesh] = [
     new THREE.InstancedMesh(buildFanSilhouetteGeo(0), bodyMat, Math.max(1, variantCounts[0])),
     new THREE.InstancedMesh(buildFanSilhouetteGeo(1), bodyMat, Math.max(1, variantCounts[1])),
@@ -651,16 +704,12 @@ export function buildStadiumAtmosphere(homeTeam: Team, awayTeam: Team): StadiumA
   ];
   const headInst = new THREE.InstancedMesh(
     new THREE.SphereGeometry(0.122, 8, 7),
-    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.82, metalness: 0.01 }),
+    headMat,
     fanCount
   );
   // 头发/棒球帽盖层（约 72% 观众佩戴不同深色发型/球帽，彻底消除整齐光头感！）
   const hairCapGeo = new THREE.SphereGeometry(0.128, 7, 5, 0, Math.PI * 2, 0, Math.PI * 0.58);
-  const hairInst = new THREE.InstancedMesh(
-    hairCapGeo,
-    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88, metalness: 0.02 }),
-    fanCount
-  );
+  const hairInst = new THREE.InstancedMesh(hairCapGeo, hairMat, fanCount);
   const hairPalette = [
     new THREE.Color(0x111318),
     new THREE.Color(0x1f1916),
@@ -672,16 +721,6 @@ export function buildStadiumAtmosphere(homeTeam: Team, awayTeam: Team): StadiumA
   const dummy = new THREE.Object3D();
   for (let i = 0; i < fanCount; i++) {
     const s = seats[i];
-    baseX[i] = s.x;
-    baseY[i] = s.y;
-    baseZ[i] = s.z;
-    basePhase[i] = s.phase;
-    baseSx[i] = s.sx;
-    baseSy[i] = s.sy;
-    baseSz[i] = s.sz;
-    baseYaw[i] = s.yaw;
-    baseLeanX[i] = s.leanX;
-
     const vIdx = seatVariant[i];
     const vSlot = seatVariantSlot[i];
     dummy.position.set(s.x, s.y, s.z);
@@ -1089,73 +1128,9 @@ export function buildStadiumAtmosphere(homeTeam: Team, awayTeam: Team): StadiumA
     });
   }
 
-  let wasExcited = false;
-  const updateCrowd = (nowSec: number, energy: number, frameParity: number) => {
-    // 仅在有势头/高光欢呼时以 ~30fps 节流更新观众席人浪；平稳期 0 矩阵上传！
-    if (energy < 0.08) {
-      if (wasExcited) {
-        wasExcited = false;
-        for (let i = 0; i < fanCount; i++) {
-          const vIdx = seatVariant[i];
-          const vSlot = seatVariantSlot[i];
-          dummy.position.set(baseX[i], baseY[i], baseZ[i]);
-          dummy.rotation.set(baseLeanX[i], baseYaw[i], 0);
-          dummy.scale.set(baseSx[i], baseSy[i], baseSz[i]);
-          dummy.updateMatrix();
-          bodyInsts[vIdx].setMatrixAt(vSlot, dummy.matrix);
-
-          const headScale = 0.94 + (baseSy[i] - 0.86) * 0.28;
-          const headY = baseY[i] + 0.36 * baseSy[i];
-          dummy.position.set(baseX[i], headY, baseZ[i]);
-          dummy.rotation.set(0, baseYaw[i], 0);
-          dummy.scale.setScalar(headScale);
-          dummy.updateMatrix();
-          headInst.setMatrixAt(i, dummy.matrix);
-
-          const hasHairOrCap = (i * 17 + 3) % 10 < 7;
-          dummy.position.set(baseX[i], headY + 0.014, baseZ[i]);
-          dummy.rotation.set(-0.08, baseYaw[i], 0);
-          dummy.scale.setScalar(hasHairOrCap ? headScale : 0.001);
-          dummy.updateMatrix();
-          hairInst.setMatrixAt(i, dummy.matrix);
-        }
-        for (const bi of bodyInsts) bi.instanceMatrix.needsUpdate = true;
-        headInst.instanceMatrix.needsUpdate = true;
-        hairInst.instanceMatrix.needsUpdate = true;
-      }
-      return;
-    }
-    if (frameParity % 2 !== 0) return;
-    wasExcited = true;
-    const amp = Math.min(0.32, 0.08 + energy * 0.22);
-    for (let i = 0; i < fanCount; i++) {
-      const hop = Math.abs(Math.sin(nowSec * 7.2 + basePhase[i])) * amp;
-      const vIdx = seatVariant[i];
-      const vSlot = seatVariantSlot[i];
-      dummy.position.set(baseX[i], baseY[i] + hop, baseZ[i]);
-      dummy.rotation.set(baseLeanX[i], baseYaw[i], 0);
-      dummy.scale.set(baseSx[i], baseSy[i], baseSz[i]);
-      dummy.updateMatrix();
-      bodyInsts[vIdx].setMatrixAt(vSlot, dummy.matrix);
-
-      const headScale = 0.94 + (baseSy[i] - 0.86) * 0.28;
-      const headY = baseY[i] + 0.36 * baseSy[i] + hop;
-      dummy.position.set(baseX[i], headY, baseZ[i]);
-      dummy.rotation.set(0, baseYaw[i], 0);
-      dummy.scale.setScalar(headScale);
-      dummy.updateMatrix();
-      headInst.setMatrixAt(i, dummy.matrix);
-
-      const hasHairOrCap = (i * 17 + 3) % 10 < 7;
-      dummy.position.set(baseX[i], headY + 0.014, baseZ[i]);
-      dummy.rotation.set(-0.08, baseYaw[i], 0);
-      dummy.scale.setScalar(hasHairOrCap ? headScale : 0.001);
-      dummy.updateMatrix();
-      hairInst.setMatrixAt(i, dummy.matrix);
-    }
-    for (const bi of bodyInsts) bi.instanceMatrix.needsUpdate = true;
-    headInst.instanceMatrix.needsUpdate = true;
-    hairInst.instanceMatrix.needsUpdate = true;
+  const updateCrowd = (nowSec: number, energy: number, _frameParity?: number) => {
+    crowdUniforms.uCrowdTime.value = Number.isFinite(nowSec) ? nowSec : 0;
+    crowdUniforms.uCrowdEnergy.value = Number.isFinite(energy) ? Math.max(0, energy) : 0;
   };
 
   return {

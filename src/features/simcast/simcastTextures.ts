@@ -464,7 +464,8 @@ function drawTeamCourtMotifs(
   topEdge: number,
   botEdge: number,
   midX: number,
-  midY: number
+  midY: number,
+  yScale: number
 ): void {
   const cw = rightEdge - leftEdge;
   const ch = botEdge - topEdge;
@@ -476,19 +477,27 @@ function drawTeamCourtMotifs(
       ctx.strokeStyle = 'rgba(11, 93, 54, 0.34)';
       ctx.lineWidth = 10;
       ctx.beginPath();
-      ctx.arc(midX, midY, 170, 0, Math.PI * 2);
+      ctx.ellipse(midX, midY, 170, 170 * yScale, 0, 0, Math.PI * 2);
       ctx.stroke();
       ctx.fillStyle = 'rgba(11, 93, 54, 0.16)';
       for (const [cx, cy] of [
-        [leftEdge + 115, topEdge + 72],
-        [rightEdge - 115, topEdge + 72],
-        [leftEdge + 115, botEdge - 72],
-        [rightEdge - 115, botEdge - 72],
+        [leftEdge + 115, topEdge + 72 * yScale],
+        [rightEdge - 115, topEdge + 72 * yScale],
+        [leftEdge + 115, botEdge - 72 * yScale],
+        [rightEdge - 115, botEdge - 72 * yScale],
       ]) {
         for (let k = 0; k < 3; k++) {
           const a = (k * Math.PI * 2) / 3 - Math.PI / 2;
           ctx.beginPath();
-          ctx.arc(cx + Math.cos(a) * 14, cy + Math.sin(a) * 14, 13, 0, Math.PI * 2);
+          ctx.ellipse(
+            cx + Math.cos(a) * 14,
+            cy + Math.sin(a) * 14 * yScale,
+            13,
+            13 * yScale,
+            0,
+            0,
+            Math.PI * 2
+          );
           ctx.fill();
         }
       }
@@ -499,17 +508,17 @@ function drawTeamCourtMotifs(
       ctx.strokeStyle = 'rgba(29, 66, 138, 0.20)';
       ctx.lineWidth = 4;
       ctx.beginPath();
-      ctx.arc(midX, midY, 195, 0, Math.PI * 2);
+      ctx.ellipse(midX, midY, 195, 195 * yScale, 0, 0, Math.PI * 2);
       ctx.stroke();
       ctx.beginPath();
-      ctx.moveTo(midX - 240, midY + 42);
-      ctx.quadraticCurveTo(midX, midY - 145, midX + 240, midY + 42);
+      ctx.moveTo(midX - 240, midY + 42 * yScale);
+      ctx.quadraticCurveTo(midX, midY - 145 * yScale, midX + 240, midY + 42 * yScale);
       ctx.stroke();
       for (let i = -5; i <= 5; i++) {
         const vx = midX + i * 34;
         ctx.beginPath();
-        ctx.moveTo(vx, midY - 62);
-        ctx.lineTo(vx, midY + 56);
+        ctx.moveTo(vx, midY - 62 * yScale);
+        ctx.lineTo(vx, midY + 56 * yScale);
         ctx.stroke();
       }
       break;
@@ -519,7 +528,7 @@ function drawTeamCourtMotifs(
       ctx.strokeStyle = 'rgba(253, 185, 39, 0.36)';
       ctx.lineWidth = 8;
       ctx.beginPath();
-      ctx.arc(midX, midY, 178, 0, Math.PI * 2);
+      ctx.ellipse(midX, midY, 178, 178 * yScale, 0, 0, Math.PI * 2);
       ctx.stroke();
       const drawStar = (sx: number, sy: number, r: number, col: string) => {
         ctx.fillStyle = col;
@@ -528,7 +537,7 @@ function drawTeamCourtMotifs(
           const rad = i % 2 === 0 ? r : r * 0.44;
           const a = (i * Math.PI) / 5 - Math.PI / 2;
           const px = sx + Math.cos(a) * rad;
-          const py = sy + Math.sin(a) * rad;
+          const py = sy + Math.sin(a) * rad * yScale;
           if (i === 0) ctx.moveTo(px, py);
           else ctx.lineTo(px, py);
         }
@@ -536,10 +545,10 @@ function drawTeamCourtMotifs(
         ctx.fill();
       };
       for (const [sx, sy] of [
-        [leftEdge + 118, topEdge + 72],
-        [rightEdge - 118, topEdge + 72],
-        [leftEdge + 118, botEdge - 72],
-        [rightEdge - 118, botEdge - 72],
+        [leftEdge + 118, topEdge + 72 * yScale],
+        [rightEdge - 118, topEdge + 72 * yScale],
+        [leftEdge + 118, botEdge - 72 * yScale],
+        [rightEdge - 118, botEdge - 72 * yScale],
       ]) {
         drawStar(sx, sy, 22, 'rgba(85, 37, 131, 0.24)');
       }
@@ -549,34 +558,40 @@ function drawTeamCourtMotifs(
       // 迈阿密热火：黑边 Apron 叠加经典 Vice 粉红 + 迈阿密青双霓虹光带！
       ctx.strokeStyle = '#FF2A85';
       ctx.lineWidth = 8;
-      ctx.strokeRect(leftEdge - 28, topEdge - 28, cw + 56, ch + 56);
+      ctx.strokeRect(leftEdge - 28, topEdge - 28 * yScale, cw + 56, ch + 56 * yScale);
       ctx.strokeStyle = '#00E5FF';
       ctx.lineWidth = 5;
-      ctx.strokeRect(leftEdge - 16, topEdge - 16, cw + 32, ch + 32);
+      ctx.strokeRect(leftEdge - 16, topEdge - 16 * yScale, cw + 32, ch + 32 * yScale);
       break;
     }
     case 'fiesta-stripes': {
       // 圣城马刺：Apron 外沿经典 Fiesta 绿松石 / 玫红 / 橙三色复古条纹！
       const colors = ['#00B2A9', '#EF426F', '#FF8200'];
+      const stripeH = 6 * yScale;
       colors.forEach((col, i) => {
         ctx.fillStyle = col;
-        const off = 14 + i * 10;
-        ctx.fillRect(leftEdge, topEdge - off - 6, cw, 6);
-        ctx.fillRect(leftEdge, botEdge + off, cw, 6);
+        const off = (14 + i * 10) * yScale;
+        ctx.fillRect(leftEdge, topEdge - off - stripeH, cw, stripeH);
+        ctx.fillRect(leftEdge, botEdge + off, cw, stripeH);
       });
       break;
     }
     case 'valley-sunset': {
       // 菲尼克斯太阳：The Valley 沙漠紫橙落日渐变边围条纹 + 山脊剪影
-      const grad = ctx.createLinearGradient(leftEdge, topEdge - 48, rightEdge, topEdge - 48);
+      const grad = ctx.createLinearGradient(
+        leftEdge,
+        topEdge - 48 * yScale,
+        rightEdge,
+        topEdge - 48 * yScale
+      );
       grad.addColorStop(0, '#1D1160');
       grad.addColorStop(0.28, '#7C2D8C');
       grad.addColorStop(0.5, '#E56020');
       grad.addColorStop(0.72, '#F59E0B');
       grad.addColorStop(1, '#1D1160');
       ctx.fillStyle = grad;
-      ctx.fillRect(leftEdge - 12, topEdge - 36, cw + 24, 24);
-      ctx.fillRect(leftEdge - 12, botEdge + 12, cw + 24, 24);
+      ctx.fillRect(leftEdge - 12, topEdge - 36 * yScale, cw + 24, 24 * yScale);
+      ctx.fillRect(leftEdge - 12, botEdge + 12 * yScale, cw + 24, 24 * yScale);
       break;
     }
     case 'rocky-peaks':
@@ -587,7 +602,7 @@ function drawTeamCourtMotifs(
           ? 'rgba(14, 34, 64, 0.14)'
           : 'rgba(59, 30, 112, 0.15)';
       ctx.beginPath();
-      ctx.moveTo(leftEdge + 260, botEdge - 4);
+      ctx.moveTo(leftEdge + 260, botEdge - 4 * yScale);
       const peaks = [
         [0.24, 155],
         [0.34, 95],
@@ -597,17 +612,17 @@ function drawTeamCourtMotifs(
         [0.74, 105],
       ];
       for (const [rx, ph] of peaks) {
-        ctx.lineTo(leftEdge + cw * rx, botEdge - ph);
-        ctx.lineTo(leftEdge + cw * (rx + 0.06), botEdge - 28);
+        ctx.lineTo(leftEdge + cw * rx, botEdge - ph * yScale);
+        ctx.lineTo(leftEdge + cw * (rx + 0.06), botEdge - 28 * yScale);
       }
-      ctx.lineTo(rightEdge - 260, botEdge - 4);
+      ctx.lineTo(rightEdge - 260, botEdge - 4 * yScale);
       ctx.closePath();
       ctx.fill();
       if (theme.centerMotif === 'rocky-peaks') {
         ctx.fillStyle = 'rgba(14, 34, 64, 0.24)';
         ctx.font = '900 42px "Barlow Condensed", system-ui, sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText('5280 FT', midX, topEdge + 54);
+        ctx.fillText('5280 FT', midX, topEdge + 54 * yScale);
       }
       break;
     }
@@ -619,19 +634,19 @@ function drawTeamCourtMotifs(
         ctx.strokeStyle = '#E03A3E';
         ctx.lineWidth = 14;
         ctx.beginPath();
-        ctx.moveTo(0, dy * 88);
+        ctx.moveTo(0, dy * 88 * yScale);
         ctx.lineTo(dx * 88, 0);
         ctx.stroke();
         ctx.strokeStyle = '#FFFFFF';
         ctx.lineWidth = 6;
         ctx.beginPath();
-        ctx.moveTo(0, dy * 64);
+        ctx.moveTo(0, dy * 64 * yScale);
         ctx.lineTo(dx * 64, 0);
         ctx.stroke();
         ctx.restore();
       };
-      drawSash(leftEdge - 6, topEdge - 6, 1, 1);
-      drawSash(rightEdge + 6, botEdge + 6, -1, -1);
+      drawSash(leftEdge - 6, topEdge - 6 * yScale, 1, 1);
+      drawSash(rightEdge + 6, botEdge + 6 * yScale, -1, -1);
       break;
     }
     case 'colonial-stars': {
@@ -640,9 +655,9 @@ function drawTeamCourtMotifs(
       for (let i = 0; i < 13; i++) {
         const a = (i / 13) * Math.PI * 2 - Math.PI / 2;
         const sx = midX + Math.cos(a) * 164;
-        const sy = midY + Math.sin(a) * 164;
+        const sy = midY + Math.sin(a) * 164 * yScale;
         ctx.beginPath();
-        ctx.arc(sx, sy, 6.5, 0, Math.PI * 2);
+        ctx.ellipse(sx, sy, 6.5, 6.5 * yScale, 0, 0, Math.PI * 2);
         ctx.fill();
       }
       break;
@@ -650,11 +665,12 @@ function drawTeamCourtMotifs(
     case 'checkered-race': {
       // 步行者：印第安纳赛车黑白方格边条！
       const sq = 16;
+      const barH = 10 * yScale;
       for (let x = leftEdge; x < rightEdge; x += sq) {
         const odd = Math.floor((x - leftEdge) / sq) % 2 === 0;
         ctx.fillStyle = odd ? '#FDBB30' : '#002D62';
-        ctx.fillRect(x, topEdge - 24, sq, 10);
-        ctx.fillRect(x, botEdge + 14, sq, 10);
+        ctx.fillRect(x, topEdge - 24 * yScale, sq, barH);
+        ctx.fillRect(x, botEdge + 14 * yScale, sq, barH);
       }
       break;
     }
@@ -664,9 +680,9 @@ function drawTeamCourtMotifs(
       ctx.lineWidth = 12;
       for (const dir of [-1, 1] as const) {
         ctx.beginPath();
-        ctx.moveTo(midX + dir * 230, midY - 120);
+        ctx.moveTo(midX + dir * 230, midY - 120 * yScale);
         ctx.lineTo(midX + dir * 290, midY);
-        ctx.lineTo(midX + dir * 230, midY + 120);
+        ctx.lineTo(midX + dir * 230, midY + 120 * yScale);
         ctx.stroke();
       }
       break;
@@ -676,9 +692,9 @@ function drawTeamCourtMotifs(
       ctx.fillStyle = '#78BE20';
       for (let x = leftEdge + 20; x < rightEdge - 20; x += 28) {
         ctx.beginPath();
-        ctx.moveTo(x, topEdge - 8);
-        ctx.lineTo(x + 12, topEdge - 26);
-        ctx.lineTo(x + 24, topEdge - 8);
+        ctx.moveTo(x, topEdge - 8 * yScale);
+        ctx.lineTo(x + 12, topEdge - 26 * yScale);
+        ctx.lineTo(x + 24, topEdge - 8 * yScale);
         ctx.closePath();
         ctx.fill();
       }
@@ -689,14 +705,14 @@ function drawTeamCourtMotifs(
       ctx.strokeStyle = 'rgba(16, 33, 61, 0.25)';
       ctx.lineWidth = 5;
       ctx.beginPath();
-      ctx.arc(midX, midY, 182, 0, Math.PI * 2);
+      ctx.ellipse(midX, midY, 182, 182 * yScale, 0, 0, Math.PI * 2);
       ctx.stroke();
       for (let i = 0; i < 16; i++) {
         const a = (i / 16) * Math.PI * 2;
         const r0 = i % 4 === 0 ? 156 : 170;
         ctx.beginPath();
-        ctx.moveTo(midX + Math.cos(a) * r0, midY + Math.sin(a) * r0);
-        ctx.lineTo(midX + Math.cos(a) * 194, midY + Math.sin(a) * 194);
+        ctx.moveTo(midX + Math.cos(a) * r0, midY + Math.sin(a) * r0 * yScale);
+        ctx.lineTo(midX + Math.cos(a) * 194, midY + Math.sin(a) * 194 * yScale);
         ctx.stroke();
       }
       break;
@@ -704,11 +720,11 @@ function drawTeamCourtMotifs(
     case 'sac-beam': {
       // 国王：边线点亮紫色激光条纹
       ctx.fillStyle = '#9333EA';
-      ctx.fillRect(leftEdge - 10, topEdge - 22, cw + 20, 8);
-      ctx.fillRect(leftEdge - 10, botEdge + 14, cw + 20, 8);
+      ctx.fillRect(leftEdge - 10, topEdge - 22 * yScale, cw + 20, 8 * yScale);
+      ctx.fillRect(leftEdge - 10, botEdge + 14 * yScale, cw + 20, 8 * yScale);
       ctx.fillStyle = 'rgba(192, 132, 252, 0.55)';
-      ctx.fillRect(leftEdge - 10, topEdge - 14, cw + 20, 3);
-      ctx.fillRect(leftEdge - 10, botEdge + 11, cw + 20, 3);
+      ctx.fillRect(leftEdge - 10, topEdge - 14 * yScale, cw + 20, 3 * yScale);
+      ctx.fillRect(leftEdge - 10, botEdge + 11 * yScale, cw + 20, 3 * yScale);
       break;
     }
     default: {
@@ -716,7 +732,7 @@ function drawTeamCourtMotifs(
       ctx.strokeStyle = `${theme.apronAccentHex}48`;
       ctx.lineWidth = 7;
       ctx.beginPath();
-      ctx.arc(midX, midY, 168, 0, Math.PI * 2);
+      ctx.ellipse(midX, midY, 168, 168 * yScale, 0, 0, Math.PI * 2);
       ctx.stroke();
       break;
     }
@@ -725,7 +741,7 @@ function drawTeamCourtMotifs(
 }
 
 /**
- * 2048×1088 全 30 支 NBA 球队定制主场抛光木地板 + 异步中圈主队官方矢量队徽
+ * 2048×1024 (Power-Of-Two) 全 30 支 NBA 球队定制主场抛光木地板 + 异步中圈主队官方矢量队徽
  */
 export function createCourtCanvasTexture(
   homeTeam: Team,
@@ -735,8 +751,9 @@ export function createCourtCanvasTexture(
   const theme = resolveTeamArenaTheme(homeTeam);
   const canvas = document.createElement('canvas');
   canvas.width = 2048;
-  canvas.height = 1088;
+  canvas.height = 1024;
   const ctx = canvas.getContext('2d')!;
+  const yScale = canvas.height / 1088;
 
   // 严格按 courtGeometry.ts 世界坐标 -> 画布像素映射，确保 3D 地板所有三分线/油漆区/合理冲撞区与数学判定 100% 像素级重合！
   const planeW = COURT_LENGTH + 2.6;
@@ -788,12 +805,12 @@ export function createCourtCanvasTexture(
   ctx.fillRect(leftEdge, topEdge, cw, ch);
 
   // 5. 球队专属球场水印与 Apron 标志装饰（凯尔特人幸运草 / 勇士金门大桥 / 热火 Vice / 马刺 Fiesta / 太阳落日等！）
-  drawTeamCourtMotifs(ctx, theme, leftEdge, rightEdge, topEdge, botEdge, midX, midY);
+  drawTeamCourtMotifs(ctx, theme, leftEdge, rightEdge, topEdge, botEdge, midX, midY, yScale);
 
   // 6. 球场外沿高对比镶边与白色正式界线
   ctx.strokeStyle = theme.apronAccentHex;
   ctx.lineWidth = 10;
-  ctx.strokeRect(leftEdge - 6, topEdge - 6, cw + 12, ch + 12);
+  ctx.strokeRect(leftEdge - 6, topEdge - 6 * yScale, cw + 12, ch + 12 * yScale);
 
   ctx.strokeStyle = theme.courtLineHex;
   ctx.lineWidth = 5;
@@ -826,7 +843,7 @@ export function createCourtCanvasTexture(
   ctx.font = '900 84px "Barlow Condensed", system-ui, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(homeTeam.abbr, midX, midY + 4);
+  ctx.fillText(homeTeam.abbr, midX, midY + 4 * yScale);
 
   // 7. 边线球馆冠名字标（远侧 + 近侧 Apron）与两侧底线球队巨幅字标！
   ctx.save();
@@ -834,8 +851,8 @@ export function createCourtCanvasTexture(
   ctx.font = '900 28px "Barlow Condensed", system-ui, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(theme.arenaEnglish, midX, topEdge - 36);
-  ctx.fillText(theme.arenaEnglish, midX, botEdge + 36);
+  ctx.fillText(theme.arenaEnglish, midX, topEdge - 36 * yScale);
+  ctx.fillText(theme.arenaEnglish, midX, botEdge + 36 * yScale);
 
   // 左侧底线球队字标（顺时针旋转 90° 面向中场）
   ctx.save();
@@ -884,10 +901,11 @@ export function createCourtCanvasTexture(
 
     // 三秒区外沿 4 处 NBA 官方罚球站位刻度块（Lane Hash Marks）
     ctx.fillStyle = theme.courtLineHex;
+    const hashH = 12 * yScale;
     for (const frac of [0.32, 0.46, 0.62, 0.78]) {
       const hx = basePx - sign * paintW * frac;
-      ctx.fillRect(hx - 3, paintTop - 12, 6, 12);
-      ctx.fillRect(hx - 3, paintBot, 6, 12);
+      ctx.fillRect(hx - 3, paintTop - hashH, 6, hashH);
+      ctx.fillRect(hx - 3, paintBot, 6, hashH);
     }
 
     // 罚球圈（上半实线 + 篮下侧虚线，严格半径 FT_CIRCLE_RADIUS = 1.83m）
@@ -990,20 +1008,23 @@ export function createCourtCanvasTexture(
     img.onload = () => {
       pendingImg = null;
       if (isDisposed() || img.naturalWidth <= 0 || img.naturalHeight <= 0) return;
+      const logoRx = 1.8 * pxPerMeterX;
+      const logoRy = 1.8 * pxPerMeterZ;
       ctx.save();
       ctx.beginPath();
-      ctx.arc(midX, midY, 118, 0, Math.PI * 2);
+      ctx.ellipse(midX, midY, logoRx, logoRy, 0, 0, Math.PI * 2);
       ctx.fillStyle = theme.woodInnerHex;
       ctx.fill();
       ctx.fillStyle = `${theme.paintFillHex}24`;
       ctx.fill();
       ctx.clip();
       ctx.globalAlpha = 0.94;
-      const logoSize = 198;
-      ctx.drawImage(img, midX - logoSize / 2, midY - logoSize / 2, logoSize, logoSize);
+      const logoW = 198;
+      const logoH = 198 * (pxPerMeterZ / pxPerMeterX);
+      ctx.drawImage(img, midX - logoW / 2, midY - logoH / 2, logoW, logoH);
       ctx.restore();
       ctx.beginPath();
-      ctx.arc(midX, midY, 120, 0, Math.PI * 2);
+      ctx.ellipse(midX, midY, 1.83 * pxPerMeterX, 1.83 * pxPerMeterZ, 0, 0, Math.PI * 2);
       ctx.strokeStyle = theme.apronAccentHex;
       ctx.lineWidth = 6;
       ctx.stroke();
@@ -1101,6 +1122,133 @@ export function createBasketballTexture(): THREE.CanvasTexture {
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+/**
+ * 256×256 (Power-Of-Two) 程序化透明 NBA 白色棉绳菱形编织篮网贴图
+ * 包含：顶部挂环横绳 + 双向交叉斜织棉绳 + 绳结暗影层次 + 底部收口流苏
+ */
+export function createBasketballNetTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, size, size);
+
+  const cols = 12;
+  const rows = 5;
+  const cellW = size / cols;
+  const topY = 22;
+  const botY = 242;
+  const cellH = (botY - topY) / rows;
+
+  // 1. 顶部挂环（12 组标准 NBA 篮筐挂钩绳圈 + 顶部加粗加固横绳）
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (let pass = 0; pass < 2; pass++) {
+    const isShadow = pass === 0;
+    const dy = isShadow ? 2.0 : 0;
+    ctx.strokeStyle = isShadow ? 'rgba(100, 116, 139, 0.52)' : '#F8FAFC';
+    ctx.lineWidth = isShadow ? 7.2 : 4.2;
+
+    // 顶部水平加固绳带
+    ctx.beginPath();
+    ctx.moveTo(0, topY + dy);
+    ctx.lineTo(size, topY + dy);
+    ctx.stroke();
+
+    // 12 个挂环半圆弧（无缝跨越左右接缝）
+    for (let c = -1; c <= cols; c++) {
+      const cx = (c + 0.5) * cellW;
+      ctx.beginPath();
+      ctx.moveTo(cx - cellW * 0.28, topY + dy);
+      ctx.quadraticCurveTo(cx, 5 + dy, cx + cellW * 0.28, topY + dy);
+      ctx.stroke();
+    }
+  }
+
+  // 2. 双向斜织菱形棉绳（含深层阴影 -> 乳白棉绳主干 -> 柔和纤维高光三层渲染）
+  const drawDiamondCords = (strokeStyle: string, lineWidth: number, yOffset: number) => {
+    ctx.strokeStyle = strokeStyle;
+    ctx.lineWidth = lineWidth;
+    ctx.beginPath();
+    for (let r = 0; r < rows; r++) {
+      const y0 = topY + r * cellH + yOffset;
+      const yMid = y0 + cellH * 0.5;
+      const y1 = y0 + cellH;
+      for (let c = -1; c <= cols; c++) {
+        const xLeft = c * cellW;
+        const xMid = xLeft + cellW * 0.5;
+        const xRight = xLeft + cellW;
+        // 上半菱形：从顶节点向两侧中节点张开
+        ctx.moveTo(xMid, y0);
+        ctx.lineTo(xLeft, yMid);
+        ctx.moveTo(xMid, y0);
+        ctx.lineTo(xRight, yMid);
+        // 下半菱形：从两侧中节点向底节点收拢
+        ctx.moveTo(xLeft, yMid);
+        ctx.lineTo(xMid, y1);
+        ctx.moveTo(xRight, yMid);
+        ctx.lineTo(xMid, y1);
+      }
+    }
+    ctx.stroke();
+  };
+
+  drawDiamondCords('rgba(100, 116, 139, 0.55)', 6.4, 2.0);
+  drawDiamondCords('#F1F5F9', 3.8, 0);
+  drawDiamondCords('rgba(255, 255, 255, 0.94)', 1.6, -0.7);
+
+  // 3. 菱形交叉绳结（饱满棉绳双结立体高光与压暗）
+  for (let r = 0; r <= rows; r++) {
+    const yNode = topY + r * cellH;
+    for (let c = 0; c <= cols; c++) {
+      const xMid = (c + 0.5) * cellW;
+      if (xMid >= -4 && xMid <= size + 4) {
+        ctx.fillStyle = 'rgba(100, 116, 139, 0.55)';
+        ctx.beginPath();
+        ctx.arc(xMid, yNode + 1.6, 3.6, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#FFFFFF';
+        ctx.beginPath();
+        ctx.arc(xMid, yNode, 2.7, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      if (r < rows) {
+        const xEdge = c * cellW;
+        const yMid = yNode + cellH * 0.5;
+        ctx.fillStyle = 'rgba(100, 116, 139, 0.55)';
+        ctx.beginPath();
+        ctx.arc(xEdge, yMid + 1.6, 3.6, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#FFFFFF';
+        ctx.beginPath();
+        ctx.arc(xEdge, yMid, 2.7, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  // 4. 底部收口小环（NBA 经典波浪底沿）
+  ctx.strokeStyle = '#F8FAFC';
+  ctx.lineWidth = 3.2;
+  for (let c = 0; c < cols; c++) {
+    const cx = (c + 0.5) * cellW;
+    ctx.beginPath();
+    ctx.arc(cx, botY + 2, 4.2, 0, Math.PI);
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
   tex.anisotropy = 4;
   return tex;
 }

@@ -1,0 +1,20 @@
+src/components/charts/PlayerRadarChart.tsx
+  h_6984196a933a03 10-82,89-130,133-135,137-178
+src/features/simcast/SimCastModal.tsx
+  h_6984196a933a03 1,24,297-830,953-957,977,992,994,1100-1111,1121,1123-1129,1131-1132,1139,1167-1171,1464-1473,1537,1539,1550-1559,1643,1929,1939,2046-2047,2101,2447-2453,2818-2828,2850-2860,3163
+src/features/simcast/SimCastShotChart.tsx
+  h_6984196a933a03 143-144,402-405
+vite.config.ts
+  h_6984196a933a03 23,30
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "bf6f344724c1b76f8250359a501683f9ef88ffcc",
+  "prompts": {},
+  "humans": {
+    "h_6984196a933a03": {
+      "author": "qiyi <1724747604@qq.com>"
+    }
+  }
+}

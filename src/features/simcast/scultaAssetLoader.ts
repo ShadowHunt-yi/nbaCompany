@@ -65,6 +65,51 @@ let cachedPackPromise: Promise<ScultaAssetPack | null> | null = null;
 // 全局共享材质池（跨球员/跨场次复用，避免 150+ 重复 MeshStandardMaterial 分配与着色器重编译）
 const sharedMatPool = new Map<string, THREE.MeshStandardMaterial>();
 
+// 加载期模板网格静态占位材质（跨所有 GLB 材质槽共享单实例，零重复分配）
+const PLACEHOLDER_MAT = new THREE.MeshStandardMaterial();
+PLACEHOLDER_MAT.userData.scultaShared = true;
+
+let cachedLowPolyBenchTorsoGeo: THREE.BufferGeometry | null = null;
+let cachedLowPolyBenchHeadGeo: THREE.BufferGeometry | null = null;
+
+function getLowPolyBenchTorsoGeo(): THREE.BufferGeometry {
+  if (cachedLowPolyBenchTorsoGeo) return cachedLowPolyBenchTorsoGeo;
+  // 匹配 athlete-torso.glb 尺寸与倒三角肩胸轮廓（y ∈ [-0.25, 0.43]），单人仅 ~120 三角面（索引缓冲）
+  const pts = [
+    new THREE.Vector2(0.002, -0.25),
+    new THREE.Vector2(0.175, -0.24),
+    new THREE.Vector2(0.198, -0.02),
+    new THREE.Vector2(0.248, 0.18),
+    new THREE.Vector2(0.262, 0.34),
+    new THREE.Vector2(0.152, 0.42),
+    new THREE.Vector2(0.002, 0.43),
+  ];
+  const geo = new THREE.LatheGeometry(pts, 10);
+  geo.scale(1.0, 1.0, 0.68);
+  geo.computeVertexNormals();
+  geo.userData.scultaShared = true;
+  cachedLowPolyBenchTorsoGeo = geo;
+  return geo;
+}
+
+function getLowPolyBenchHeadGeo(): THREE.BufferGeometry {
+  if (cachedLowPolyBenchHeadGeo) return cachedLowPolyBenchHeadGeo;
+  // 匹配 athlete-head.glb 尺寸（y ∈ [0.0, 0.35]），头颅 + 颈柱合批仅 ~136 三角面（索引缓冲）
+  const head = new THREE.SphereGeometry(0.132, 10, 7);
+  head.scale(0.96, 1.12, 1.02);
+  head.translate(0, 0.20, 0);
+  const neck = new THREE.CylinderGeometry(0.056, 0.068, 0.10, 8, 1, true);
+  neck.translate(0, 0.05, 0);
+  const merged = mergeGeometries([head, neck], false);
+  head.dispose();
+  neck.dispose();
+  const geo = merged ?? new THREE.SphereGeometry(0.132, 10, 7);
+  geo.computeVertexNormals();
+  geo.userData.scultaShared = true;
+  cachedLowPolyBenchHeadGeo = geo;
+  return geo;
+}
+
 function getSharedMat(
   key: string,
   factory: () => THREE.MeshStandardMaterial
@@ -123,16 +168,139 @@ export function buildCylindricalJerseyUVs(srcGeo: THREE.BufferGeometry): THREE.B
   return geo;
 }
 
-/** 将几何体规范化为统一非索引 {position, normal, uv} 以便安全合批 */
+/**
+ * 保留索引缓冲的无缝柱面 UV 生成器：
+ * 仅对跨 u=0/1 接缝三角形的低 u 顶点做按需去重复制（~3% 顶点增量），
+ * 95%+ 顶点保持索引共享，保留原平滑法线并避免 4.8x 顶点缓冲膨胀！
+ */
+function applyIndexedCylindricalUVs(srcGeo: THREE.BufferGeometry): THREE.BufferGeometry {
+  const srcIdx = srcGeo.index!;
+  const posAttr = srcGeo.attributes.position as THREE.BufferAttribute;
+  const normAttr = srcGeo.attributes.normal as THREE.BufferAttribute | undefined;
+
+  srcGeo.computeBoundingBox();
+  const bb = srcGeo.boundingBox!;
+  const minY = bb.min.y;
+  const spanY = Math.max(0.001, bb.max.y - bb.min.y);
+
+  const origVertCount = posAttr.count;
+  const baseU = new Float32Array(origVertCount);
+  const baseV = new Float32Array(origVertCount);
+
+  for (let i = 0; i < origVertCount; i++) {
+    const x = posAttr.getX(i);
+    const y = posAttr.getY(i);
+    const z = posAttr.getZ(i);
+    let u = Math.atan2(-z, x) / (Math.PI * 2);
+    if (u < 0) u += 1;
+    baseU[i] = u;
+    baseV[i] = THREE.MathUtils.clamp((y - minY) / spanY, 0.01, 0.99);
+  }
+
+  const idxCount = srcIdx.count;
+  const triIdxEnd = Math.floor(idxCount / 3) * 3;
+  const newIndices = new Uint32Array(idxCount);
+  const seamCloneMap = new Map<number, number>();
+  const extraOrigIndices: number[] = [];
+
+  const getSeamClone = (origIdx: number): number => {
+    let cloned = seamCloneMap.get(origIdx);
+    if (cloned === undefined) {
+      cloned = origVertCount + extraOrigIndices.length;
+      seamCloneMap.set(origIdx, cloned);
+      extraOrigIndices.push(origIdx);
+    }
+    return cloned;
+  };
+
+  for (let t = 0; t < triIdxEnd; t += 3) {
+    let i0 = srcIdx.getX(t);
+    let i1 = srcIdx.getX(t + 1);
+    let i2 = srcIdx.getX(t + 2);
+    const u0 = baseU[i0];
+    const u1 = baseU[i1];
+    const u2 = baseU[i2];
+    const maxU = Math.max(u0, u1, u2);
+    const minU = Math.min(u0, u1, u2);
+    if (maxU - minU > 0.5) {
+      if (u0 < 0.5) i0 = getSeamClone(i0);
+      if (u1 < 0.5) i1 = getSeamClone(i1);
+      if (u2 < 0.5) i2 = getSeamClone(i2);
+    }
+    newIndices[t] = i0;
+    newIndices[t + 1] = i1;
+    newIndices[t + 2] = i2;
+  }
+  for (let t = triIdxEnd; t < idxCount; t++) {
+    newIndices[t] = srcIdx.getX(t);
+  }
+
+  const finalVertCount = origVertCount + extraOrigIndices.length;
+  const positions = new Float32Array(finalVertCount * 3);
+  const uvs = new Float32Array(finalVertCount * 2);
+  const normals = normAttr ? new Float32Array(finalVertCount * 3) : null;
+
+  for (let i = 0; i < origVertCount; i++) {
+    const p3 = i * 3;
+    positions[p3] = posAttr.getX(i);
+    positions[p3 + 1] = posAttr.getY(i);
+    positions[p3 + 2] = posAttr.getZ(i);
+    if (normals && normAttr) {
+      normals[p3] = normAttr.getX(i);
+      normals[p3 + 1] = normAttr.getY(i);
+      normals[p3 + 2] = normAttr.getZ(i);
+    }
+    const p2 = i * 2;
+    uvs[p2] = baseU[i];
+    uvs[p2 + 1] = baseV[i];
+  }
+
+  for (let k = 0; k < extraOrigIndices.length; k++) {
+    const orig = extraOrigIndices[k];
+    const dst = origVertCount + k;
+    const p3 = dst * 3;
+    positions[p3] = posAttr.getX(orig);
+    positions[p3 + 1] = posAttr.getY(orig);
+    positions[p3 + 2] = posAttr.getZ(orig);
+    if (normals && normAttr) {
+      normals[p3] = normAttr.getX(orig);
+      normals[p3 + 1] = normAttr.getY(orig);
+      normals[p3 + 2] = normAttr.getZ(orig);
+    }
+    const p2 = dst * 2;
+    uvs[p2] = baseU[orig] + 1;
+    uvs[p2 + 1] = baseV[orig];
+  }
+
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  if (normals) {
+    out.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  }
+  out.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  out.setIndex(
+    finalVertCount <= 65535
+      ? new THREE.BufferAttribute(new Uint16Array(newIndices), 1)
+      : new THREE.BufferAttribute(newIndices, 1)
+  );
+  if (!normals) {
+    out.computeVertexNormals();
+  }
+  out.userData.scultaShared = true;
+  return out;
+}
+
+/** 将几何体规范化为统一 {position, normal, uv}（保留索引缓冲，避免无谓非索引顶点膨胀） */
 function normalizeGeoForMerge(
   src: THREE.BufferGeometry,
   worldMat: THREE.Matrix4,
   withCylUV: boolean
 ): THREE.BufferGeometry {
-  let g = src.index ? src.toNonIndexed() : src.clone();
+  let g = src.clone();
+  g.morphAttributes = {};
   g.applyMatrix4(worldMat);
   if (withCylUV && !g.attributes.uv) {
-    const withUv = buildCylindricalJerseyUVs(g);
+    const withUv = g.index ? applyIndexedCylindricalUVs(g) : buildCylindricalJerseyUVs(g);
     g.dispose();
     g = withUv;
   }
@@ -153,9 +321,9 @@ function normalizeGeoForMerge(
 }
 
 /**
- * 加载期按材质槽合并子网格（将 6-9 个零件合批为 1-5 个高密度共享 BufferGeometry，零视觉损失！）
+ * 加载期按材质槽合并子网格（优先保留索引缓冲合批，仅在同槽混用索引/非索引子网格时才按需转非索引，零视觉损失！）
  */
-function mergeTemplateMeshesByRole(
+export function mergeTemplateMeshesByRole(
   root: THREE.Group,
   withCylUV: boolean,
   roleOf: (matName: string) => string
@@ -182,16 +350,28 @@ function mergeTemplateMeshesByRole(
 
   const mergedGroup = new THREE.Group();
   for (const [role, geos] of buckets.entries()) {
-    const merged = geos.length === 1 ? geos[0] : mergeGeometries(geos, false);
-    if (geos.length > 1) {
+    let merged: THREE.BufferGeometry | null;
+    if (geos.length === 1) {
+      merged = geos[0];
+    } else {
+      const allIndexed = geos.every((g) => g.index !== null);
+      const anyIndexed = geos.some((g) => g.index !== null);
+      if (anyIndexed && !allIndexed) {
+        // 仅在同桶混用索引与非索引几何体时，按需将索引几何转为非索引以确保 mergeGeometries 100% 成功
+        for (let i = 0; i < geos.length; i++) {
+          if (geos[i].index !== null) {
+            const nonIdx = geos[i].toNonIndexed();
+            geos[i].dispose();
+            geos[i] = nonIdx;
+          }
+        }
+      }
+      merged = mergeGeometries(geos, false);
       for (const g of geos) g.dispose();
     }
     if (!merged) continue;
     merged.userData.scultaShared = true;
-    const placeholderMat = new THREE.MeshStandardMaterial();
-    placeholderMat.name = role;
-    placeholderMat.userData.scultaShared = true;
-    const mesh = new THREE.Mesh(merged, placeholderMat);
+    const mesh = new THREE.Mesh(merged, PLACEHOLDER_MAT);
     mesh.name = role;
     mergedGroup.add(mesh);
   }
@@ -800,11 +980,11 @@ export function instantiateInstancedBenchSet(
     group.add(inst);
   });
 
-  // 2. 全部 10 名替补躯干（1 次 Instanced Draw Call）
+  // 2. 全部 10 名替补躯干（1 次 Instanced Draw Call，轻量低模 ~120 tris/人替代高模 2,688 tris/人）
   const benchTorsoInstMat = getSharedMat('bench-inst-torso', () =>
     new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55, metalness: 0.08 })
   );
-  const torsoInst = new THREE.InstancedMesh(pack.torsoGeometry, benchTorsoInstMat, count);
+  const torsoInst = new THREE.InstancedMesh(getLowPolyBenchTorsoGeo(), benchTorsoInstMat, count);
   for (let i = 0; i < count; i++) {
     dummy.position.set(anchors[i].x, 0.7, anchors[i].z + 0.03);
     dummy.rotation.set(0, Math.PI, 0);
@@ -818,8 +998,8 @@ export function instantiateInstancedBenchSet(
   if (torsoInst.instanceColor) torsoInst.instanceColor.needsUpdate = true;
   group.add(torsoInst);
 
-  // 3. 全部 10 具替补头雕壳体（1 次 Instanced Draw Call）
-  const headInst = new THREE.InstancedMesh(pack.headShellGeometry, benchHeadMat, count);
+  // 3. 全部 10 具替补头雕壳体（1 次 Instanced Draw Call，轻量低模 ~136 tris/人替代高模 3,184 tris/人）
+  const headInst = new THREE.InstancedMesh(getLowPolyBenchHeadGeo(), benchHeadMat, count);
   for (let i = 0; i < count; i++) {
     dummy.position.set(anchors[i].x, 0.99, anchors[i].z + 0.03);
     dummy.rotation.set(0, Math.PI, 0);

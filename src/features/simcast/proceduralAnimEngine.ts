@@ -1053,7 +1053,10 @@ export function enforceGroundedFootContact(
   jumpY: number
 ): void {
   if (jumpY > 0.04) return;
-  bodyGroup.updateMatrixWorld(true);
+  // 仅刷新骨盆祖先链 + 左右腿子树，跳过脊柱/头雕/双臂的无谓全树矩阵刷新
+  rig.pelvisPivot.updateWorldMatrix(true, false);
+  rig.leftHipPivot.updateMatrixWorld(true);
+  rig.rightHipPivot.updateMatrixWorld(true);
   rig.leftShoeSlot.getWorldPosition(footWorldL);
   rig.rightShoeSlot.getWorldPosition(footWorldR);
   let lowestFootY = Math.min(footWorldL.y, footWorldR.y);
@@ -1111,6 +1114,14 @@ export interface ActionEvalInput {
   /** 可选复用遥测输出（接收当帧命中的动捕切片与 6 边接触图位掩码，零 GC） */
   mocapMetaOut?: MocapSampleMeta;
 }
+
+const scratchGroundRunLoc = {
+  moveBlend: 0,
+  spFactor: 0,
+  backpedalWeight: 0,
+  strafeWeight: 0,
+  forwardWeight: 1,
+};
 
 function smoothstep01(edge0: number, edge1: number, x: number): number {
   const u = THREE.MathUtils.clamp((x - edge0) / Math.max(1e-5, edge1 - edge0), 0, 1);
@@ -1241,7 +1252,12 @@ export function evaluateBasketballPose(inp: ActionEvalInput, out: RigPose): void
     out.spineYaw = -out.pelvisYaw * 0.68;
     out.chestYaw = -out.pelvisYaw * 0.54;
 
-    return { moveBlend, spFactor, backpedalWeight, strafeWeight, forwardWeight };
+    scratchGroundRunLoc.moveBlend = moveBlend;
+    scratchGroundRunLoc.spFactor = spFactor;
+    scratchGroundRunLoc.backpedalWeight = backpedalWeight;
+    scratchGroundRunLoc.strafeWeight = strafeWeight;
+    scratchGroundRunLoc.forwardWeight = forwardWeight;
+    return scratchGroundRunLoc;
   };
 
   // 无球真实篮球预备架势（进攻方：克莱/库里胸前托掌接球投篮预备；防守方：NBA 协防卡线架势！）

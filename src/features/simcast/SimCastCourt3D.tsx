@@ -39,6 +39,7 @@ import {
   snapRigSpringState,
   stepRigSprings,
   type ActionEvalInput,
+  type ArticulatedRig,
   type BasketballAction,
 } from './proceduralAnimEngine';
 import {
@@ -58,6 +59,8 @@ import {
   instantiateShorts,
   instantiateSneaker,
   loadScultaAssets,
+  type ScultaAssetPack,
+  type SculptedHairModuleKey,
 } from './scultaAssetLoader';
 import {
   createCgFaceTexture,
@@ -104,7 +107,7 @@ import {
   resolveSignatureProfile,
 } from './signatureProfiles';
 import { BALL_RADIUS, evaluatePhysicsDribbleBall } from './motionPackages';
-import { resolvePlayerAppearanceDNA } from './playerAppearanceDNA';
+import { resolvePlayerAppearanceDNA, type HairStyleId } from './playerAppearanceDNA';
 import {
   createBasketballTexture,
   createCourtCanvasTexture,
@@ -137,8 +140,10 @@ import {
   enablePropShadows,
 } from './lightingAndPostFx';
 import {
+  createCameraDirectorOutput,
   evaluateCameraDirector,
-  findCameraSightlineOccluder,
+  isCameraSightlineOccluded,
+  type CameraDirectorInput,
   type ReplayCameraCut,
 } from './cameraDirector';
 import {
@@ -147,6 +152,8 @@ import {
   evaluateForegroundPlayerAreaPct,
   sampleWebGLCanvasPixelMetrics,
   shouldSampleInRafPixelMetrics,
+  type FocusScreenFramingResult,
+  type InRafPixelSampleGateInput,
   type PixelLuminanceMetrics,
 } from './visualAudit';
 
@@ -257,6 +264,80 @@ function wrapDeltaAngle(target: number, current: number): number {
   while (d > Math.PI) d -= Math.PI * 2;
   while (d < -Math.PI) d += Math.PI * 2;
   return d;
+}
+
+interface SculptedHairTransformConfig {
+  readonly key: SculptedHairModuleKey;
+  readonly sx: number;
+  readonly sy: number;
+  readonly sz: number;
+  readonly oy: number;
+  readonly oz: number;
+}
+
+const SCULPTED_HAIR_CONFIGS: Readonly<Record<Exclude<HairStyleId, 'bald'>, SculptedHairTransformConfig>> = {
+  buzz: { key: 'fade', sx: 0.98, sy: 0.88, sz: 0.98, oy: -0.008, oz: 0 },
+  'short-fade': { key: 'fade', sx: 1.0, sy: 1.0, sz: 1.0, oy: 0, oz: 0 },
+  'high-top': { key: 'fade', sx: 0.96, sy: 1.15, sz: 0.96, oy: 0.012, oz: 0 },
+  'receding-vet': { key: 'fade', sx: 0.98, sy: 0.92, sz: 0.92, oy: -0.004, oz: -0.022 },
+  manbun: { key: 'fade', sx: 0.98, sy: 0.95, sz: 1.05, oy: 0, oz: -0.018 },
+  afro: { key: 'afro', sx: 1.0, sy: 1.0, sz: 1.0, oy: 0, oz: 0 },
+  'curly-mop': { key: 'afro', sx: 0.94, sy: 0.92, sz: 0.95, oy: -0.006, oz: 0.006 },
+  dreadlocks: { key: 'dreads', sx: 1.0, sy: 1.0, sz: 1.0, oy: 0, oz: 0 },
+  cornrows: { key: 'dreads', sx: 0.97, sy: 0.82, sz: 0.95, oy: 0.016, oz: 0 },
+  'long-flow': { key: 'long-flow', sx: 1.0, sy: 1.0, sz: 1.0, oy: 0, oz: 0 },
+  'side-part': { key: 'long-flow', sx: 0.98, sy: 0.94, sz: 0.96, oy: 0.004, oz: 0.004 },
+};
+
+export interface ActiveSculptedHairSlot {
+  style: HairStyleId | null;
+  group: THREE.Group | null;
+  fallbackDetached: boolean;
+}
+
+const SCRATCH_HAIR_SCALE = new THREE.Vector3();
+
+/**
+ * 按需挂载单套 Sculta 雕塑发型：
+ * - 首次接入时从 headPivot 彻底卸除全部 11 组程序化回退发型节点（不销毁共享几何体）
+ * - 每名球员仅挂载当前 appearanceDNA.hairStyle 对应的 1 组雕塑发型（光头挂 0 组），消除 100+ 隐藏子树！
+ * - 换人/发型变化时安全卸除旧发型并热挂新发型（几何为 scultaShared、材质为 rig.appearance.hairMat，零误销毁）
+ */
+export function syncRigSculptedHairOnDemand(
+  rig: ArticulatedRig,
+  slot: ActiveSculptedHairSlot,
+  hairStyle: HairStyleId,
+  pack: ScultaAssetPack
+): void {
+  if (!slot.fallbackDetached) {
+    for (const oldNode of Object.values(rig.appearance.hairNodes)) {
+      oldNode.visible = false;
+      oldNode.removeFromParent();
+    }
+    slot.fallbackDetached = true;
+  }
+
+  if (slot.style === hairStyle && (hairStyle === 'bald' || slot.group !== null)) {
+    if (slot.group) slot.group.visible = true;
+    return;
+  }
+
+  if (slot.group) {
+    slot.group.removeFromParent();
+    slot.group = null;
+  }
+
+  if (hairStyle !== 'bald') {
+    const cfg = SCULPTED_HAIR_CONFIGS[hairStyle];
+    const sculpted = instantiateModularHair(pack, cfg.key, rig.appearance.hairMat);
+    sculpted.scale.multiply(SCRATCH_HAIR_SCALE.set(cfg.sx, cfg.sy, cfg.sz));
+    sculpted.position.set(0, cfg.oy, cfg.oz);
+    sculpted.visible = true;
+    rig.headSlot.add(sculpted);
+    slot.group = sculpted;
+  }
+
+  slot.style = hairStyle;
 }
 
 /**
@@ -648,6 +729,87 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       mocapPhaseOffset: 0,
       mocapMetaOut: undefined,
     };
+    const scratchRefEvalInput: ActionEvalInput = {
+      action: 'idle',
+      phase: 0,
+      speed: 0,
+      stridePhase: 0,
+      nowSec: 0,
+      dribblePhase: 0,
+      jumpY: 0,
+      slotIndex: 7,
+    };
+    const scratchDirectorOut = createCameraDirectorOutput();
+    const scratchFramingOut: FocusScreenFramingResult = {
+      heightRatio: 0,
+      headroomRatio: 0,
+      inSafeFrame: true,
+    };
+    const scratchPixelGateInput: InRafPixelSampleGateInput = {
+      auditMode: false,
+      auditFrozen: false,
+      externalPixels: false,
+      needImmediateAudit: false,
+      frameParity: 0,
+      documentHidden: false,
+    };
+    let loadedScultaPack: ScultaAssetPack | null = null;
+    const entityActiveHairSlots: ActiveSculptedHairSlot[] = allEntities.map(() => ({
+      style: null,
+      group: null,
+      fallbackDetached: false,
+    }));
+    const disposedGeosOnHotSwap = new Set<THREE.BufferGeometry>();
+    const disposedMatsOnHotSwap = new Set<THREE.Material>();
+    const detachedMaterialsToDispose = new Set<THREE.Material>();
+
+    const disposeSubtreeFallback = (
+      rootObj: THREE.Object3D,
+      protectedMats?: ReadonlySet<THREE.Material>,
+      preserveGeos = false
+    ) => {
+      rootObj.visible = false;
+      rootObj.removeFromParent();
+      rootObj.traverse((obj) => {
+        const m = obj as unknown as {
+          geometry?: THREE.BufferGeometry;
+          material?: THREE.Material | THREE.Material[];
+        };
+        if (
+          !preserveGeos &&
+          m.geometry &&
+          !m.geometry.userData?.scultaShared &&
+          !disposedGeosOnHotSwap.has(m.geometry)
+        ) {
+          disposedGeosOnHotSwap.add(m.geometry);
+          m.geometry.dispose();
+        }
+        if (m.material) {
+          const mats = Array.isArray(m.material) ? m.material : [m.material];
+          for (const mat of mats) {
+            if (
+              !mat.userData?.scultaShared &&
+              !protectedMats?.has(mat) &&
+              !disposedMatsOnHotSwap.has(mat)
+            ) {
+              disposedMatsOnHotSwap.add(mat);
+              mat.dispose();
+            }
+          }
+        }
+      });
+    };
+
+    const detachFallbackSlotChildren = (
+      slot: THREE.Group,
+      protectedMats: ReadonlySet<THREE.Material>
+    ) => {
+      const existing = [...slot.children];
+      for (const child of existing) {
+        // 球员程序化占位网格复用 sharedRigGeos（在 cleanup 统一销毁），此处仅从场景树移除并释放不再被引用的独占材质
+        disposeSubtreeFallback(child, protectedMats, true);
+      }
+    };
 
     // 场边 3D 主裁判
     const refShirtTex = createRefereeShirtTexture();
@@ -696,10 +858,11 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
     // 异步热替换全套模块化高精度 CG Sculta 球员部位 GLB + 真实 CC0 Poly Haven PBR 法线/粗糙度贴图！
     void Promise.all([loadScultaAssets(), loadPbrTexturePack()]).then(([pack, pbr]) => {
       if (disposed || !pack) return;
-      leftHoop.stanchionFallbackGroup.visible = false;
-      rightHoop.stanchionFallbackGroup.visible = false;
+      loadedScultaPack = pack;
       enablePropShadows(leftHoop.stanchionFallbackGroup, false);
       enablePropShadows(rightHoop.stanchionFallbackGroup, false);
+      disposeSubtreeFallback(leftHoop.stanchionFallbackGroup);
+      disposeSubtreeFallback(rightHoop.stanchionFallbackGroup);
       const lStanchion = instantiateHoopStanchion(pack, -1, HOOP_X);
       const rStanchion = instantiateHoopStanchion(pack, 1, HOOP_X);
       enablePropShadows(lStanchion, true);
@@ -721,45 +884,27 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       const awayPrimaryCol = new THREE.Color(awayTeam.colors.primary);
       const awaySecondaryCol = new THREE.Color(awayTeam.colors.secondary);
 
-      const mountSculptedHairModules = (ent: PersistentPlayer3D) => {
-        const mapHair = (
-          styleId: keyof typeof ent.rig.appearance.hairNodes,
-          key: 'fade' | 'afro' | 'dreads' | 'long-flow',
-          sx = 1,
-          sy = 1,
-          sz = 1,
-          oy = 0,
-          oz = 0
-        ) => {
-          const oldNode = ent.rig.appearance.hairNodes[styleId];
-          const wasVisible = oldNode.visible;
-          oldNode.visible = false;
-          const sculpted = instantiateModularHair(pack, key, ent.rig.appearance.hairMat);
-          sculpted.scale.multiply(new THREE.Vector3(sx, sy, sz));
-          sculpted.position.set(0, oy, oz);
-          sculpted.visible = wasVisible;
-          ent.rig.headSlot.add(sculpted);
-          ent.rig.appearance.hairNodes[styleId] = sculpted;
-        };
-        // 全部 11 种非光头发型 100% 切换为 Sculta 水密雕塑发型模块（彻底告别原始圆柱/球体占位发型！）
-        mapHair('buzz', 'fade', 0.98, 0.88, 0.98, -0.008, 0);
-        mapHair('short-fade', 'fade', 1.0, 1.0, 1.0);
-        mapHair('high-top', 'fade', 0.96, 1.15, 0.96, 0.012, 0);
-        mapHair('receding-vet', 'fade', 0.98, 0.92, 0.92, -0.004, -0.022);
-        mapHair('manbun', 'fade', 0.98, 0.95, 1.05, 0, -0.018);
-        mapHair('afro', 'afro', 1.0, 1.0, 1.0);
-        mapHair('curly-mop', 'afro', 0.94, 0.92, 0.95, -0.006, 0.006);
-        mapHair('dreadlocks', 'dreads', 1.0, 1.0, 1.0);
-        mapHair('cornrows', 'dreads', 0.97, 0.82, 0.95, 0.016, 0);
-        mapHair('long-flow', 'long-flow', 1.0, 1.0, 1.0);
-        mapHair('side-part', 'long-flow', 0.98, 0.94, 0.96, 0.004, 0.004);
-      };
-
-      for (const ent of allEntities) {
+      for (let ei = 0; ei < allEntities.length; ei++) {
+        const ent = allEntities[ei];
         const isHomeEnt = ent.teamSide === 'home';
         const teamPrimary = isHomeEnt ? homePrimaryCol : awayPrimaryCol;
         const teamSecondary = isHomeEnt ? homeSecondaryCol : awaySecondaryCol;
         const shortsCol = teamPrimary.clone().multiplyScalar(0.62);
+
+        // 保留仍被 Sculta 模块或 applyPlayerAppearanceDNA 实时读写的材质，其余被替代的独占回退材质立即释放！
+        const protectedEntMats = new Set<THREE.Material>([
+          ent.rig.torsoMat,
+          ent.rig.skinMat,
+          ent.rig.faceMat,
+          ent.rig.appearance.hairMat,
+          ent.rig.appearance.beardMat,
+          ent.rig.appearance.sleeveMat,
+          ent.rig.appearance.tightsMat,
+          ent.rig.appearance.headbandMat,
+          ent.rig.appearance.shoeMat,
+        ]);
+        // shoeMat 从场景树卸载后仍可能被 applyPlayerAppearanceDNA 改色，登记在 unmount 时统一销毁防泄漏
+        detachedMaterialsToDispose.add(ent.rig.appearance.shoeMat);
 
         // 注入真实 CC0 Poly Haven 织物法线与粗糙度贴图至球衣/袖套/压缩裤/发带
         if (pbr) {
@@ -780,10 +925,8 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         }
 
         // 1. 模块化高精度 V 型肌肉躯干 + 罗纹领口/袖口 + 斜方肌颈部皮肤
-        ent.rig.torsoSlot.children.forEach((c) => {
-          c.visible = false;
-        });
-        ent.rig.collarMesh.visible = false;
+        detachFallbackSlotChildren(ent.rig.torsoSlot, protectedEntMats);
+        disposeSubtreeFallback(ent.rig.collarMesh, protectedEntMats, true);
         const modTorso = instantiateModularTorso(
           pack,
           ent.rig.torsoMat,
@@ -793,10 +936,8 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         );
         ent.rig.torsoSlot.add(modTorso.group);
 
-        // 2. 模块化高精度头雕（保留 3D 光泽眼球/虹膜/眉弓/雕塑双唇 + CG 面部贴图！）
-        ent.rig.headSlot.children.forEach((c) => {
-          c.visible = false;
-        });
+        // 2. 模块化高精度头雕（保留 3D 光泽眼球/虹膜/眉弓/雕塑双唇 + CG 面部贴图 + 按需单发型热插拔！）
+        detachFallbackSlotChildren(ent.rig.headSlot, protectedEntMats);
         const modHead = instantiateHead(pack, ent.rig.skinMat, {
           faceMat: ent.rig.faceMat,
           browMat: ent.rig.appearance.hairMat,
@@ -804,24 +945,15 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         ent.rig.headSlot.add(modHead.group);
         ent.rig.appearance.lipMeshes = modHead.lipMeshes;
         ent.rig.headbandMesh.scale.set(0.92, 0.92, 1);
-        mountSculptedHairModules(ent);
 
         // 3. 模块化雕塑双臂（三角肌上臂 + 肱桡肌前臂 + 5 指独立抓球手掌！）
-        ent.rig.leftUpperArmSlot.children.forEach((c) => {
-          c.visible = false;
-        });
-        ent.rig.rightUpperArmSlot.children.forEach((c) => {
-          c.visible = false;
-        });
+        detachFallbackSlotChildren(ent.rig.leftUpperArmSlot, protectedEntMats);
+        detachFallbackSlotChildren(ent.rig.rightUpperArmSlot, protectedEntMats);
         ent.rig.leftUpperArmSlot.add(instantiateModularUpperArm(pack, 'left', ent.rig.skinMat).group);
         ent.rig.rightUpperArmSlot.add(instantiateModularUpperArm(pack, 'right', ent.rig.skinMat).group);
 
-        ent.rig.leftForearmSlot.children.forEach((c) => {
-          c.visible = false;
-        });
-        ent.rig.rightForearmSlot.children.forEach((c) => {
-          c.visible = false;
-        });
+        detachFallbackSlotChildren(ent.rig.leftForearmSlot, protectedEntMats);
+        detachFallbackSlotChildren(ent.rig.rightForearmSlot, protectedEntMats);
         const lFore = instantiateModularForearm(pack, 'left', ent.rig.skinMat);
         const rFore = instantiateModularForearm(pack, 'right', ent.rig.skinMat);
         ent.rig.leftForearmSlot.add(lFore.group);
@@ -829,18 +961,10 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         ent.rig.appearance.sculptedLeftForearmMesh = lFore.mesh;
         ent.rig.appearance.sculptedRightForearmMesh = rFore.mesh;
 
-        ent.rig.leftHandSlot.children.forEach((c) => {
-          c.visible = false;
-        });
-        ent.rig.rightHandSlot.children.forEach((c) => {
-          c.visible = false;
-        });
-        ent.rig.leftFingersPivot.children.forEach((c) => {
-          c.visible = false;
-        });
-        ent.rig.rightFingersPivot.children.forEach((c) => {
-          c.visible = false;
-        });
+        detachFallbackSlotChildren(ent.rig.leftHandSlot, protectedEntMats);
+        detachFallbackSlotChildren(ent.rig.rightHandSlot, protectedEntMats);
+        detachFallbackSlotChildren(ent.rig.leftFingersPivot, protectedEntMats);
+        detachFallbackSlotChildren(ent.rig.rightFingersPivot, protectedEntMats);
         const lHandMod = instantiateModularHand(pack, 'left', ent.rig.skinMat);
         const rHandMod = instantiateModularHand(pack, 'right', ent.rig.skinMat);
         ent.rig.leftHandSlot.add(lHandMod.palmGroup);
@@ -851,18 +975,12 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         // 4. 模块化短裤骨盆 + 双段联动短裤裤管/股四头肌大腿 + 腓肠肌/NBA罗纹球袜小腿 + 签名高帮战靴！
         const sculptedShorts = instantiateShorts(pack, shortsCol, teamSecondary, pbr);
         if (sculptedShorts) {
-          ent.rig.shortsSlot.children.forEach((c) => {
-            c.visible = false;
-          });
+          detachFallbackSlotChildren(ent.rig.shortsSlot, protectedEntMats);
           ent.rig.shortsSlot.add(sculptedShorts);
         }
 
-        ent.rig.leftThighSlot.children.forEach((c) => {
-          c.visible = false;
-        });
-        ent.rig.rightThighSlot.children.forEach((c) => {
-          c.visible = false;
-        });
+        detachFallbackSlotChildren(ent.rig.leftThighSlot, protectedEntMats);
+        detachFallbackSlotChildren(ent.rig.rightThighSlot, protectedEntMats);
         const lThigh = instantiateModularThigh(pack, shortsCol, teamSecondary, ent.rig.skinMat, pbr);
         const rThigh = instantiateModularThigh(pack, shortsCol, teamSecondary, ent.rig.skinMat, pbr);
         ent.rig.leftThighSlot.add(lThigh.group);
@@ -872,12 +990,8 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         ent.rig.appearance.sculptedLeftThighGroup = lThigh.group;
         ent.rig.appearance.sculptedRightThighGroup = rThigh.group;
 
-        ent.rig.leftCalfSlot.children.forEach((c) => {
-          c.visible = false;
-        });
-        ent.rig.rightCalfSlot.children.forEach((c) => {
-          c.visible = false;
-        });
+        detachFallbackSlotChildren(ent.rig.leftCalfSlot, protectedEntMats);
+        detachFallbackSlotChildren(ent.rig.rightCalfSlot, protectedEntMats);
         const lCalf = instantiateModularCalf(pack, ent.rig.skinMat, teamSecondary, pbr);
         const rCalf = instantiateModularCalf(pack, ent.rig.skinMat, teamSecondary, pbr);
         ent.rig.leftCalfSlot.add(lCalf.group);
@@ -889,63 +1003,60 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
 
         const upperCol = isHomeEnt ? homeSecondaryCol : awayPrimaryCol;
         const accentCol = isHomeEnt ? homePrimaryCol : awaySecondaryCol;
-        ent.rig.leftShoeSlot.children.forEach((c) => {
-          c.visible = false;
-        });
-        ent.rig.rightShoeSlot.children.forEach((c) => {
-          c.visible = false;
-        });
+        detachFallbackSlotChildren(ent.rig.leftShoeSlot, protectedEntMats);
+        detachFallbackSlotChildren(ent.rig.rightShoeSlot, protectedEntMats);
         ent.rig.leftShoeSlot.add(instantiateSneaker(pack, upperCol, accentCol, pbr));
         ent.rig.rightShoeSlot.add(instantiateSneaker(pack, upperCol, accentCol, pbr));
         ent.rig.appearance.hasSculptedShoes = true;
 
-        // 立即重新刷一遍外观 DNA，并仅为主要剪影肢体启用阴影（跳过手指/眉毛/眼球/嘴唇/滚边，大幅降低阴影 Pass 负载！）
+        // 立即重新刷一遍外观 DNA，按需仅挂载当前球员的 1 组雕塑发型，并仅为主要剪影肢体启用阴影！
         applyPlayerAppearanceDNA(ent.rig, ent.bodyGroup, ent.appearanceDNA, ent.teamSide, ent.teamHex);
+        syncRigSculptedHairOnDemand(ent.rig, entityActiveHairSlots[ei], ent.appearanceDNA.hairStyle, pack);
         enablePrimaryRigShadows(ent.rig, true);
       }
 
-      // 场边 3D 主裁判同样装配全套高精度模块化躯干/头雕/双臂/5指手掌/双腿与黑色战靴
+      // 场边 3D 主裁判同样装配全套高精度模块化躯干/头雕/双臂/5指手掌/双腿与黑色战靴，并清理被替代回退子节点
       const refPantsCol = new THREE.Color('#0f172a');
       const refTrimCol = new THREE.Color('#334155');
-      refRig.torsoSlot.children.forEach((c) => {
-        c.visible = false;
-      });
-      refRig.collarMesh.visible = false;
+      const refShortsMat = refRig.hipShortsMesh.material as THREE.Material;
+      const protectedRefMats = new Set<THREE.Material>([
+        refRig.torsoMat,
+        refRig.skinMat,
+        refRig.faceMat,
+        refShortsMat, // 裁判左右大腿沿用程序化短裤材质，保留不销毁
+        refRig.appearance.hairMat,
+        refRig.appearance.beardMat,
+        refRig.appearance.sleeveMat,
+        refRig.appearance.tightsMat,
+        refRig.appearance.headbandMat,
+        refRig.appearance.shoeMat,
+      ]);
+      detachedMaterialsToDispose.add(refRig.appearance.shoeMat);
+      for (const [styleId, node] of Object.entries(refRig.appearance.hairNodes)) {
+        if (styleId !== 'short-fade') {
+          node.visible = false;
+          node.removeFromParent();
+        }
+      }
+      detachFallbackSlotChildren(refRig.torsoSlot, protectedRefMats);
+      disposeSubtreeFallback(refRig.collarMesh, protectedRefMats, true);
       refRig.torsoSlot.add(
         instantiateModularTorso(pack, refRig.torsoMat, refRig.skinMat, refTrimCol, pbr).group
       );
-      refRig.headSlot.children.forEach((c) => {
-        c.visible = false;
-      });
+      detachFallbackSlotChildren(refRig.headSlot, protectedRefMats);
       refRig.headSlot.add(instantiateHead(pack, refRig.skinMat).group);
-      refRig.leftUpperArmSlot.children.forEach((c) => {
-        c.visible = false;
-      });
-      refRig.rightUpperArmSlot.children.forEach((c) => {
-        c.visible = false;
-      });
+      detachFallbackSlotChildren(refRig.leftUpperArmSlot, protectedRefMats);
+      detachFallbackSlotChildren(refRig.rightUpperArmSlot, protectedRefMats);
       refRig.leftUpperArmSlot.add(instantiateModularUpperArm(pack, 'left', refRig.skinMat).group);
       refRig.rightUpperArmSlot.add(instantiateModularUpperArm(pack, 'right', refRig.skinMat).group);
-      refRig.leftForearmSlot.children.forEach((c) => {
-        c.visible = false;
-      });
-      refRig.rightForearmSlot.children.forEach((c) => {
-        c.visible = false;
-      });
+      detachFallbackSlotChildren(refRig.leftForearmSlot, protectedRefMats);
+      detachFallbackSlotChildren(refRig.rightForearmSlot, protectedRefMats);
       refRig.leftForearmSlot.add(instantiateModularForearm(pack, 'left', refRig.skinMat).group);
       refRig.rightForearmSlot.add(instantiateModularForearm(pack, 'right', refRig.skinMat).group);
-      refRig.leftHandSlot.children.forEach((c) => {
-        c.visible = false;
-      });
-      refRig.rightHandSlot.children.forEach((c) => {
-        c.visible = false;
-      });
-      refRig.leftFingersPivot.children.forEach((c) => {
-        c.visible = false;
-      });
-      refRig.rightFingersPivot.children.forEach((c) => {
-        c.visible = false;
-      });
+      detachFallbackSlotChildren(refRig.leftHandSlot, protectedRefMats);
+      detachFallbackSlotChildren(refRig.rightHandSlot, protectedRefMats);
+      detachFallbackSlotChildren(refRig.leftFingersPivot, protectedRefMats);
+      detachFallbackSlotChildren(refRig.rightFingersPivot, protectedRefMats);
       const refLHand = instantiateModularHand(pack, 'left', refRig.skinMat);
       const refRHand = instantiateModularHand(pack, 'right', refRig.skinMat);
       refRig.leftHandSlot.add(refLHand.palmGroup);
@@ -954,30 +1065,26 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       refRig.rightFingersPivot.add(refRHand.fingersGroup);
       const refShorts = instantiateShorts(pack, refPantsCol, refTrimCol, pbr);
       if (refShorts) {
-        refRig.shortsSlot.children.forEach((c) => {
-          c.visible = false;
-        });
+        detachFallbackSlotChildren(refRig.shortsSlot, protectedRefMats);
         refRig.shortsSlot.add(refShorts);
       }
-      refRig.leftShoeSlot.children.forEach((c) => {
-        c.visible = false;
-      });
-      refRig.rightShoeSlot.children.forEach((c) => {
-        c.visible = false;
-      });
+      detachFallbackSlotChildren(refRig.leftShoeSlot, protectedRefMats);
+      detachFallbackSlotChildren(refRig.rightShoeSlot, protectedRefMats);
       refRig.leftShoeSlot.add(instantiateSneaker(pack, refPantsCol, refTrimCol, pbr));
       refRig.rightShoeSlot.add(instantiateSneaker(pack, refPantsCol, refTrimCol, pbr));
       enablePrimaryRigShadows(refRig, true);
 
-      // InstancedMesh 批渲染替补席 10 张折叠皮椅 + 10 名替补躯干/头雕（140+ Draw Calls → 5 Draw Calls！）
-      stadium.benchSeatsFallback.visible = false;
-      for (const bTorso of stadium.benchTorsoMeshes) bTorso.visible = false;
-      for (const bHead of stadium.benchHeadMeshes) bHead.visible = false;
+      // InstancedMesh 批渲染替补席 10 张折叠皮椅 + 10 名轻量低模替补躯干/头雕（140+ Draw Calls → 5 Draw Calls！）
+      // 并彻底从场景树卸除并释放被替代的占位替补席/技术台/大屏几何与独占材质
+      const protectedBenchHeadMats = new Set<THREE.Material>([stadium.benchHeadMat]);
+      disposeSubtreeFallback(stadium.benchSeatsFallback);
+      for (const bTorso of stadium.benchTorsoMeshes) disposeSubtreeFallback(bTorso);
+      for (const bHead of stadium.benchHeadMeshes) disposeSubtreeFallback(bHead, protectedBenchHeadMats);
       stadium.group.add(
         instantiateInstancedBenchSet(pack, stadium.benchChairAnchors, stadium.benchHeadMat)
       );
 
-      stadium.scorersTableFallback.visible = false;
+      disposeSubtreeFallback(stadium.scorersTableFallback);
       const scorersDesk = instantiateScorersTable(pack, homeTeam.colors.secondary);
       scorersDesk.position.set(0, 0, -8.18);
       scorersDesk.rotation.y = Math.PI;
@@ -996,7 +1103,8 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         stadium.group.add(camRig);
       }
 
-      stadium.jumboFallbackBox.visible = false;
+      const protectedJumboMats = new Set<THREE.Material>([stadium.jumboScreenMat]);
+      disposeSubtreeFallback(stadium.jumboFallbackBox, protectedJumboMats);
       stadium.jumboGroup.add(instantiateJumbotronFrame(pack));
       const screenGeo = new THREE.PlaneGeometry(4.55, 1.88);
       const screenFaces: Array<{ pos: [number, number, number]; ry: number }> = [
@@ -1351,6 +1459,9 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           ent.lastAppearanceKey = appKey;
           ent.lastBuildKey = appKey;
           applyPlayerAppearanceDNA(ent.rig, ent.bodyGroup, dna, ent.teamSide, ent.teamHex);
+          if (loadedScultaPack) {
+            syncRigSculptedHairOnDemand(ent.rig, entityActiveHairSlots[i], dna.hairStyle, loadedScultaPack);
+          }
           ent.rig.faceMat.map = getCachedFaceTex(
             dna.skinHex,
             dna.hairHex,
@@ -1534,6 +1645,30 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
     let lastIsRevealed = isRevealedRef.current;
     let prevReplayCut: ReplayCameraCut | null = null;
     const otherPlayerPosScratch: THREE.Vector3[] = Array.from({ length: 10 }, () => new THREE.Vector3());
+    const scratchDirectorInput: CameraDirectorInput = {
+      mode: 'broadcast',
+      replayMode: false,
+      fovDeg: camera.fov,
+      aspect: camera.aspect,
+      playbackSec: 0,
+      tNorm: 0,
+      tReleaseSec: null,
+      tImpactSec: 0,
+      tPlayEndSec: 0,
+      offSign: 1,
+      isShotPlay: false,
+      isDunk: false,
+      isBlock: false,
+      isFreeThrow: false,
+      isHighlight: false,
+      isIsoDribble: false,
+      focusPos: allEntities[0].pos,
+      focusJumpY: 0,
+      focusHeightMeters: 2.0,
+      actorPos: allEntities[0].pos,
+      ballPos: ballMesh.position,
+      otherPlayerPositions: otherPlayerPosScratch,
+    };
 
     const animate = (now: number) => {
       if (disposed || !renderer) return;
@@ -1912,7 +2047,6 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           entityFootLockStates[i],
           scratchFootIKParams
         );
-        ent.root.updateMatrixWorld(true);
 
         // 动态接触阴影：离地越高，地面接触阴影越扩散、越柔和（让球员真正踩在木地板上！）
         const jumpSpread = 1 + Math.min(0.85, ent.jumpY * 0.55);
@@ -2333,19 +2467,12 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           : alpha < 0.5
             ? rA.actionPhase
             : rB.actionPhase;
-      evaluateBasketballPose(
-        {
-          action: refAct,
-          phase: refActPhase,
-          speed: refSpd,
-          stridePhase: refStride,
-          nowSec,
-          dribblePhase: 0,
-          jumpY: 0,
-          slotIndex: 7,
-        },
-        refTargetPose
-      );
+      scratchRefEvalInput.action = refAct;
+      scratchRefEvalInput.phase = refActPhase;
+      scratchRefEvalInput.speed = refSpd;
+      scratchRefEvalInput.stridePhase = refStride;
+      scratchRefEvalInput.nowSec = nowSec;
+      evaluateBasketballPose(scratchRefEvalInput, refTargetPose);
       stepRigSprings(refSpring, refTargetPose, refCurPose, 0.065, dtSec);
       applyPoseToRig(refRig, refCurPose);
       refRoot.position.set(refPosX, 0, refPosZ);
@@ -2460,32 +2587,31 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         otherPlayerPosScratch[ei].copy(allEntities[ei].pos);
       }
 
+      scratchDirectorInput.mode = effectiveCamMode;
+      scratchDirectorInput.replayMode = replayModeRef.current;
+      scratchDirectorInput.fovDeg = camera.fov;
+      scratchDirectorInput.aspect = camera.aspect;
+      scratchDirectorInput.playbackSec = playbackSec;
+      scratchDirectorInput.tNorm = tNorm;
+      scratchDirectorInput.tReleaseSec = tRelSec;
+      scratchDirectorInput.tImpactSec = pos.tImpactSec;
+      scratchDirectorInput.tPlayEndSec = pos.tPlayEndSec;
+      scratchDirectorInput.offSign = pos.offSign;
+      scratchDirectorInput.isShotPlay = pos.isShotPlay;
+      scratchDirectorInput.isDunk = pos.isDunk;
+      scratchDirectorInput.isBlock = pos.isBlock;
+      scratchDirectorInput.isFreeThrow = pos.isFreeThrow;
+      scratchDirectorInput.isHighlight = Boolean(ev.isHighlight);
+      scratchDirectorInput.isIsoDribble = isIsoDribble;
+      scratchDirectorInput.focusPos = focusEnt.pos;
+      scratchDirectorInput.focusJumpY = focusEnt.jumpY;
+      scratchDirectorInput.focusHeightMeters = focusHeightMeters;
+      scratchDirectorInput.actorPos = actorEnt.pos;
+      scratchDirectorInput.ballPos = ballMesh.position;
       const directorOut = evaluateCameraDirector(
-        {
-          mode: effectiveCamMode,
-          replayMode: replayModeRef.current,
-          fovDeg: camera.fov,
-          aspect: camera.aspect,
-          playbackSec,
-          tNorm,
-          tReleaseSec: tRelSec,
-          tImpactSec: pos.tImpactSec,
-          tPlayEndSec: pos.tPlayEndSec,
-          offSign: pos.offSign,
-          isShotPlay: pos.isShotPlay,
-          isDunk: pos.isDunk,
-          isBlock: pos.isBlock,
-          isFreeThrow: pos.isFreeThrow,
-          isHighlight: Boolean(ev.isHighlight),
-          isIsoDribble,
-          focusPos: focusEnt.pos,
-          focusJumpY: focusEnt.jumpY,
-          focusHeightMeters,
-          actorPos: actorEnt.pos,
-          ballPos: ballMesh.position,
-          otherPlayerPositions: otherPlayerPosScratch,
-        },
-        prevReplayCut
+        scratchDirectorInput,
+        prevReplayCut,
+        scratchDirectorOut
       );
 
       if (directorOut.replayCut !== prevReplayCut) {
@@ -2546,7 +2672,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       // 8b. 实时像素级画质与按时间步进的性能保护（不依赖帧数预热，5fps 设备也可在 ~3.5s 内可靠自动降档）
       const liveCenterOccluded =
         (effectiveCamMode === 'closeup' || effectiveCamMode === 'director' || replayModeRef.current) &&
-        findCameraSightlineOccluder(camera.position, camLookTarget) !== null;
+        isCameraSightlineOccluded(camera.position, camLookTarget);
 
       if (playingRef.current && !document.hidden) {
         const wallDtSec = Math.min(0.5, rawFrameMs / 1000);
@@ -2585,16 +2711,13 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       );
       const explicitAuditActive = auditModeFlag || auditFreezeSecRef.current !== null;
       const needImmediateAudit = dirtyAuditSample && frameParity >= 2;
-      if (
-        shouldSampleInRafPixelMetrics({
-          auditMode: auditModeFlag,
-          auditFrozen: auditFreezeSecRef.current !== null,
-          externalPixels: skipInRafPixelReadback,
-          needImmediateAudit,
-          frameParity,
-          documentHidden: document.hidden,
-        })
-      ) {
+      scratchPixelGateInput.auditMode = auditModeFlag;
+      scratchPixelGateInput.auditFrozen = auditFreezeSecRef.current !== null;
+      scratchPixelGateInput.externalPixels = skipInRafPixelReadback;
+      scratchPixelGateInput.needImmediateAudit = needImmediateAudit;
+      scratchPixelGateInput.frameParity = frameParity;
+      scratchPixelGateInput.documentHidden = document.hidden;
+      if (shouldSampleInRafPixelMetrics(scratchPixelGateInput)) {
         latestPixelMetrics = sampleWebGLCanvasPixelMetrics(
           renderer.domElement,
           pixelScratchCanvas,
@@ -2614,7 +2737,8 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           camera,
           focusEnt.pos,
           focusEnt.jumpY,
-          focusHeightMeters
+          focusHeightMeters,
+          scratchFramingOut
         );
         const fgAreaPct = evaluateForegroundPlayerAreaPct(
           camera,
@@ -2776,8 +2900,8 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       stadium.ledTex.dispose();
       stadium.jumbotronTex.dispose();
       stadium.rafterTextures.forEach((tex) => tex.dispose());
-      const disposedGeos = new Set<THREE.BufferGeometry>();
-      const disposedMats = new Set<THREE.Material>();
+      const disposedGeos = new Set<THREE.BufferGeometry>(disposedGeosOnHotSwap);
+      const disposedMats = new Set<THREE.Material>(disposedMatsOnHotSwap);
       scene.traverse((obj) => {
         if (obj instanceof THREE.InstancedMesh) {
           obj.dispose();
@@ -2800,6 +2924,13 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           }
         }
       });
+      detachedMaterialsToDispose.forEach((mat) => {
+        if (!mat.userData?.scultaShared && !disposedMats.has(mat)) {
+          disposedMats.add(mat);
+          mat.dispose();
+        }
+      });
+      detachedMaterialsToDispose.clear();
       disposeSharedRigGeometries(sharedRigGeos);
       if (!disposedGeos.has(stadium.benchTorsoFallbackGeo)) {
         disposedGeos.add(stadium.benchTorsoFallbackGeo);

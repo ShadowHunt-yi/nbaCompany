@@ -90,29 +90,140 @@ export function intersectSegmentAABB(
   let tMin = 0;
   let tMax = 1;
 
-  const axes: Array<[number, number, number, number]> = [
-    [ax, dx, box.minX, box.maxX],
-    [ay, dy, box.minY, box.maxY],
-    [az, dz, box.minZ, box.maxZ],
-  ];
+  // X 轴 slab 检测（零数组分配）
+  if (Math.abs(dx) < 1e-7) {
+    if (ax < box.minX || ax > box.maxX) return null;
+  } else {
+    let t1 = (box.minX - ax) / dx;
+    let t2 = (box.maxX - ax) / dx;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    if (t1 > tMin) tMin = t1;
+    if (t2 < tMax) tMax = t2;
+    if (tMin > tMax) return null;
+  }
 
-  for (const [orig, dir, minB, maxB] of axes) {
-    if (Math.abs(dir) < 1e-7) {
-      if (orig < minB || orig > maxB) return null;
-    } else {
-      let t1 = (minB - orig) / dir;
-      let t2 = (maxB - orig) / dir;
-      if (t1 > t2) {
-        const tmp = t1;
-        t1 = t2;
-        t2 = tmp;
-      }
-      tMin = Math.max(tMin, t1);
-      tMax = Math.min(tMax, t2);
-      if (tMin > tMax) return null;
+  // Y 轴 slab 检测
+  if (Math.abs(dy) < 1e-7) {
+    if (ay < box.minY || ay > box.maxY) return null;
+  } else {
+    let t1 = (box.minY - ay) / dy;
+    let t2 = (box.maxY - ay) / dy;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    if (t1 > tMin) tMin = t1;
+    if (t2 < tMax) tMax = t2;
+    if (tMin > tMax) return null;
+  }
+
+  // Z 轴 slab 检测
+  if (Math.abs(dz) < 1e-7) {
+    if (az < box.minZ || az > box.maxZ) return null;
+  } else {
+    let t1 = (box.minZ - az) / dz;
+    let t2 = (box.maxZ - az) / dz;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    if (t1 > tMin) tMin = t1;
+    if (t2 < tMax) tMax = t2;
+    if (tMin > tMax) return null;
+  }
+
+  return tMin >= 0 && tMin <= 1 ? tMin : null;
+}
+
+// 模块级预分配零 GC 临时对象（消除每帧 15+ Vector3 与候选数组分配）
+const SCRATCH_CANDIDATE_ANGLES = new Float64Array(10);
+const SCRATCH_FWD = new THREE.Vector3();
+const SCRATCH_RIGHT = new THREE.Vector3();
+const SCRATCH_TO_OTHER = new THREE.Vector3();
+const WORLD_UP = new THREE.Vector3(0, 1, 0);
+const SCRATCH_CAND_POS = new THREE.Vector3();
+const SCRATCH_OCCLUDER_HIT: { box: ArenaOccluderBox; t: number } = {
+  box: ARENA_OCCLUDER_BOXES[0],
+  t: 1,
+};
+
+function findNearestSightlineOccluder(
+  camPos: THREE.Vector3,
+  lookPos: THREE.Vector3,
+  out: { box: ArenaOccluderBox; t: number },
+  boxes: readonly ArenaOccluderBox[] = ARENA_OCCLUDER_BOXES
+): boolean {
+  let found = false;
+  let nearestT = Infinity;
+  let nearestBox = boxes[0];
+  for (let i = 0; i < boxes.length; i++) {
+    const box = boxes[i];
+    const t = intersectSegmentAABB(
+      camPos.x,
+      camPos.y,
+      camPos.z,
+      lookPos.x,
+      lookPos.y,
+      lookPos.z,
+      box
+    );
+    if (t !== null && t < 0.96 && t < nearestT) {
+      found = true;
+      nearestT = t;
+      nearestBox = box;
     }
   }
-  return tMin >= 0 && tMin <= 1 ? tMin : null;
+  if (found) {
+    out.box = nearestBox;
+    out.t = nearestT;
+  }
+  return found;
+}
+
+/**
+ * 零 GC 射线遮挡布尔检测（供 60fps 渲染热循环使用）
+ */
+export function isCameraSightlineOccluded(
+  camPos: THREE.Vector3,
+  lookPos: THREE.Vector3,
+  boxes: readonly ArenaOccluderBox[] = ARENA_OCCLUDER_BOXES
+): boolean {
+  for (let i = 0; i < boxes.length; i++) {
+    const t = intersectSegmentAABB(
+      camPos.x,
+      camPos.y,
+      camPos.z,
+      lookPos.x,
+      lookPos.y,
+      lookPos.z,
+      boxes[i]
+    );
+    if (t !== null && t < 0.96) return true;
+  }
+  return false;
+}
+
+/**
+ * 预分配可复用镜头导演输出对象（搭配 evaluateCameraDirector 第 3 参数实现每帧 0 GC）
+ */
+export function createCameraDirectorOutput(): CameraDirectorOutput {
+  return {
+    desiredPos: new THREE.Vector3(),
+    desiredLook: new THREE.Vector3(),
+    posSmoothRate: 4.2,
+    lookSmoothRate: 5.2,
+    occlusionAvoided: false,
+    occluderId: null,
+    replayCut: null,
+    shouldSnapCut: false,
+    hideJumbotron: false,
+  };
 }
 
 /**
@@ -123,24 +234,10 @@ export function findCameraSightlineOccluder(
   lookPos: THREE.Vector3,
   boxes: readonly ArenaOccluderBox[] = ARENA_OCCLUDER_BOXES
 ): { box: ArenaOccluderBox; t: number } | null {
-  let nearest: { box: ArenaOccluderBox; t: number } | null = null;
-  for (const box of boxes) {
-    const t = intersectSegmentAABB(
-      camPos.x,
-      camPos.y,
-      camPos.z,
-      lookPos.x,
-      lookPos.y,
-      lookPos.z,
-      box
-    );
-    if (t !== null && t < 0.96) {
-      if (!nearest || t < nearest.t) {
-        nearest = { box, t };
-      }
-    }
+  if (!findNearestSightlineOccluder(camPos, lookPos, SCRATCH_OCCLUDER_HIT, boxes)) {
+    return null;
   }
-  return nearest;
+  return { box: SCRATCH_OCCLUDER_HIT.box, t: SCRATCH_OCCLUDER_HIT.t };
 }
 
 /**
@@ -161,11 +258,12 @@ export function computeSafeFrameDistance(
 }
 
 /**
- * 在特写机位评估候选方位角，自动避开球馆墙体、篮架以及前景阻挡球员
+ * 在特写机位评估候选方位角，自动避开球馆墙体、篮架以及前景阻挡球员（零 GC 写入 outPos）
  */
 function resolveSafeCloseupPosition(
   input: CameraDirectorInput,
-  lookTarget: THREE.Vector3
+  lookTarget: THREE.Vector3,
+  outPos: THREE.Vector3
 ): THREE.Vector3 {
   const idealDist = computeSafeFrameDistance(input.focusHeightMeters, input.fovDeg, 0.58);
   const hoopX = input.offSign * HOOP_X;
@@ -175,42 +273,35 @@ function resolveSafeCloseupPosition(
   const preferPositiveZ = input.focusPos.z <= 2.4;
   const baseSideOffset = preferPositiveZ ? Math.PI * 0.38 : -Math.PI * 0.38;
 
-  // 生成 10 组候选拍摄方位（优先 3/4 正侧翼，覆盖更宽的无前景遮挡搜索弧，绝不钻入边线墙后）
-  const candidateAngles = [
-    toHoopYaw + baseSideOffset,
-    toHoopYaw - baseSideOffset,
-    preferPositiveZ ? 0 : Math.PI,
-    preferPositiveZ ? 0.45 : Math.PI - 0.45,
-    preferPositiveZ ? -0.45 : -Math.PI + 0.45,
-    toHoopYaw + Math.PI * 0.62,
-    toHoopYaw - Math.PI * 0.62,
-    preferPositiveZ ? 0.82 : Math.PI - 0.82,
-    preferPositiveZ ? -0.82 : -Math.PI + 0.82,
-    toHoopYaw + Math.PI * 0.82,
-  ];
+  // 复用预分配 Float64Array(10) 存储候选拍摄方位（优先 3/4 正侧翼，覆盖更宽的无前景遮挡搜索弧，绝不钻入边线墙后）
+  SCRATCH_CANDIDATE_ANGLES[0] = toHoopYaw + baseSideOffset;
+  SCRATCH_CANDIDATE_ANGLES[1] = toHoopYaw - baseSideOffset;
+  SCRATCH_CANDIDATE_ANGLES[2] = preferPositiveZ ? 0 : Math.PI;
+  SCRATCH_CANDIDATE_ANGLES[3] = preferPositiveZ ? 0.45 : Math.PI - 0.45;
+  SCRATCH_CANDIDATE_ANGLES[4] = preferPositiveZ ? -0.45 : -Math.PI + 0.45;
+  SCRATCH_CANDIDATE_ANGLES[5] = toHoopYaw + Math.PI * 0.62;
+  SCRATCH_CANDIDATE_ANGLES[6] = toHoopYaw - Math.PI * 0.62;
+  SCRATCH_CANDIDATE_ANGLES[7] = preferPositiveZ ? 0.82 : Math.PI - 0.82;
+  SCRATCH_CANDIDATE_ANGLES[8] = preferPositiveZ ? -0.82 : -Math.PI + 0.82;
+  SCRATCH_CANDIDATE_ANGLES[9] = toHoopYaw + Math.PI * 0.82;
 
-  let bestPos = new THREE.Vector3();
   let bestScore = -Infinity;
 
   const camY = THREE.MathUtils.clamp(2.35 + input.focusJumpY * 0.42, 2.05, 3.65);
   const safeAspect = THREE.MathUtils.clamp(input.aspect ?? 16 / 9, 0.75, 3.2);
   const halfFovTan = Math.tan(THREE.MathUtils.degToRad(input.fovDeg * 0.5));
   const halfHFovTan = halfFovTan * safeAspect;
-  const scratchFwd = new THREE.Vector3();
-  const scratchRight = new THREE.Vector3();
-  const scratchToOther = new THREE.Vector3();
-  const worldUp = new THREE.Vector3(0, 1, 0);
 
-  for (let i = 0; i < candidateAngles.length; i++) {
-    const ang = candidateAngles[i];
+  for (let i = 0; i < SCRATCH_CANDIDATE_ANGLES.length; i++) {
+    const ang = SCRATCH_CANDIDATE_ANGLES[i];
     // 候选位置严格钳制在球场内部无遮挡走廊内（x ∈ [-13.4, 13.4], z ∈ [-7.45, 8.6]）
     const rawX = input.focusPos.x + Math.sin(ang) * idealDist;
     const rawZ = input.focusPos.z + Math.cos(ang) * idealDist;
     const cx = THREE.MathUtils.clamp(rawX, -13.4, 13.4);
     const cz = THREE.MathUtils.clamp(rawZ, -7.45, 8.6);
-    const cand = new THREE.Vector3(cx, camY, cz);
+    SCRATCH_CAND_POS.set(cx, camY, cz);
 
-    const actualDist = cand.distanceTo(lookTarget);
+    const actualDist = SCRATCH_CAND_POS.distanceTo(lookTarget);
     let score = 100 - i * 3.5;
     // 惩罚过近或过远（保证焦点人物占屏高 55%–68%）
     score -= Math.abs(actualDist - idealDist) * 14;
@@ -218,8 +309,8 @@ function resolveSafeCloseupPosition(
     // 优先站在 +Z（靠近电视转播主侧）避免 180° 轴线跳变
     if (cz > input.focusPos.z) score += 8;
 
-    // 静态遮挡体严格否决
-    if (findCameraSightlineOccluder(cand, lookTarget)) {
+    // 静态遮挡体严格否决（零 GC 检测）
+    if (isCameraSightlineOccluded(SCRATCH_CAND_POS, lookTarget)) {
       score -= 140;
     }
 
@@ -229,16 +320,21 @@ function resolveSafeCloseupPosition(
 
     // 屏幕空间透视锥前景球员遮挡检测：严厉惩罚站在镜头近处或占满下屏的非焦点球员！
     if (input.otherPlayerPositions) {
-      scratchFwd.subVectors(lookTarget, cand).normalize();
-      scratchRight.crossVectors(scratchFwd, worldUp).normalize();
-      for (const other of input.otherPlayerPositions) {
+      SCRATCH_FWD.subVectors(lookTarget, SCRATCH_CAND_POS).normalize();
+      SCRATCH_RIGHT.crossVectors(SCRATCH_FWD, WORLD_UP).normalize();
+      for (let oi = 0; oi < input.otherPlayerPositions.length; oi++) {
+        const other = input.otherPlayerPositions[oi];
         if (other.distanceToSquared(input.focusPos) < 0.16) continue;
-        scratchToOther.set(other.x - cand.x, 1.0 - cand.y, other.z - cand.z);
-        const depth = scratchToOther.dot(scratchFwd);
+        SCRATCH_TO_OTHER.set(
+          other.x - SCRATCH_CAND_POS.x,
+          1.0 - SCRATCH_CAND_POS.y,
+          other.z - SCRATCH_CAND_POS.z
+        );
+        const depth = SCRATCH_TO_OTHER.dot(SCRATCH_FWD);
         // 仅检测位于相机前方且比焦点球员更近的非焦点球员
         if (depth <= 0.35 || depth >= actualDist - 0.3) continue;
 
-        const latOffset = Math.abs(scratchToOther.dot(scratchRight));
+        const latOffset = Math.abs(SCRATCH_TO_OTHER.dot(SCRATCH_RIGHT));
         const halfViewW = depth * halfHFovTan;
         const ndcX = latOffset / Math.max(0.2, halfViewW);
         if (ndcX > 1.08) continue;
@@ -256,11 +352,11 @@ function resolveSafeCloseupPosition(
 
     if (score > bestScore) {
       bestScore = score;
-      bestPos.copy(cand);
+      outPos.copy(SCRATCH_CAND_POS);
     }
   }
 
-  return bestPos;
+  return outPos;
 }
 
 /**
@@ -271,7 +367,8 @@ function resolveSafeCloseupPosition(
  */
 export function evaluateCameraDirector(
   input: CameraDirectorInput,
-  prevReplayCut: ReplayCameraCut | null
+  prevReplayCut: ReplayCameraCut | null,
+  out?: CameraDirectorOutput
 ): CameraDirectorOutput {
   const {
     mode,
@@ -294,8 +391,8 @@ export function evaluateCameraDirector(
     ballPos,
   } = input;
 
-  const desiredPos = new THREE.Vector3();
-  const desiredLook = new THREE.Vector3();
+  const desiredPos = out ? out.desiredPos : new THREE.Vector3();
+  const desiredLook = out ? out.desiredLook : new THREE.Vector3();
   let posSmoothRate = 4.2;
   let lookSmoothRate = 5.2;
   let replayCut: ReplayCameraCut | null = null;
@@ -428,7 +525,7 @@ export function evaluateCameraDirector(
       safeChestY,
       THREE.MathUtils.lerp(focusPos.z, ballPos.z, 0.16)
     );
-    desiredPos.copy(resolveSafeCloseupPosition(input, desiredLook));
+    resolveSafeCloseupPosition(input, desiredLook, desiredPos);
     posSmoothRate = 5.4;
     lookSmoothRate = 6.2;
   } else {
@@ -441,14 +538,16 @@ export function evaluateCameraDirector(
   let occlusionAvoided = false;
   let occluderId: string | null = null;
   if (mode === 'closeup' || mode === 'director' || replayMode) {
-    const hit = findCameraSightlineOccluder(desiredPos, desiredLook);
-    if (hit) {
+    if (findNearestSightlineOccluder(desiredPos, desiredLook, SCRATCH_OCCLUDER_HIT)) {
       occlusionAvoided = true;
-      occluderId = hit.box.id;
+      occluderId = SCRATCH_OCCLUDER_HIT.box.id;
       // 将相机沿视线安全前移至遮挡体前方 + 适度抬升，确保中心焦点区 0% 遮挡
-      const pullRatio = Math.min(0.82, hit.t + 0.12);
+      const pullRatio = Math.min(0.82, SCRATCH_OCCLUDER_HIT.t + 0.12);
       desiredPos.lerp(desiredLook, pullRatio);
-      desiredPos.y = Math.max(desiredPos.y, Math.min(4.8, hit.box.maxY * 0.62 + 1.2));
+      desiredPos.y = Math.max(
+        desiredPos.y,
+        Math.min(4.8, SCRATCH_OCCLUDER_HIT.box.maxY * 0.62 + 1.2)
+      );
       desiredPos.x = THREE.MathUtils.clamp(desiredPos.x, -13.4, 13.4);
       desiredPos.z = THREE.MathUtils.clamp(desiredPos.z, -7.45, 9.2);
     }
@@ -456,6 +555,17 @@ export function evaluateCameraDirector(
 
   const hideJumbotron =
     mode === '2k-cam' || mode === 'tactical' || mode === 'closeup' || replayMode;
+
+  if (out) {
+    out.posSmoothRate = posSmoothRate;
+    out.lookSmoothRate = lookSmoothRate;
+    out.occlusionAvoided = occlusionAvoided;
+    out.occluderId = occluderId;
+    out.replayCut = replayCut;
+    out.shouldSnapCut = shouldSnapCut;
+    out.hideJumbotron = hideJumbotron;
+    return out;
+  }
 
   return {
     desiredPos,

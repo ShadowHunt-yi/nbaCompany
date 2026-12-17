@@ -111,6 +111,89 @@ function isDualFootPlantedAction(action: BasketballAction, speed: number): boole
   );
 }
 
+function updateFootLockChannel(
+  ch: FootLockChannel,
+  wantLock: boolean,
+  shoeWorld: THREE.Vector3,
+  hipWorld: THREE.Vector3,
+  maxReach: number,
+  scaleY: number,
+  dt: number,
+  isPausedFrozen: boolean
+): void {
+  if (wantLock) {
+    if (!ch.locked) {
+      ch.locked = true;
+      ch.lockX = shoeWorld.x;
+      ch.lockZ = shoeWorld.z;
+      ch.plantY = FOOT_PLANT_Y;
+    } else {
+      const dxHip = ch.lockX - hipWorld.x;
+      const dyHip = ch.plantY - hipWorld.y;
+      const dzHip = ch.lockZ - hipWorld.z;
+      const distHip = Math.hypot(dxHip, dyHip, dzHip);
+      const horizLag = Math.hypot(ch.lockX - shoeWorld.x, ch.lockZ - shoeWorld.z);
+      // 超过腿长安全阈值或与 FK 步态分离过大时，平滑重新落脚，绝不拉爆膝盖或瞬移
+      if (distHip > maxReach * 0.99 || horizLag > 0.36 * scaleY) {
+        ch.lockX = THREE.MathUtils.lerp(ch.lockX, shoeWorld.x, 0.55);
+        ch.lockZ = THREE.MathUtils.lerp(ch.lockZ, shoeWorld.z, 0.55);
+      }
+    }
+  } else {
+    ch.locked = false;
+  }
+
+  const targetW = ch.locked ? 0.98 : 0;
+  if (isPausedFrozen || dt <= 0) {
+    ch.lockWeight = targetW;
+  } else {
+    const tau = ch.locked ? 0.022 : 0.045;
+    const alpha = 1 - Math.exp(-dt / tau);
+    ch.lockWeight += (targetW - ch.lockWeight) * alpha;
+  }
+  if (ch.lockWeight < 0.005) ch.lockWeight = 0;
+}
+
+function solveSingleLockedLeg(
+  rig: ArticulatedRig,
+  side: 'left' | 'right',
+  ch: FootLockChannel,
+  targetBuf: THREE.Vector3,
+  actualBuf: THREE.Vector3
+): void {
+  if (ch.lockWeight <= 0.01) return;
+  const hipPivot = side === 'left' ? rig.leftHipPivot : rig.rightHipPivot;
+  const kneePivot = side === 'left' ? rig.leftKneePivot : rig.rightKneePivot;
+  const anklePivot = side === 'left' ? rig.leftAnklePivot : rig.rightAnklePivot;
+  const shoeSlot = side === 'left' ? rig.leftShoeSlot : rig.rightShoeSlot;
+
+  targetBuf.set(ch.lockX, ch.plantY, ch.lockZ);
+  hipPivot.rotation.y *= 1 - ch.lockWeight;
+  applyTwoBoneLegIK(rig, side, targetBuf, ch.lockWeight);
+
+  const levelAnkle = -(hipPivot.rotation.x + kneePivot.rotation.x) - rig.pelvisPivot.rotation.x;
+  anklePivot.rotation.x = THREE.MathUtils.lerp(
+    anklePivot.rotation.x,
+    THREE.MathUtils.clamp(levelAnkle, -0.42, 0.42),
+    ch.lockWeight * 0.55
+  );
+
+  // 1 次零 GC 闭环残差补偿：仅刷新当前腿部子树矩阵（跳过脊柱/头部/双臂），把支撑脚漂移压至 < 1.5cm！
+  hipPivot.updateMatrixWorld(true);
+  shoeSlot.getWorldPosition(actualBuf);
+  const errX = ch.lockX - actualBuf.x;
+  const errY = ch.plantY - actualBuf.y;
+  const errZ = ch.lockZ - actualBuf.z;
+  if (Math.hypot(errX, errY, errZ) > 0.006) {
+    targetBuf.set(
+      ch.lockX + THREE.MathUtils.clamp(errX * 0.85, -0.14, 0.14),
+      ch.plantY + THREE.MathUtils.clamp(errY * 0.85, -0.10, 0.10),
+      ch.lockZ + THREE.MathUtils.clamp(errZ * 0.85, -0.14, 0.14)
+    );
+    applyTwoBoneLegIK(rig, side, targetBuf, ch.lockWeight);
+  }
+}
+
 /**
  * 在渲染循环中真正接入二骨腿部 IK + 双脚世界空间锚定：
  * - 空中（jumpY > 0.05）平滑释放双脚锁，保留腾空姿态
@@ -141,7 +224,10 @@ export function solveDualFootGroundedLegIK(
     return;
   }
 
-  bodyGroup.updateMatrixWorld(true);
+  // 仅更新骨盆祖先链 + 左右腿局部子树，彻底避免对上半身脊柱/头雕/双臂做冗余全树矩阵刷新！
+  rig.pelvisPivot.updateWorldMatrix(true, false);
+  rig.leftHipPivot.updateMatrixWorld(true);
+  rig.rightHipPivot.updateMatrixWorld(true);
   rig.leftShoeSlot.getWorldPosition(scratchShoeL);
   rig.rightShoeSlot.getWorldPosition(scratchShoeR);
   rig.leftHipPivot.getWorldPosition(scratchHipL);
@@ -176,47 +262,9 @@ export function solveDualFootGroundedLegIK(
   }
 
   // 2. 更新左右脚世界空间锚点（含超距安全释放与高速跟脚防撕裂）
-  const updateChannel = (
-    ch: FootLockChannel,
-    wantLock: boolean,
-    shoeWorld: THREE.Vector3,
-    hipWorld: THREE.Vector3
-  ) => {
-    if (wantLock) {
-      if (!ch.locked) {
-        ch.locked = true;
-        ch.lockX = shoeWorld.x;
-        ch.lockZ = shoeWorld.z;
-        ch.plantY = FOOT_PLANT_Y;
-      } else {
-        const dxHip = ch.lockX - hipWorld.x;
-        const dyHip = ch.plantY - hipWorld.y;
-        const dzHip = ch.lockZ - hipWorld.z;
-        const distHip = Math.hypot(dxHip, dyHip, dzHip);
-        const horizLag = Math.hypot(ch.lockX - shoeWorld.x, ch.lockZ - shoeWorld.z);
-        // 超过腿长安全阈值或与 FK 步态分离过大时，平滑重新落脚，绝不拉爆膝盖或瞬移
-        if (distHip > maxReach * 0.99 || horizLag > 0.36 * scaleY) {
-          ch.lockX = THREE.MathUtils.lerp(ch.lockX, shoeWorld.x, 0.55);
-          ch.lockZ = THREE.MathUtils.lerp(ch.lockZ, shoeWorld.z, 0.55);
-        }
-      }
-    } else {
-      ch.locked = false;
-    }
-
-    const targetW = ch.locked ? 0.98 : 0;
-    if (params.isPausedFrozen || dt <= 0) {
-      ch.lockWeight = targetW;
-    } else {
-      const tau = ch.locked ? 0.022 : 0.045;
-      const alpha = 1 - Math.exp(-dt / tau);
-      ch.lockWeight += (targetW - ch.lockWeight) * alpha;
-    }
-    if (ch.lockWeight < 0.005) ch.lockWeight = 0;
-  };
-
-  updateChannel(state.left, wantLockL, scratchShoeL, scratchHipL);
-  updateChannel(state.right, wantLockR, scratchShoeR, scratchHipR);
+  const frozen = Boolean(params.isPausedFrozen);
+  updateFootLockChannel(state.left, wantLockL, scratchShoeL, scratchHipL, maxReach, scaleY, dt, frozen);
+  updateFootLockChannel(state.right, wantLockR, scratchShoeR, scratchHipR, maxReach, scaleY, dt, frozen);
 
   // 3. 骨盆可达性保护：当支撑脚横向跨步拉宽时，仅向下微调骨盆让双腿自然屈膝够到地面锚点
   let requiredPelvisDropWorld = 0;
@@ -239,58 +287,26 @@ export function solveDualFootGroundedLegIK(
   if (requiredPelvisDropWorld > 0.003) {
     const dropLocal = THREE.MathUtils.clamp(requiredPelvisDropWorld / scaleY, 0, 0.14);
     rig.pelvisPivot.position.y -= dropLocal;
-    bodyGroup.updateMatrixWorld(true);
+    rig.pelvisPivot.updateWorldMatrix(false, false);
+    rig.leftHipPivot.updateMatrixWorld(true);
+    rig.rightHipPivot.updateMatrixWorld(true);
   }
 
   // 4. 独立求解左右腿二骨 IK（严格遵守 kneeX >= 0 防反屈）+ 残差闭环微调 + 踝关节水平贴地补偿
-  const solveSingleLockedLeg = (
-    side: 'left' | 'right',
-    ch: FootLockChannel,
-    targetBuf: THREE.Vector3,
-    actualBuf: THREE.Vector3
-  ) => {
-    if (ch.lockWeight <= 0.01) return;
-    const hipPivot = side === 'left' ? rig.leftHipPivot : rig.rightHipPivot;
-    const kneePivot = side === 'left' ? rig.leftKneePivot : rig.rightKneePivot;
-    const anklePivot = side === 'left' ? rig.leftAnklePivot : rig.rightAnklePivot;
-    const shoeSlot = side === 'left' ? rig.leftShoeSlot : rig.rightShoeSlot;
-
-    targetBuf.set(ch.lockX, ch.plantY, ch.lockZ);
-    hipPivot.rotation.y *= 1 - ch.lockWeight;
-    applyTwoBoneLegIK(rig, side, targetBuf, ch.lockWeight);
-
-    const levelAnkle = -(hipPivot.rotation.x + kneePivot.rotation.x) - rig.pelvisPivot.rotation.x;
-    anklePivot.rotation.x = THREE.MathUtils.lerp(
-      anklePivot.rotation.x,
-      THREE.MathUtils.clamp(levelAnkle, -0.42, 0.42),
-      ch.lockWeight * 0.55
-    );
-
-    // 1 次零 GC 闭环残差补偿：消除踝关节/骨盆旋转带来的毫米级水平偏移，把支撑脚漂移压至 < 1.5cm！
-    bodyGroup.updateMatrixWorld(true);
-    shoeSlot.getWorldPosition(actualBuf);
-    const errX = ch.lockX - actualBuf.x;
-    const errY = ch.plantY - actualBuf.y;
-    const errZ = ch.lockZ - actualBuf.z;
-    if (Math.hypot(errX, errY, errZ) > 0.006) {
-      targetBuf.set(
-        ch.lockX + THREE.MathUtils.clamp(errX * 0.85, -0.14, 0.14),
-        ch.plantY + THREE.MathUtils.clamp(errY * 0.85, -0.10, 0.10),
-        ch.lockZ + THREE.MathUtils.clamp(errZ * 0.85, -0.14, 0.14)
-      );
-      applyTwoBoneLegIK(rig, side, targetBuf, ch.lockWeight);
-    }
-  };
-
-  solveSingleLockedLeg('left', state.left, scratchFootTargetL, scratchPostShoeL);
-  solveSingleLockedLeg('right', state.right, scratchFootTargetR, scratchPostShoeR);
+  solveSingleLockedLeg(rig, 'left', state.left, scratchFootTargetL, scratchPostShoeL);
+  solveSingleLockedLeg(rig, 'right', state.right, scratchFootTargetR, scratchPostShoeR);
 
   // 5. 残差防穿地兜底（当双腿未完全锁死或前脚掌蹬离下探时防止鞋底陷入木地板）
   enforceGroundedFootContact(rig, bodyGroup, params.jumpY);
 
-  // 记录本帧锁定后的支撑脚世界漂移量（供运动可信度审计测试与诊断消费）
-  bodyGroup.updateMatrixWorld(true);
-  if (state.left.locked && state.left.lockWeight > 0.5) {
+  // 记录本帧锁定后的支撑脚世界漂移量（仅刷新被锁腿子树，供运动可信度审计测试与诊断消费）
+  const trackL = state.left.locked && state.left.lockWeight > 0.5;
+  const trackR = state.right.locked && state.right.lockWeight > 0.5;
+  if (trackL || trackR) {
+    rig.pelvisPivot.updateWorldMatrix(false, false);
+  }
+  if (trackL) {
+    rig.leftHipPivot.updateMatrixWorld(true);
     rig.leftShoeSlot.getWorldPosition(scratchPostShoeL);
     state.lastLeftDrift = Math.hypot(
       scratchPostShoeL.x - state.left.lockX,
@@ -299,7 +315,8 @@ export function solveDualFootGroundedLegIK(
   } else {
     state.lastLeftDrift = 0;
   }
-  if (state.right.locked && state.right.lockWeight > 0.5) {
+  if (trackR) {
+    rig.rightHipPivot.updateMatrixWorld(true);
     rig.rightShoeSlot.getWorldPosition(scratchPostShoeR);
     state.lastRightDrift = Math.hypot(
       scratchPostShoeR.x - state.right.lockX,
@@ -584,6 +601,110 @@ export function orientWristToBallSurface(
   wristPivot.rotation.z = THREE.MathUtils.lerp(wristPivot.rotation.z, targetWristZ, weight * 0.65);
 }
 
+function evalHandSurfaceScore(
+  actualHand: THREE.Vector3,
+  target: THREE.Vector3,
+  ballPos: THREE.Vector3
+): number {
+  const err = actualHand.distanceTo(target);
+  const bDist = actualHand.distanceTo(ballPos);
+  const pen = bDist < BALL_RADIUS ? (BALL_RADIUS - bDist) * 6.0 : 0;
+  return err + pen;
+}
+
+function solveSurfaceArmWithResidual(
+  rig: ArticulatedRig,
+  side: 'left' | 'right',
+  target: THREE.Vector3,
+  ballPos: THREE.Vector3,
+  weight: number,
+  isDribble: boolean,
+  gripCurl: number
+): void {
+  const shoulder = side === 'left' ? rig.leftShoulderPivot : rig.rightShoulderPivot;
+  const elbow = side === 'left' ? rig.leftElbowPivot : rig.rightElbowPivot;
+  const handSocket = side === 'left' ? rig.leftHandSocket : rig.rightHandSocket;
+  const fingers = side === 'left' ? rig.leftFingersPivot : rig.rightFingersPivot;
+
+  // 1. 初次闭式二骨手臂求解 + 掌心法线朝向球面求解
+  applyTwoBoneArmIK(rig, side, target, weight);
+  shoulder.updateMatrixWorld(true);
+  orientWristToBallSurface(rig, side, ballPos, weight);
+
+  // 2. 单调回溯阻尼残差迭代 + 球面外法线防穿入投影（零 GC，仅更新当前手臂链矩阵！）
+  if (weight > 0.2) {
+    // 稳定球面外法线（始终指向球外，绝不因掌心越过球心而反向）
+    scratchRadialPush.subVectors(target, ballPos).normalize();
+
+    shoulder.updateMatrixWorld(true);
+    handSocket.getWorldPosition(scratchActualHand);
+
+    let bestScore = evalHandSurfaceScore(scratchActualHand, target, ballPos);
+    let bestShX = shoulder.rotation.x;
+    let bestShY = shoulder.rotation.y;
+    let bestShZ = shoulder.rotation.z;
+    let bestElX = elbow.rotation.x;
+
+    let curTargetX = target.x;
+    let curTargetY = target.y;
+    let curTargetZ = target.z;
+    let gain = 0.65;
+
+    for (let iter = 0; iter < 5; iter++) {
+      const errLen = scratchActualHand.distanceTo(target);
+      const curBallDist = scratchActualHand.distanceTo(ballPos);
+      if (errLen <= 0.008 && curBallDist >= BALL_RADIUS + 0.003) break;
+
+      let dx = (target.x - scratchActualHand.x) * gain;
+      let dy = (target.y - scratchActualHand.y) * gain;
+      let dz = (target.z - scratchActualHand.z) * gain;
+
+      if (curBallDist < BALL_RADIUS + 0.004) {
+        const pushOut = (BALL_SURFACE_CONTACT_RADIUS - curBallDist) * 0.75;
+        dx += scratchRadialPush.x * pushOut;
+        dy += scratchRadialPush.y * pushOut;
+        dz += scratchRadialPush.z * pushOut;
+      }
+
+      const candX = THREE.MathUtils.clamp(curTargetX + dx, target.x - 0.26, target.x + 0.26);
+      const candY = THREE.MathUtils.clamp(curTargetY + dy, target.y - 0.26, target.y + 0.26);
+      const candZ = THREE.MathUtils.clamp(curTargetZ + dz, target.z - 0.26, target.z + 0.26);
+
+      scratchCorrectedTarget.set(candX, candY, candZ);
+      applyTwoBoneArmIK(rig, side, scratchCorrectedTarget, weight);
+      shoulder.updateMatrixWorld(true);
+      handSocket.getWorldPosition(scratchActualHand);
+
+      const nextScore = evalHandSurfaceScore(scratchActualHand, target, ballPos);
+      if (nextScore < bestScore) {
+        bestScore = nextScore;
+        bestShX = shoulder.rotation.x;
+        bestShY = shoulder.rotation.y;
+        bestShZ = shoulder.rotation.z;
+        bestElX = elbow.rotation.x;
+        curTargetX = candX;
+        curTargetY = candY;
+        curTargetZ = candZ;
+      } else {
+        // 回溯至历史最优并减半步长，确保永不发散或穿球
+        shoulder.rotation.set(bestShX, bestShY, bestShZ);
+        elbow.rotation.x = bestElX;
+        shoulder.updateMatrixWorld(true);
+        handSocket.getWorldPosition(scratchActualHand);
+        gain *= 0.5;
+      }
+    }
+
+    // 最终温和微调手腕朝向（保持掌心朝球且不把掌心拉入球内）
+    orientWristToBallSurface(rig, side, ballPos, weight * 0.65);
+  }
+
+  // 手指抓球卷曲 + 侧向张指微调
+  const splayZ = (side === 'right' ? 1 : -1) * (isDribble ? 0.08 : 0.14);
+  fingers.rotation.x = THREE.MathUtils.lerp(fingers.rotation.x, gripCurl, weight * 0.68);
+  fingers.rotation.z = THREE.MathUtils.lerp(fingers.rotation.z, splayZ, weight * 0.45);
+}
+
 /**
  * 统一执行带迟滞的球面手臂 IK + 掌心法线手腕对齐 + 防穿球硬投影 + 手指卷曲/张指耦合（零每帧 GC）
  */
@@ -628,101 +749,6 @@ export function applyBallSurfaceHandIK(
   const isShotRelease = action.startsWith('shoot-') && actionPhase > 0.56;
   const gripCurl = isShotRelease ? 0.22 : isDribble ? 0.34 : 0.60;
 
-  const solveSurfaceArmWithResidual = (
-    side: 'left' | 'right',
-    target: THREE.Vector3,
-    weight: number
-  ) => {
-    const shoulder = side === 'left' ? rig.leftShoulderPivot : rig.rightShoulderPivot;
-    const elbow = side === 'left' ? rig.leftElbowPivot : rig.rightElbowPivot;
-    const handSocket = side === 'left' ? rig.leftHandSocket : rig.rightHandSocket;
-    const clavicle = side === 'left' ? rig.leftClaviclePivot : rig.rightClaviclePivot;
-    const fingers = side === 'left' ? rig.leftFingersPivot : rig.rightFingersPivot;
-
-    // 1. 初次闭式二骨手臂求解 + 掌心法线朝向球面求解
-    applyTwoBoneArmIK(rig, side, target, weight);
-    orientWristToBallSurface(rig, side, ballPos, weight);
-
-    // 2. 单调回溯阻尼残差迭代 + 球面外法线防穿入投影（零 GC，确保 dist >= BALL_RADIUS 且单调收敛！）
-    if (weight > 0.2) {
-      // 稳定球面外法线（始终指向球外，绝不因掌心越过球心而反向）
-      scratchRadialPush.subVectors(target, ballPos).normalize();
-
-      clavicle.updateMatrixWorld(true);
-      handSocket.getWorldPosition(scratchActualHand);
-      const evalScore = () => {
-        const err = scratchActualHand.distanceTo(target);
-        const bDist = scratchActualHand.distanceTo(ballPos);
-        const pen = bDist < BALL_RADIUS ? (BALL_RADIUS - bDist) * 6.0 : 0;
-        return err + pen;
-      };
-
-      let bestScore = evalScore();
-      let bestShX = shoulder.rotation.x;
-      let bestShY = shoulder.rotation.y;
-      let bestShZ = shoulder.rotation.z;
-      let bestElX = elbow.rotation.x;
-
-      let curTargetX = target.x;
-      let curTargetY = target.y;
-      let curTargetZ = target.z;
-      let gain = 0.65;
-
-      for (let iter = 0; iter < 5; iter++) {
-        const errLen = scratchActualHand.distanceTo(target);
-        const curBallDist = scratchActualHand.distanceTo(ballPos);
-        if (errLen <= 0.008 && curBallDist >= BALL_RADIUS + 0.003) break;
-
-        let dx = (target.x - scratchActualHand.x) * gain;
-        let dy = (target.y - scratchActualHand.y) * gain;
-        let dz = (target.z - scratchActualHand.z) * gain;
-
-        if (curBallDist < BALL_RADIUS + 0.004) {
-          const pushOut = (BALL_SURFACE_CONTACT_RADIUS - curBallDist) * 0.75;
-          dx += scratchRadialPush.x * pushOut;
-          dy += scratchRadialPush.y * pushOut;
-          dz += scratchRadialPush.z * pushOut;
-        }
-
-        const candX = THREE.MathUtils.clamp(curTargetX + dx, target.x - 0.26, target.x + 0.26);
-        const candY = THREE.MathUtils.clamp(curTargetY + dy, target.y - 0.26, target.y + 0.26);
-        const candZ = THREE.MathUtils.clamp(curTargetZ + dz, target.z - 0.26, target.z + 0.26);
-
-        scratchCorrectedTarget.set(candX, candY, candZ);
-        applyTwoBoneArmIK(rig, side, scratchCorrectedTarget, weight);
-        clavicle.updateMatrixWorld(true);
-        handSocket.getWorldPosition(scratchActualHand);
-
-        const nextScore = evalScore();
-        if (nextScore < bestScore) {
-          bestScore = nextScore;
-          bestShX = shoulder.rotation.x;
-          bestShY = shoulder.rotation.y;
-          bestShZ = shoulder.rotation.z;
-          bestElX = elbow.rotation.x;
-          curTargetX = candX;
-          curTargetY = candY;
-          curTargetZ = candZ;
-        } else {
-          // 回溯至历史最优并减半步长，确保永不发散或穿球
-          shoulder.rotation.set(bestShX, bestShY, bestShZ);
-          elbow.rotation.x = bestElX;
-          clavicle.updateMatrixWorld(true);
-          handSocket.getWorldPosition(scratchActualHand);
-          gain *= 0.5;
-        }
-      }
-
-      // 最终温和微调手腕朝向（保持掌心朝球且不把掌心拉入球内）
-      orientWristToBallSurface(rig, side, ballPos, weight * 0.65);
-    }
-
-    // 手指抓球卷曲 + 侧向张指微调
-    const splayZ = (side === 'right' ? 1 : -1) * (isDribble ? 0.08 : 0.14);
-    fingers.rotation.x = THREE.MathUtils.lerp(fingers.rotation.x, gripCurl, weight * 0.68);
-    fingers.rotation.z = THREE.MathUtils.lerp(fingers.rotation.z, splayZ, weight * 0.45);
-  };
-
   if (weights.leftWeight > 0.01) {
     computeBallSurfaceHandTarget(
       ballPos,
@@ -733,7 +759,7 @@ export function applyBallSurfaceHandIK(
       ballMode,
       scratchHandTargetL
     );
-    solveSurfaceArmWithResidual('left', scratchHandTargetL, weights.leftWeight);
+    solveSurfaceArmWithResidual(rig, 'left', scratchHandTargetL, ballPos, weights.leftWeight, isDribble, gripCurl);
   }
 
   if (weights.rightWeight > 0.01) {
@@ -746,6 +772,6 @@ export function applyBallSurfaceHandIK(
       ballMode,
       scratchHandTargetR
     );
-    solveSurfaceArmWithResidual('right', scratchHandTargetR, weights.rightWeight);
+    solveSurfaceArmWithResidual(rig, 'right', scratchHandTargetR, ballPos, weights.rightWeight, isDribble, gripCurl);
   }
 }

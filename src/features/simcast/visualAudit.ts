@@ -254,6 +254,16 @@ export function sampleWebGLCanvasPixelMetrics(
   }
 }
 
+// 模块级预分配投影暂存向量（消除每帧 evaluateFocusScreenFraming / evaluateForegroundPlayerAreaPct 堆分配）
+const scratchAuditFeet = new THREE.Vector3();
+const scratchAuditHead = new THREE.Vector3();
+
+export interface FocusScreenFramingResult {
+  heightRatio: number;
+  headroomRatio: number;
+  inSafeFrame: boolean;
+}
+
 /**
  * 投影焦点球员头顶与脚底世界坐标至屏幕 NDC 空间，校验构图占比与安全框留白
  */
@@ -261,20 +271,34 @@ export function evaluateFocusScreenFraming(
   camera: THREE.PerspectiveCamera,
   focusPos: THREE.Vector3,
   focusJumpY: number,
-  focusHeightMeters: number
-): { heightRatio: number; headroomRatio: number; inSafeFrame: boolean } {
-  const feet = new THREE.Vector3(focusPos.x, focusJumpY, focusPos.z).project(camera);
-  const head = new THREE.Vector3(focusPos.x, focusJumpY + focusHeightMeters, focusPos.z).project(camera);
+  focusHeightMeters: number,
+  out?: FocusScreenFramingResult
+): FocusScreenFramingResult {
+  scratchAuditFeet.set(focusPos.x, focusJumpY, focusPos.z).project(camera);
+  scratchAuditHead.set(focusPos.x, focusJumpY + focusHeightMeters, focusPos.z).project(camera);
 
-  const heightRatio = Math.max(0, Math.min(1.5, Math.abs(head.y - feet.y) * 0.5));
-  const headroomRatio = (1 - head.y) * 0.5;
-  const centerXOk = Math.abs(head.x) <= 0.78 && Math.abs(feet.x) <= 0.78;
-  const inFront = head.z >= -1 && head.z <= 1 && feet.z >= -1 && feet.z <= 1;
-  const inSafeFrame = inFront && centerXOk && headroomRatio >= 0.04 && feet.y >= -0.96;
+  const heightRatio = Math.max(0, Math.min(1.5, Math.abs(scratchAuditHead.y - scratchAuditFeet.y) * 0.5));
+  const headroomRatio = (1 - scratchAuditHead.y) * 0.5;
+  const centerXOk = Math.abs(scratchAuditHead.x) <= 0.78 && Math.abs(scratchAuditFeet.x) <= 0.78;
+  const inFront =
+    scratchAuditHead.z >= -1 &&
+    scratchAuditHead.z <= 1 &&
+    scratchAuditFeet.z >= -1 &&
+    scratchAuditFeet.z <= 1;
+  const inSafeFrame = inFront && centerXOk && headroomRatio >= 0.04 && scratchAuditFeet.y >= -0.96;
+
+  const hRatio = Number(heightRatio.toFixed(3));
+  const hrRatio = Number(headroomRatio.toFixed(3));
+  if (out) {
+    out.heightRatio = hRatio;
+    out.headroomRatio = hrRatio;
+    out.inSafeFrame = inSafeFrame;
+    return out;
+  }
 
   return {
-    heightRatio: Number(heightRatio.toFixed(3)),
-    headroomRatio: Number(headroomRatio.toFixed(3)),
+    heightRatio: hRatio,
+    headroomRatio: hrRatio,
     inSafeFrame,
   };
 }
@@ -290,18 +314,19 @@ export function evaluateForegroundPlayerAreaPct(
   const focusDist = camera.position.distanceTo(focusPos);
   let totalAreaPct = 0;
 
-  for (const other of otherPlayerPositions) {
+  for (let i = 0; i < otherPlayerPositions.length; i++) {
+    const other = otherPlayerPositions[i];
     if (other.distanceToSquared(focusPos) < 0.16) continue;
     const dist = camera.position.distanceTo(other);
     if (dist >= focusDist - 0.35 || dist < 0.4) continue;
 
-    const headNdc = new THREE.Vector3(other.x, 1.98, other.z).project(camera);
-    const feetNdc = new THREE.Vector3(other.x, 0.0, other.z).project(camera);
-    if (headNdc.z < -1 || headNdc.z > 1) continue;
-    if (Math.abs(headNdc.x) > 1.05) continue;
+    scratchAuditHead.set(other.x, 1.98, other.z).project(camera);
+    scratchAuditFeet.set(other.x, 0.0, other.z).project(camera);
+    if (scratchAuditHead.z < -1 || scratchAuditHead.z > 1) continue;
+    if (Math.abs(scratchAuditHead.x) > 1.05) continue;
 
-    const topY = Math.min(1, Math.max(-1, headNdc.y));
-    const botY = Math.min(1, Math.max(-1, feetNdc.y));
+    const topY = Math.min(1, Math.max(-1, scratchAuditHead.y));
+    const botY = Math.min(1, Math.max(-1, scratchAuditFeet.y));
     const visH = Math.max(0, (topY - botY) * 0.5);
     const estW = Math.min(0.45, visH * 0.34);
     totalAreaPct += visH * estW * 100;
@@ -312,6 +337,7 @@ export function evaluateForegroundPlayerAreaPct(
 
 export class SimCastVisualAuditTracker {
   private readonly frameTimes: number[] = [];
+  private readonly sortedScratch: number[] = [];
   private totalSamples = 0;
   private occludedSamples = 0;
   private lastRawFrameMs = 16.7;
@@ -347,10 +373,15 @@ export class SimCastVisualAuditTracker {
   }
 
   getP95FrameTimeMs(): number {
-    if (this.frameTimes.length === 0) return 0;
-    const sorted = [...this.frameTimes].sort((a, b) => a - b);
-    const idx = Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95));
-    return Number(sorted[idx].toFixed(2));
+    const len = this.frameTimes.length;
+    if (len === 0) return 0;
+    this.sortedScratch.length = len;
+    for (let i = 0; i < len; i++) {
+      this.sortedScratch[i] = this.frameTimes[i];
+    }
+    this.sortedScratch.sort((a, b) => a - b);
+    const idx = Math.min(len - 1, Math.floor(len * 0.95));
+    return Number(this.sortedScratch[idx].toFixed(2));
   }
 
   getAvgFrameTimeMs(): number {

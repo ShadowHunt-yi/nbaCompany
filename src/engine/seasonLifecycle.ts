@@ -173,6 +173,48 @@ function computeSeasonAwards(league: LeagueState): SeasonAwards {
   };
 }
 
+function applyPostFastGameRecovery(
+  players: Record<string, Player>,
+  homeRoster: Player[],
+  awayRoster: Player[],
+  boxScore: Record<string, { minutesPlayed: number }>,
+  isBackToBack = false
+): void {
+  const baseRestRecovery = isBackToBack ? 4 : 12;
+  for (const p of [...homeRoster, ...awayRoster]) {
+    const latest = players[p.id];
+    if (!latest) continue;
+
+    let nextInjury = latest.injury;
+    if (nextInjury) {
+      const left = nextInjury.gamesRemaining - 1;
+      nextInjury = left <= 0 ? null : { ...nextInjury, gamesRemaining: left };
+    }
+
+    const playedMin = boxScore[p.id]?.minutesPlayed ?? 0;
+    let nextFatigue: number;
+    if (playedMin >= 28) {
+      const rested = Math.max(4, latest.fatigue - baseRestRecovery);
+      const gameGain = Math.round((playedMin - 24) * 0.65 + (latest.age >= 33 ? 3 : 0));
+      nextFatigue = Math.max(8, Math.min(82, rested + gameGain));
+    } else if (playedMin >= 12) {
+      const rested = Math.max(4, latest.fatigue - baseRestRecovery);
+      nextFatigue = Math.max(5, Math.min(72, rested + 2));
+    } else {
+      // 未出场、轮休或养伤球员深度恢复体能
+      nextFatigue = Math.max(4, latest.fatigue - 14);
+    }
+
+    if (nextInjury !== latest.injury || nextFatigue !== latest.fatigue) {
+      players[p.id] = {
+        ...latest,
+        injury: nextInjury,
+        fatigue: nextFatigue,
+      };
+    }
+  }
+}
+
 /**
  * 一键模拟常规赛剩余赛程至 82 场结束，自动评定赛季三大奖项并生成东西部前八季后赛对阵树！
  */
@@ -221,6 +263,8 @@ export function simRegularSeasonToPlayoffs(league: LeagueState): LeagueState {
     };
     nextPlayers = accumulateBoxScoreToSeasonStats(nextPlayers, sim);
     accumulateBoxScoreToAllTimeLedgerMutable(nextAllTimeLedger, nextPlayers, sim.finalBoxScore);
+    // 同步递减主客两队现有伤病剩余场次并刷新常规赛跨场体能，防止中期轻伤冻结 40+ 场带入季后赛 G1！
+    applyPostFastGameRecovery(nextPlayers, hr, ar, sim.finalBoxScore, Boolean(g.isBackToBack));
     return {
       ...g,
       status: 'final' as const,

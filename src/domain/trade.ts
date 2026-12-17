@@ -1230,8 +1230,8 @@ export function validateTrade(
               reasons.push('争冠队拒绝核心战力降级');
             }
           }
-          // 5. 越过第二土豪线惩罚
-          if (postTradeTier === 'second-apron' && preTradeTier !== 'second-apron') {
+          // 5. 越过第二土豪线惩罚（仅 2023–24 及以后双土豪线 CBA 生效）
+          if (hasDoubleApronCba && postTradeTier === 'second-apron' && preTradeTier !== 'second-apron') {
             modifier += 0.08;
             reasons.push('触发第二土豪线惩罚');
           }

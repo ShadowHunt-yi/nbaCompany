@@ -60,11 +60,12 @@ export async function ensureStarEraTimelineLoaded(): Promise<Record<string, Star
       .then((mod) => {
         const data = (mod.default ?? mod) as unknown as StarEraTimelineJson;
         timelineCache = data.stars ?? {};
+        timelinePromise = null;
         return timelineCache;
       })
       .catch(() => {
-        timelineCache = {};
-        return timelineCache;
+        timelinePromise = null;
+        return {};
       });
   }
   return timelinePromise;

@@ -669,12 +669,12 @@ export function ensureAllHistoryPortraitIndex(): Promise<Map<string, number>> {
           }
         }
         dynamicAllHistoryIds = map;
+        allHistoryLoadPromise = null;
         return map;
       })
       .catch(() => {
-        const empty = new Map<string, number>();
-        dynamicAllHistoryIds = empty;
-        return empty;
+        allHistoryLoadPromise = null;
+        return new Map<string, number>();
       });
   }
   return allHistoryLoadPromise;

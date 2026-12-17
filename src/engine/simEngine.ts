@@ -1160,15 +1160,15 @@ export function simulateFullGame(
                   : undefined;
       prevWasInjury = false;
 
-      // 攻防作用域精准拆分：七秒快打仅消耗进攻方体能，全场紧逼仅消耗防守方体能！
-      const homeDrainMod =
-        (homeHasBall && homeTeam.tactics.offenseScheme === 'seven-seconds' ? 1.09 : 1.0) *
-        (!homeHasBall && homeTeam.tactics.defenseFocus === 'full-court-press' ? 1.12 : 1.0) *
-        (homeHasBall ? homeOffCounter.staminaDrainMod : awayOffCounter.staminaDrainMod);
-      const awayDrainMod =
-        (!homeHasBall && awayTeam.tactics.offenseScheme === 'seven-seconds' ? 1.09 : 1.0) *
-        (homeHasBall && awayTeam.tactics.defenseFocus === 'full-court-press' ? 1.12 : 1.0) *
-        (homeHasBall ? homeOffCounter.staminaDrainMod : awayOffCounter.staminaDrainMod);
+      // 攻防作用域精准拆分：进攻方使用 offStaminaDrainMod，防守方使用 defStaminaDrainMod，
+      // 彻底消除全场紧逼/七秒快打双重扣体能以及防守施压误伤对方进攻体能的 Bug！
+      const activeCounter = homeHasBall ? homeOffCounter : awayOffCounter;
+      const homeDrainMod = homeHasBall
+        ? activeCounter.offStaminaDrainMod
+        : activeCounter.defStaminaDrainMod;
+      const awayDrainMod = homeHasBall
+        ? activeCounter.defStaminaDrainMod
+        : activeCounter.offStaminaDrainMod;
       updateStaminaForTick(homeRot.fullPool, homeFive, elapsed, homeDrainMod);
       updateStaminaForTick(awayRot.fullPool, awayFive, elapsed, awayDrainMod);
 

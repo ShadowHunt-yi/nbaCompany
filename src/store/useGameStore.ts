@@ -98,8 +98,10 @@ import {
 import { HISTORICAL_PLAYERS } from '@/data/historicalPlayers';
 import {
   AUTOSAVE_SLOT_ID,
+  cancelScheduledAutoSave,
   loadFromSlot,
   saveToSlot,
+  scheduleDebouncedAutoSave,
   validateSavePayload,
   type SavePayload,
 } from '@/storage/saveRepository';
@@ -383,7 +385,7 @@ interface GameStoreState {
   saveManualSlot: (slotId: string, name: string) => Promise<void>;
   loadSaveSlot: (slotId: string) => Promise<boolean>;
   importSavePayload: (payload: SavePayload) => void;
-  triggerAutoSave: () => void;
+  triggerAutoSave: (immediate?: boolean) => void;
 
   // Unified Right Context Drawer Stack
   openTerm: (termId: string) => void;
@@ -438,6 +440,7 @@ interface GameStoreState {
   resolveInboxAction: (messageId: string, actionId: string) => void;
   updateTeamPace: (pace: number) => void;
   updateRotationMinute: (playerId: string, minutes: number) => void;
+  setRotationMinutesBatch: (updates: Record<string, number>) => void;
   restTeamLoadManagement: () => void;
   scoutProspect: (prospectId: string) => void;
   signFreeAgentCandidate: (candidateId: string, method: SigningMethod) => void;
@@ -516,26 +519,36 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       return { soundMuted: next };
     }),
 
-  triggerAutoSave: () => {
-    const state = get();
-    const saveEpoch = state.sessionEpoch;
-    const payload: SavePayload = {
-      version: 1,
-      mode: state.mode,
-      league: state.league,
-      tradeHistory: state.tradeHistory,
-    };
-    const nowStr = new Date().toLocaleTimeString('zh-CN', { hour12: false });
-    void saveToSlot(AUTOSAVE_SLOT_ID, '自动存档（最新进度）', payload, true)
-      .then(() => {
-        // 仅在当前王朝会话代际未切换时更新自动保存时间，避免跨档读档/新档竞态覆盖提示
-        if (get().sessionEpoch === saveEpoch) {
-          set({ lastSavedAt: nowStr });
-        }
-      })
-      .catch(() => {
-        // 隐私模式或存储配额不足时安全吞掉未捕获拒绝，不误报已保存时间
-      });
+  triggerAutoSave: (immediate = false) => {
+    const saveEpoch = get().sessionEpoch;
+    scheduleDebouncedAutoSave(
+      AUTOSAVE_SLOT_ID,
+      () => {
+        const current = get();
+        // 仅持久化仍属于当前王朝代际的最新状态，跨档切换后自动丢弃旧代际快照
+        if (current.sessionEpoch !== saveEpoch) return null;
+        return {
+          version: 1,
+          mode: current.mode,
+          league: current.league,
+          tradeHistory: current.tradeHistory,
+        };
+      },
+      immediate ? 0 : 700,
+      {
+        name: '自动存档（最新进度）',
+        isAutoSave: true,
+        onSaved: () => {
+          if (get().sessionEpoch === saveEpoch) {
+            const nowStr = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+            set({ lastSavedAt: nowStr });
+          }
+        },
+        onError: () => {
+          // 隐私模式或存储配额不足时安全吞掉未捕获拒绝，不误报已保存时间
+        },
+      }
+    );
   },
 
   saveManualSlot: async (slotId, name) => {
@@ -581,6 +594,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         ]);
       }
       injectTeamTheme(team.colors);
+      cancelScheduledAutoSave(AUTOSAVE_SLOT_ID);
       resetSimWorker();
       syncUrlForRoute('overview');
       set((s) => ({
@@ -622,6 +636,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     }
     const team = normalized.teams[normalized.userTeamId];
     if (team) injectTeamTheme(team.colors);
+    cancelScheduledAutoSave(AUTOSAVE_SLOT_ID);
     resetSimWorker();
     syncUrlForRoute('overview');
     set((s) => ({
@@ -698,6 +713,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
     injectTeamTheme(target.colors);
     soundEngine.playDraftChime();
+    cancelScheduledAutoSave(AUTOSAVE_SLOT_ID);
     resetSimWorker();
     syncUrlForRoute('overview');
 
@@ -734,6 +750,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     const freshLeague = createInitialLeagueState(teamId);
     const target = freshLeague.teams[teamId] ?? freshLeague.teams.LAL;
     injectTeamTheme(target.colors);
+    cancelScheduledAutoSave(AUTOSAVE_SLOT_ID);
     resetSimWorker();
     syncUrlForRoute('overview');
     set((s) => ({
@@ -755,6 +772,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     const target = fantasyLeague.teams[teamId] ?? fantasyLeague.teams.LAL;
     injectTeamTheme(target.colors);
     soundEngine.playDraftChime();
+    cancelScheduledAutoSave(AUTOSAVE_SLOT_ID);
     resetSimWorker();
     syncUrlForRoute('overview');
     const legendCount = HISTORICAL_PLAYERS.length;
@@ -791,6 +809,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     const target = eraLeague.teams[chosenTeamId] ?? eraLeague.teams.LAL;
     injectTeamTheme(target.colors);
     soundEngine.playDraftChime();
+    cancelScheduledAutoSave(AUTOSAVE_SLOT_ID);
     resetSimWorker();
     syncUrlForRoute('overview');
     set((s) => ({
@@ -822,6 +841,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     const target = randLeague.teams[chosenTeamId] ?? randLeague.teams.LAL;
     injectTeamTheme(target.colors);
     soundEngine.playDraftChime();
+    cancelScheduledAutoSave(AUTOSAVE_SLOT_ID);
     resetSimWorker();
     syncUrlForRoute('overview');
     set((s) => ({
@@ -1976,7 +1996,10 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
                 ovr: pl.ovr,
                 pot: pl.pot,
                 archetype: pl.archetype,
-                askingSalary: Math.max(2_200_000, Math.round(pl.contract.currentSalary * 0.92)),
+                askingSalary: Math.max(
+                  Math.max(50_000, Math.round(state.league.capRules.salaryCap * 0.015)),
+                  Math.round(pl.contract.currentSalary * 0.92)
+                ),
                 yearsDesired: pl.age >= 33 ? 2 : 3,
                 isRFA: false,
                 formerTeamId: undefined,
@@ -2024,16 +2047,19 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         nextPlayers
       );
 
-      return {
-        league: {
-          ...state.league,
-          players: nextPlayers,
-          freeAgents: nextFreeAgents,
-          teams: {
-            ...state.league.teams,
-            [tid]: updatedTeam,
-          },
+      const nextLeague: LeagueState = {
+        ...state.league,
+        players: nextPlayers,
+        freeAgents: nextFreeAgents,
+        teams: {
+          ...state.league.teams,
+          [tid]: updatedTeam,
         },
+      };
+
+      return {
+        league: nextLeague,
+        tradeDraft: sanitizeTradeDraft(state.tradeDraft, nextLeague),
         lastNotice: `已放弃全部自由球员 Cap Hold 与到期鸟权占位，共释放 $${(totalReleased / 1_000_000).toFixed(2)}M 薪资空间（延伸死钱保留）！`,
       };
     });
@@ -2853,6 +2879,46 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     if (changed) get().triggerAutoSave();
   },
 
+  setRotationMinutesBatch: (updates) => {
+    let changed = false;
+    set((state) => {
+      if (state.simProgress || !updates) return state;
+      const entries = Object.entries(updates);
+      if (entries.length === 0) return state;
+      const tid = state.league.userTeamId;
+      const team = state.league.teams[tid];
+      if (!team) return state;
+      const nextRotationMinutes = { ...team.tactics.rotationMinutes };
+      for (const [playerId, minutes] of entries) {
+        if (!Number.isFinite(minutes)) continue;
+        const p = state.league.players[playerId];
+        if (!p || p.teamId !== tid) continue;
+        const clamped = Math.max(0, Math.min(48, Math.round(minutes)));
+        if (nextRotationMinutes[playerId] !== clamped) {
+          nextRotationMinutes[playerId] = clamped;
+          changed = true;
+        }
+      }
+      if (!changed) return state;
+      return {
+        league: {
+          ...state.league,
+          teams: {
+            ...state.league.teams,
+            [tid]: {
+              ...team,
+              tactics: {
+                ...team.tactics,
+                rotationMinutes: nextRotationMinutes,
+              },
+            },
+          },
+        },
+      };
+    });
+    if (changed) get().triggerAutoSave();
+  },
+
   scoutProspect: (prospectId) => {
     let scouted = false;
     set((state) => {
@@ -3229,22 +3295,25 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         }
       }
 
+      const nextLeague: LeagueState = {
+        ...state.league,
+        currentDate: newDate,
+        schedule: nextSchedule,
+        teams: nextTeams,
+        players: nextPlayers,
+        picks: nextPicksAfterGame,
+        records: recUpdate.records,
+        allTimeCareerStats: allTimeUpdate.nextLedger,
+        allStarRosters: nextAllStar,
+        buyoutPool: nextBuyout,
+        buyoutMarketOpened: nextBuyoutOpened,
+        leagueNews: nextNews.slice(0, 40),
+        inbox: nextInbox.slice(0, 14),
+      };
+
       return {
-        league: {
-          ...state.league,
-          currentDate: newDate,
-          schedule: nextSchedule,
-          teams: nextTeams,
-          players: nextPlayers,
-          picks: nextPicksAfterGame,
-          records: recUpdate.records,
-          allTimeCareerStats: allTimeUpdate.nextLedger,
-          allStarRosters: nextAllStar,
-          buyoutPool: nextBuyout,
-          buyoutMarketOpened: nextBuyoutOpened,
-          leagueNews: nextNews.slice(0, 40),
-          inbox: nextInbox.slice(0, 14),
-        },
+        league: nextLeague,
+        tradeDraft: sanitizeTradeDraft(state.tradeDraft, nextLeague),
         lastNotice: `赛果已入档：${away.name} ${sim.awayScore} - ${sim.homeScore} ${home.name}（MVP：${sim.mvp.name}）${injuryNote}`,
       };
     });

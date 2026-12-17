@@ -72,9 +72,13 @@ export async function ensureRapierReady(): Promise<RapierModule | null> {
         } catch {
           cachedVersion = '0.21.0';
         }
+        initPromise = null;
         return rapier;
       })
-      .catch(() => null);
+      .catch(() => {
+        initPromise = null;
+        return null;
+      });
   }
   return initPromise;
 }

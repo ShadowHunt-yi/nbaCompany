@@ -85,6 +85,11 @@ export interface MatchupCounterEffect {
   midMod: number;
   tovMod: number;
   orbMod: number;
+  /** 进攻方体能消耗倍率（如七秒快打推转换仅消耗进攻方） */
+  offStaminaDrainMod: number;
+  /** 防守方体能消耗倍率（如全场紧逼 / 夹击持球人仅消耗防守方） */
+  defStaminaDrainMod: number;
+  /** 兼容展示字段：取攻防双方体能消耗倍率最大值 */
   staminaDrainMod: number;
   summary: string;
 }
@@ -506,7 +511,11 @@ export function evaluateTeamPower(team: Team, roster: Player[]): TeamPowerReport
     if (raw !== undefined && raw > 0) return raw;
     return starterIdSet.has(p.id) ? 34 : 0;
   };
-  const healthy = roster.filter((p) => !p.injury || p.injury.playable);
+  const activeHealthy = roster.filter((p) => !p.inGLeague && (!p.injury || p.injury.playable));
+  const healthy =
+    activeHealthy.length >= 5
+      ? activeHealthy
+      : roster.filter((p) => !p.injury || p.injury.playable);
   const pool = (healthy.length >= 5 ? healthy : roster)
     .slice()
     .sort((a, b) => getEffPlanMin(b) - getEffPlanMin(a) || b.ovr - a.ovr)
@@ -571,8 +580,14 @@ export function evaluateMatchupCounter(offTeam: Team, defTeam: Team): MatchupCou
   let midMod = 0;
   let tovMod = 0;
   let orbMod = 0;
-  let staminaDrainMod = 1.0;
+  let offStaminaDrainMod = 1.0;
+  let defStaminaDrainMod = 1.0;
   let summary = '双方攻防体系势均力敌，胜负取决于球星临场徽章发挥。';
+
+  // 七秒快打高速推进基础体能消耗归属进攻方
+  if (off === 'seven-seconds') {
+    offStaminaDrainMod += 0.09;
+  }
 
   // 攻防体系克制
   if (off === 'pace-and-space' && (def === 'drop-coverage' || def === 'pack-paint')) {
@@ -590,12 +605,12 @@ export function evaluateMatchupCounter(offTeam: Team, defTeam: Team): MatchupCou
     summary = '内外结合专打无限换防错位！内线强吃小个子并狂摘前场篮板。';
   } else if (off === 'seven-seconds' && def === 'zone-2-3') {
     rimMod += 0.035;
-    staminaDrainMod += 0.18;
+    offStaminaDrainMod += 0.09; // 叠加基础七秒快打 0.09，总计 1.18（仅作用于推转换的进攻方）
     summary = '七秒快打推起疯狂转换，在 2-3 联防落位前屡屡打穿禁区。';
   } else if (def === 'blitz-pnr') {
     tovMod += 0.028;
     threeMod += 0.026; // 夹击持球人带来失误，但放空弱侧底角三分
-    staminaDrainMod += 0.14;
+    defStaminaDrainMod += 0.14; // 夹击与弱侧轮转仅额外消耗防守方体能
     summary = '夹击持球人大幅推高对手失误，但弱侧外线空位三分隐患放大。';
   } else if (off === 'motion' && def === 'pack-paint') {
     threeMod += 0.03;
@@ -620,10 +635,24 @@ export function evaluateMatchupCounter(offTeam: Team, defTeam: Team): MatchupCou
     threeMod += 0.02;
   } else if (defFocus === 'full-court-press') {
     tovMod += 0.024;
-    staminaDrainMod += 0.22;
+    defStaminaDrainMod += 0.22; // 全场紧逼高强度施压仅消耗防守方体能
   }
 
-  return { threeMod, rimMod, midMod, tovMod, orbMod, staminaDrainMod, summary };
+  const offDrain = Number(offStaminaDrainMod.toFixed(3));
+  const defDrain = Number(defStaminaDrainMod.toFixed(3));
+  const staminaDrainMod = Math.max(offDrain, defDrain);
+
+  return {
+    threeMod,
+    rimMod,
+    midMod,
+    tovMod,
+    orbMod,
+    offStaminaDrainMod: offDrain,
+    defStaminaDrainMod: defDrain,
+    staminaDrainMod,
+    summary,
+  };
 }
 
 export const OFFENSE_SCHEME_LABELS: Record<OffenseScheme, string> = {

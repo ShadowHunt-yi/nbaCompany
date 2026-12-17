@@ -82,10 +82,14 @@ export async function ensureEraSnapshotLoaded(startYear: number): Promise<EraSna
   if (inflight) return inflight;
   const p = importEraChunk(startYear)
     .then((payload) => {
+      eraInFlight.delete(startYear);
       if (payload) eraCache.set(startYear, payload);
       return payload;
     })
-    .catch(() => null);
+    .catch(() => {
+      eraInFlight.delete(startYear);
+      return null;
+    });
   eraInFlight.set(startYear, p);
   return p;
 }
@@ -100,11 +104,12 @@ export async function ensureHistoricalDraftClassesLoaded(): Promise<Record<strin
       .then((mod) => {
         const data = (mod.default ?? mod) as unknown as { classes?: Record<string, HistoricalDraftTuple[]> };
         draftClassesCache = data.classes ?? {};
+        draftClassesPromise = null;
         return draftClassesCache;
       })
       .catch(() => {
-        draftClassesCache = {};
-        return draftClassesCache;
+        draftClassesPromise = null;
+        return {};
       });
   }
   return draftClassesPromise;

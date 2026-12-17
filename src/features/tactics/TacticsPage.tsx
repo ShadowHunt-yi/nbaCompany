@@ -28,6 +28,7 @@ import {
   type DefenseScheme,
   type OffenseFocus,
   type OffenseScheme,
+  type Player,
   type Position,
 } from '@/domain';
 import {
@@ -76,6 +77,18 @@ const DEFENSE_FOCUS_OPTIONS: { value: DefenseFocus; label: string }[] = [
   { value: 'full-court-press', label: '全场施压（高体能换高失误）' },
 ];
 
+type StoreWithBatchRotation = {
+  setRotationMinutesBatch?: (updates: Record<string, number>) => void;
+};
+
+function diffDaysIso(a?: string, b?: string): number {
+  if (!a || !b) return 999;
+  const t1 = Date.parse(`${a}T00:00:00Z`);
+  const t2 = Date.parse(`${b}T00:00:00Z`);
+  if (Number.isNaN(t1) || Number.isNaN(t2)) return 999;
+  return Math.floor((t2 - t1) / 86_400_000);
+}
+
 export const TacticsPage: React.FC = () => {
   const league = useGameStore((s) => s.league);
   const updateOffenseScheme = useGameStore((s) => s.updateOffenseScheme);
@@ -100,6 +113,7 @@ export const TacticsPage: React.FC = () => {
   const [badgePick, setBadgePick] = useState('');
   const [staffMarketOpen, setStaffMarketOpen] = useState(false);
   const [staffTab, setStaffTab] = useState<'coach' | 'doctor' | 'scout'>('coach');
+  const [draftPace, setDraftPace] = useState<number | null>(null);
 
   const team = league.teams[league.userTeamId];
   const roster = useMemo(
@@ -152,20 +166,29 @@ export const TacticsPage: React.FC = () => {
 
   const currentStaffBudget = team.staffBudget ?? getSeasonStaffBudget(league.capRules);
 
+  const restCooldownDays = useMemo(() => {
+    if (!team.lastRestDate) return 0;
+    const elapsed = diffDaysIso(team.lastRestDate, league.currentDate);
+    return elapsed < 7 ? 7 - Math.max(0, elapsed) : 0;
+  }, [team.lastRestDate, league.currentDate]);
+
   const report = useMemo(() => evaluateLineupTactics(team, roster), [team, roster]);
 
-  // 排除不可出战伤员的隐藏分钟，保证顶部 240 分钟计数与下方可调节滑块严格一致！
+  // 排除不可出战伤员与 G-League 下放球员的隐藏分钟，保证顶部 240 分钟计数与下方可调节滑块严格一致！
   const totalMinutes = useMemo(
     () =>
       roster.reduce(
         (sum, p) =>
-          sum + (p.injury && !p.injury.playable ? 0 : (team.tactics.rotationMinutes[p.id] ?? 0)),
+          sum +
+          ((p.injury && !p.injury.playable) || p.inGLeague
+            ? 0
+            : (team.tactics.rotationMinutes[p.id] ?? 0)),
         0
       ),
     [roster, team.tactics.rotationMinutes]
   );
 
-  // 一键将所有健康且在一队名单内的球员出场分钟精确配平至 240 分钟（同时清零伤停/G-League 球员隐藏分钟）
+  // 一键将所有健康且在一队名单内的球员出场分钟精确配平至 240 分钟（批量提交，同时清零伤停/G-League 球员隐藏分钟）
   const handleAutoBalanceMinutes = () => {
     const activeHealthy = roster.filter((p) => !p.inGLeague && !(p.injury && !p.injury.playable));
     const healthy =
@@ -174,9 +197,10 @@ export const TacticsPage: React.FC = () => {
         : roster.filter((p) => !(p.injury && !p.injury.playable));
     if (healthy.length === 0) return;
     const healthySet = new Set(healthy.map((p) => p.id));
+    const batchUpdates: Record<string, number> = {};
     for (const p of roster) {
       if (!healthySet.has(p.id) && (team.tactics.rotationMinutes[p.id] ?? 0) > 0) {
-        updateRotationMinute(p.id, 0);
+        batchUpdates[p.id] = 0;
       }
     }
     const starterIds = new Set(Object.values(team.tactics.startingLineup ?? {}));
@@ -220,6 +244,16 @@ export const TacticsPage: React.FC = () => {
     }
     for (const [pid, mins] of nextMins.entries()) {
       if ((team.tactics.rotationMinutes[pid] ?? 0) !== mins) {
+        batchUpdates[pid] = mins;
+      }
+    }
+    if (Object.keys(batchUpdates).length === 0) return;
+    const setRotationMinutesBatch = (useGameStore.getState() as unknown as StoreWithBatchRotation)
+      .setRotationMinutesBatch;
+    if (typeof setRotationMinutesBatch === 'function') {
+      setRotationMinutesBatch(batchUpdates);
+    } else {
+      for (const [pid, mins] of Object.entries(batchUpdates)) {
         updateRotationMinute(pid, mins);
       }
     }
@@ -257,9 +291,23 @@ export const TacticsPage: React.FC = () => {
                 <UserCheck className="w-3.5 h-3.5" />
                 <span>{staffMarketOpen ? '收起招聘市场' : '教练/队医市场'}</span>
               </Button>
-              <Button variant="secondary" size="sm" onClick={restTeamLoadManagement}>
-                <HeartPulse className="w-3.5 h-3.5 text-[#3FD085]" />
-                <span>理疗减负</span>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={restCooldownDays > 0}
+                title={
+                  restCooldownDays > 0
+                    ? `理疗减负 7 天冷却中，需推进赛程 ${restCooldownDays} 天后方可再次执行（上次执行：${team.lastRestDate}）`
+                    : '首席队医主导全队理疗恢复，降低全队疲劳值（每次执行后冷却 7 天）'
+                }
+                onClick={restTeamLoadManagement}
+              >
+                <HeartPulse
+                  className={`w-3.5 h-3.5 ${
+                    restCooldownDays > 0 ? 'text-[var(--text-muted)]' : 'text-[#3FD085]'
+                  }`}
+                />
+                <span>{restCooldownDays > 0 ? `冷却中 (${restCooldownDays}天)` : '理疗减负'}</span>
               </Button>
             </div>
           </div>
@@ -735,7 +783,7 @@ export const TacticsPage: React.FC = () => {
             <div className="flex items-center justify-between text-xs">
               <span className="text-[var(--text-secondary)]">回合节奏 Pace</span>
               <span className="font-display text-base font-bold text-[var(--accent-gold)] tabular-nums">
-                {team.tactics.pace}
+                {draftPace ?? team.tactics.pace}
               </span>
             </div>
             <div className="pt-1.5">
@@ -744,8 +792,13 @@ export const TacticsPage: React.FC = () => {
                 min={30}
                 max={95}
                 step={1}
-                onChange={updateTeamPace}
+                onChange={setDraftPace}
+                onChangeCommit={(v) => {
+                  setDraftPace(null);
+                  updateTeamPace(v);
+                }}
                 ariaLabel="调整球队节奏"
+                ariaValueText={(v) => `回合节奏 ${v}`}
               />
             </div>
           </div>
@@ -989,85 +1042,126 @@ export const TacticsPage: React.FC = () => {
         </div>
 
         <div className="space-y-2">
-          {roster.map((p) => {
-            const mins = team.tactics.rotationMinutes[p.id] ?? 0;
-            const outInjured = Boolean(p.injury && !p.injury.playable);
-            const energy = 100 - p.fatigue;
-            return (
-              <div
-                key={p.id}
-                className={`rounded-xl border px-3 py-2 flex items-center gap-3 ${
-                  outInjured
-                    ? 'bg-[#F06060]/8 border-[#F06060]/30 opacity-75'
-                    : 'bg-black/40 border-white/8'
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() => openPlayer(p.id)}
-                  className="w-56 shrink-0 text-left hover:text-[var(--accent-gold-hover)] cursor-pointer min-w-0 flex items-center gap-2"
-                >
-                  <PlayerAvatar
-                    name={p.name}
-                    englishName={p.englishName}
-                    position={p.position}
-                    jersey={p.jersey}
-                    ovr={p.ovr}
-                    accentColor={team.colors.primary}
-                    size="xs"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
-                        {p.name}
-                      </span>
-                      {p.injury && (
-                        <span
-                          className={`text-[9px] px-1 rounded shrink-0 ${
-                            p.injury.playable
-                              ? 'bg-[#EAB33D]/20 text-[#FDE68A]'
-                              : 'bg-[#F06060]/25 text-[#FCA5A5]'
-                          }`}
-                        >
-                          {p.injury.playable ? '带伤' : `伤停${p.injury.gamesRemaining}场`}
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-[10px] text-[var(--text-muted)] flex items-center gap-2">
-                      <span>
-                        {p.position} · OVR {p.ovr}
-                      </span>
-                      <span
-                        className={`inline-flex items-center gap-0.5 ${
-                          energy < 55 ? 'text-[#F06060]' : 'text-[#3FD085]'
-                        }`}
-                      >
-                        <Activity className="w-2.5 h-2.5" /> 体能{energy}%
-                      </span>
-                    </div>
-                  </div>
-                </button>
-
-                <div className="flex-1 min-w-0">
-                  <CustomSlider
-                    value={outInjured ? 0 : mins}
-                    min={0}
-                    max={42}
-                    step={1}
-                    disabled={outInjured}
-                    onChange={(v) => updateRotationMinute(p.id, v)}
-                    ariaLabel={`${p.name} 场均出场分钟`}
-                  />
-                </div>
-
-                <div className="w-16 text-right font-display text-base font-bold text-[var(--accent-gold)] tabular-nums shrink-0">
-                  {outInjured ? '伤停' : `${mins} 分`}
-                </div>
-              </div>
-            );
-          })}
+          {roster.map((p) => (
+            <RotationPlayerRow
+              key={p.id}
+              player={p}
+              minutes={team.tactics.rotationMinutes[p.id] ?? 0}
+              teamColor={team.colors.primary}
+              onOpenPlayer={openPlayer}
+              onCommitMinute={updateRotationMinute}
+            />
+          ))}
         </div>
       </section>
     </div>
   );
 };
+
+const RotationPlayerRow: React.FC<{
+  player: Player;
+  minutes: number;
+  teamColor: string;
+  onOpenPlayer: (playerId: string) => void;
+  onCommitMinute: (playerId: string, minutes: number) => void;
+}> = React.memo(({ player: p, minutes, teamColor, onOpenPlayer, onCommitMinute }) => {
+  const [draftMins, setDraftMins] = useState<number | null>(null);
+  const outInjured = Boolean(p.injury && !p.injury.playable);
+  const inGLeague = Boolean(p.inGLeague);
+  const sliderDisabled = outInjured || inGLeague;
+  const energy = 100 - p.fatigue;
+  const displayMins = draftMins !== null ? draftMins : minutes;
+
+  return (
+    <div
+      title={
+        inGLeague
+          ? '该球员已下放 G-League 练级，请在「阵容」页召回一线队后再分配轮换分钟'
+          : undefined
+      }
+      className={`rounded-xl border px-3 py-2 flex items-center gap-3 ${
+        outInjured
+          ? 'bg-[#F06060]/8 border-[#F06060]/30 opacity-75'
+          : inGLeague
+            ? 'bg-[#3FD085]/6 border-[#3FD085]/25 opacity-75'
+            : 'bg-black/40 border-white/8'
+      }`}
+    >
+      <button
+        type="button"
+        onClick={() => onOpenPlayer(p.id)}
+        className="w-56 shrink-0 text-left hover:text-[var(--accent-gold-hover)] cursor-pointer min-w-0 flex items-center gap-2"
+      >
+        <PlayerAvatar
+          name={p.name}
+          englishName={p.englishName}
+          position={p.position}
+          jersey={p.jersey}
+          ovr={p.ovr}
+          accentColor={teamColor}
+          size="xs"
+        />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5">
+            <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
+              {p.name}
+            </span>
+            {p.injury && (
+              <span
+                className={`text-[9px] px-1 rounded shrink-0 ${
+                  p.injury.playable
+                    ? 'bg-[#EAB33D]/20 text-[#FDE68A]'
+                    : 'bg-[#F06060]/25 text-[#FCA5A5]'
+                }`}
+              >
+                {p.injury.playable ? '带伤' : `伤停${p.injury.gamesRemaining}场`}
+              </span>
+            )}
+            {inGLeague && (
+              <span className="text-[9px] px-1 rounded shrink-0 bg-[#3FD085]/20 text-[#6EE7A8] border border-[#3FD085]/40">
+                G-League
+              </span>
+            )}
+          </div>
+          <div className="text-[10px] text-[var(--text-muted)] flex items-center gap-2">
+            <span>
+              {p.position} · OVR {p.ovr}
+            </span>
+            <span
+              className={`inline-flex items-center gap-0.5 ${
+                energy < 55 ? 'text-[#F06060]' : 'text-[#3FD085]'
+              }`}
+            >
+              <Activity className="w-2.5 h-2.5" /> 体能{energy}%
+            </span>
+          </div>
+        </div>
+      </button>
+
+      <div className="flex-1 min-w-0">
+        <CustomSlider
+          value={sliderDisabled ? 0 : minutes}
+          min={0}
+          max={42}
+          step={1}
+          disabled={sliderDisabled}
+          onChange={setDraftMins}
+          onChangeCommit={(v) => {
+            setDraftMins(null);
+            onCommitMinute(p.id, v);
+          }}
+          ariaLabel={`${p.name} 场均出场分钟`}
+          ariaValueText={(v) =>
+            outInjured ? '伤停不可出战' : inGLeague ? 'G-League 练级中' : `${v} 分钟`
+          }
+        />
+      </div>
+
+      <div className="w-16 text-right font-display text-base font-bold text-[var(--accent-gold)] tabular-nums shrink-0">
+        {outInjured ? '伤停' : inGLeague ? 'G联盟' : `${displayMins} 分`}
+      </div>
+    </div>
+  );
+});
+
+RotationPlayerRow.displayName = 'RotationPlayerRow';

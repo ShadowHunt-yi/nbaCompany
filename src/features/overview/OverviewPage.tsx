@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   Award,
@@ -36,6 +36,13 @@ const DIRECTION_LABEL: Record<string, string> = {
   rebuild: '年轻重建期',
 };
 
+let rapierPrefetchedFromOverview = false;
+const prefetchRapierOnIntent = () => {
+  if (rapierPrefetchedFromOverview) return;
+  rapierPrefetchedFromOverview = true;
+  void import('@/engine/rapierPhysicsWorld').then((m) => m.ensureRapierReady());
+};
+
 /**
  * 次世代 2K27 总经理中枢首页（告别传统后台卡片堆砌）
  * - 顶部电影感赛事海报舞台（球队光环 + 下一场焦点对决 + 双模拟模式直启入口）
@@ -57,6 +64,13 @@ export const OverviewPage: React.FC = () => {
   const [ledgerOpen, setLedgerOpen] = useState(false);
   const [inboxExpanded, setInboxExpanded] = useState(false);
   const [inspectedCard, setInspectedCard] = useState<UnifiedPlayerCardData | null>(null);
+  const [confirmPlayoffsSim, setConfirmPlayoffsSim] = useState(false);
+
+  useEffect(() => {
+    if (!confirmPlayoffsSim) return;
+    const timer = window.setTimeout(() => setConfirmPlayoffsSim(false), 3000);
+    return () => window.clearTimeout(timer);
+  }, [confirmPlayoffsSim]);
 
   const team = league.teams[league.userTeamId];
   const eraRules = useMemo(() => getEraRulesProfile(league.seasonYear), [league.seasonYear]);
@@ -431,28 +445,69 @@ export const OverviewPage: React.FC = () => {
                   </div>
                 </div>
 
-                {/* 双比赛模拟模式按钮 */}
-                <div className="grid grid-cols-2 gap-2 pt-1">
-                  <Button
-                    variant="gold"
-                    size="md"
-                    disabled={Boolean(simProgress)}
-                    onClick={() => launchSimCast(nextGame.id)}
-                    className="rounded-xl w-full"
-                  >
-                    <Radio className="w-4 h-4" />
-                    <span>2K 虚拟播报</span>
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="md"
-                    disabled={Boolean(simProgress)}
-                    onClick={() => runQuickSim(nextGame.id)}
-                    className="rounded-xl w-full"
-                  >
-                    <Zap className="w-4 h-4 text-[var(--accent-gold)]" />
-                    <span>直接模拟本场</span>
-                  </Button>
+                {/* 双比赛模拟模式按钮 + 赛程快进操作栏 */}
+                <div className="space-y-2 pt-1">
+                  <div className="grid grid-cols-2 gap-2">
+                    <Button
+                      variant="gold"
+                      size="md"
+                      disabled={Boolean(simProgress)}
+                      onMouseEnter={prefetchRapierOnIntent}
+                      onFocus={prefetchRapierOnIntent}
+                      onClick={() => launchSimCast(nextGame.id)}
+                      className="rounded-xl w-full"
+                    >
+                      <Radio className="w-4 h-4" />
+                      <span>2K 虚拟播报</span>
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="md"
+                      disabled={Boolean(simProgress)}
+                      onClick={() => runQuickSim(nextGame.id)}
+                      className="rounded-xl w-full"
+                    >
+                      <Zap className="w-4 h-4 text-[var(--accent-gold)]" />
+                      <span>直接模拟本场</span>
+                    </Button>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-white/8">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setRoute('schedule')}
+                      className="text-[11px] px-2"
+                    >
+                      查看完整赛程 →
+                    </Button>
+                    <Button
+                      variant={confirmPlayoffsSim ? 'danger' : 'secondary'}
+                      size="sm"
+                      disabled={Boolean(simProgress)}
+                      title={
+                        confirmPlayoffsSim
+                          ? '再次点击将直接模拟剩余全部常规赛并进入季后赛（3 秒后自动取消）'
+                          : '一键模拟剩余全部常规赛并直接进入附加赛/季后赛'
+                      }
+                      onClick={() => {
+                        if (!confirmPlayoffsSim) {
+                          setConfirmPlayoffsSim(true);
+                          return;
+                        }
+                        setConfirmPlayoffsSim(false);
+                        void advanceToPlayoffs();
+                      }}
+                    >
+                      <Trophy
+                        className={`w-3.5 h-3.5 ${
+                          confirmPlayoffsSim ? 'text-[#FCA5A5]' : 'text-[var(--accent-gold)]'
+                        }`}
+                      />
+                      <span>
+                        {confirmPlayoffsSim ? '确认模拟至季后赛?' : '模拟常规赛至季后赛'}
+                      </span>
+                    </Button>
+                  </div>
                 </div>
               </div>
             ) : (
@@ -465,8 +520,26 @@ export const OverviewPage: React.FC = () => {
                       : '本阶段焦点赛程已模拟完毕，可一键快进至季后赛！'}
                 </div>
                 {league.phase === 'REGULAR_SEASON' ? (
-                  <Button variant="gold" size="sm" disabled={Boolean(simProgress)} onClick={advanceToPlayoffs}>
-                    <Trophy className="w-3.5 h-3.5" /> 一键模拟至季后赛
+                  <Button
+                    variant={confirmPlayoffsSim ? 'danger' : 'gold'}
+                    size="sm"
+                    disabled={Boolean(simProgress)}
+                    title={
+                      confirmPlayoffsSim
+                        ? '再次点击确认进入季后赛（3 秒后自动取消）'
+                        : '一键模拟剩余赛程并进入季后赛'
+                    }
+                    onClick={() => {
+                      if (!confirmPlayoffsSim) {
+                        setConfirmPlayoffsSim(true);
+                        return;
+                      }
+                      setConfirmPlayoffsSim(false);
+                      void advanceToPlayoffs();
+                    }}
+                  >
+                    <Trophy className="w-3.5 h-3.5" />
+                    <span>{confirmPlayoffsSim ? '确认进入季后赛?' : '一键模拟至季后赛'}</span>
                   </Button>
                 ) : (
                   <Button
@@ -652,17 +725,6 @@ export const OverviewPage: React.FC = () => {
                 onClick={() => setInboxExpanded((v) => !v)}
               >
                 {inboxExpanded ? '收起邮件' : `查看全部 (${league.inbox.length})`}
-              </Button>
-            )}
-            {league.phase === 'REGULAR_SEASON' && (
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={Boolean(simProgress)}
-                onClick={advanceToPlayoffs}
-              >
-                <Trophy className="w-3.5 h-3.5 text-[var(--accent-gold)]" />
-                <span>模拟常规赛至季后赛</span>
               </Button>
             )}
           </div>

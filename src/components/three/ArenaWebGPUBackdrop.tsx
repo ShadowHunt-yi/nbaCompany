@@ -17,11 +17,10 @@ interface ArenaWebGPUBackdropProps {
 
 /**
  * Bienville Capital 灵感 × NBA 2K27 球馆奢华 3D 场景
- * - 优先检测并初始化 Three.js WebGPURenderer（支持 navigator.gpu 时启用原生 WebGPU 渲染管线）
- * - 浏览器不支持 WebGPU 时无缝降级至高抗锯齿 ACESFilmic WebGL2 管线
- * - 性能守护：全屏弹窗（如 3D SimCast）/ 切后台标签页自动挂起 RAF（0% GPU 争抢）；HUD 态自动限帧 30fps + 1.5x DPR
+ * - 统一采用高抗锯齿 ACESFilmic WebGL2 渲染管线（零 WebGPU 727 KiB 运行时包体开销）
+ * - 性能与无障碍守护：全屏弹窗（如 3D SimCast）/ 切后台标签页 / prefers-reduced-motion 自动挂起 RAF（0% GPU 争抢）；HUD 态自动限帧 30fps + 1.5x DPR
  */
-export const ArenaWebGPUBackdrop: React.FC<ArenaWebGPUBackdropProps> = ({
+export const ArenaWebGPUBackdrop: React.FC<ArenaWebGPUBackdropProps> = React.memo(({
   accentHex,
   stage,
   paused = false,
@@ -227,6 +226,12 @@ export const ArenaWebGPUBackdrop: React.FC<ArenaWebGPUBackdropProps> = ({
     };
     window.addEventListener('pointermove', handlePointerMove, { passive: true });
 
+    const motionQuery =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-reduced-motion: reduce)')
+        : null;
+    let prefersReducedMotion = Boolean(motionQuery?.matches);
+
     const handleResize = () => {
       if (!container || !renderer) return;
       const w = container.clientWidth || window.innerWidth;
@@ -234,68 +239,21 @@ export const ArenaWebGPUBackdrop: React.FC<ArenaWebGPUBackdropProps> = ({
       camera.aspect = w / Math.max(1, h);
       camera.updateProjectionMatrix();
       renderer.setSize(w, h, false);
+      if (prefersReducedMotion) {
+        try {
+          renderer.render(scene, camera);
+        } catch {
+          // ignore static render failure
+        }
+      }
     };
     window.addEventListener('resize', handleResize);
 
-    // 6. 优先探测真实 WebGPU 适配器后再异步加载 WebGPURenderer（避免无 GPU 适配器时下载 745kB 模块并产生降级告警）
-    const initRenderer = async () => {
-      let mode: 'WebGPU' | 'WebGL2' = 'WebGL2';
-      let hasGpuAdapter = false;
-      if (typeof navigator !== 'undefined' && 'gpu' in navigator) {
-        try {
-          const navGpu = (navigator as unknown as { gpu?: { requestAdapter?: () => Promise<unknown> } }).gpu;
-          const adapter = navGpu?.requestAdapter ? await navGpu.requestAdapter() : null;
-          hasGpuAdapter = Boolean(adapter);
-        } catch {
-          hasGpuAdapter = false;
-        }
-      }
+    // 6. 统一使用轻量化高抗锯齿 ACESFilmic WebGL2 管线，彻底移除 727 KiB three/webgpu 冗余分支
+    const initRenderer = () => {
+      const mode: 'WebGL2' = 'WebGL2';
 
-      if (hasGpuAdapter && !disposed) {
-        type GpuRendererLike = {
-          init: () => Promise<unknown>;
-          dispose: () => void;
-          setPixelRatio: (dpr: number) => void;
-          setSize: (w: number, h: number, updateStyle?: boolean) => void;
-          render: (scene: THREE.Scene, camera: THREE.Camera) => void;
-          toneMapping: THREE.ToneMapping;
-          toneMappingExposure: number;
-          domElement: HTMLCanvasElement;
-        };
-        let gpuRenderer: GpuRendererLike | null = null;
-        try {
-          const webgpuMod = await import('three/webgpu');
-          if (disposed) return;
-          gpuRenderer = new webgpuMod.WebGPURenderer({
-            antialias: true,
-            alpha: true,
-          }) as unknown as GpuRendererLike;
-          await gpuRenderer.init();
-          if (disposed) {
-            gpuRenderer.dispose();
-            return;
-          }
-          const liveW = container.clientWidth || window.innerWidth;
-          const liveH = container.clientHeight || window.innerHeight;
-          camera.aspect = liveW / Math.max(1, liveH);
-          camera.updateProjectionMatrix();
-          gpuRenderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
-          gpuRenderer.setSize(liveW, liveH, false);
-          gpuRenderer.toneMapping = THREE.ACESFilmicToneMapping;
-          gpuRenderer.toneMappingExposure = 1.15;
-          renderer = gpuRenderer;
-          mode = 'WebGPU';
-        } catch {
-          try {
-            (gpuRenderer as GpuRendererLike | null)?.dispose();
-          } catch {
-            // ignore disposal error on failed WebGPU init
-          }
-          // 降级至 WebGL2
-        }
-      }
-
-      if (!renderer && !disposed) {
+      if (!disposed) {
         try {
           const glRenderer = new THREE.WebGLRenderer({
             antialias: true,
@@ -311,7 +269,6 @@ export const ArenaWebGPUBackdrop: React.FC<ArenaWebGPUBackdropProps> = ({
           glRenderer.toneMapping = THREE.ACESFilmicToneMapping;
           glRenderer.toneMappingExposure = 1.15;
           renderer = glRenderer;
-          mode = 'WebGL2';
         } catch {
           // 浏览器禁用 WebGL 或显卡上下文耗尽时静默降级至 CSS 渐变球馆光效，绝不抛出未捕获异常！
           return;
@@ -336,7 +293,7 @@ export const ArenaWebGPUBackdrop: React.FC<ArenaWebGPUBackdropProps> = ({
 
       const animate = (now: number) => {
         if (disposed || !renderer) return;
-        if (pausedRef.current || document.hidden) {
+        if (pausedRef.current || document.hidden || prefersReducedMotion) {
           rafId = 0;
           return;
         }
@@ -419,7 +376,16 @@ export const ArenaWebGPUBackdrop: React.FC<ArenaWebGPUBackdropProps> = ({
       };
 
       const startIfActive = () => {
-        if (disposed || !renderer || pausedRef.current || document.hidden || rafId !== 0) return;
+        if (
+          disposed ||
+          !renderer ||
+          pausedRef.current ||
+          document.hidden ||
+          prefersReducedMotion ||
+          rafId !== 0
+        ) {
+          return;
+        }
         lastFrameTs = performance.now();
         rafId = requestAnimationFrame(animate);
       };
@@ -428,15 +394,43 @@ export const ArenaWebGPUBackdrop: React.FC<ArenaWebGPUBackdropProps> = ({
       const handleVisibility = () => {
         if (!document.hidden) startIfActive();
       };
+      const handleMotionChange = (e: MediaQueryListEvent) => {
+        prefersReducedMotion = e.matches;
+        if (prefersReducedMotion) {
+          if (rafId !== 0) {
+            cancelAnimationFrame(rafId);
+            rafId = 0;
+          }
+          try {
+            renderer?.render(scene, camera);
+          } catch {
+            // ignore static render failure
+          }
+        } else {
+          startIfActive();
+        }
+      };
       document.addEventListener('visibilitychange', handleVisibility);
+      motionQuery?.addEventListener?.('change', handleMotionChange);
       cleanupVis = () => {
         document.removeEventListener('visibilitychange', handleVisibility);
+        motionQuery?.removeEventListener?.('change', handleMotionChange);
       };
 
-      startIfActive();
+      if (prefersReducedMotion) {
+        // 减弱动态效果模式下仅绘制单帧静态雕塑背景，彻底跳过持续 RAF 循环
+        camera.lookAt(sculptureGroup.position.x * 0.35, 0, 0);
+        try {
+          renderer.render(scene, camera);
+        } catch {
+          // ignore static render failure
+        }
+      } else {
+        startIfActive();
+      }
     };
 
-    void initRenderer();
+    initRenderer();
 
     return () => {
       disposed = true;
@@ -495,4 +489,6 @@ export const ArenaWebGPUBackdrop: React.FC<ArenaWebGPUBackdropProps> = ({
       )}
     </div>
   );
-};
+});
+
+ArenaWebGPUBackdrop.displayName = 'ArenaWebGPUBackdrop';

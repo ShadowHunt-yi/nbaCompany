@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Award,
   BarChart3,
@@ -32,6 +32,35 @@ const ROUND_LABELS: Record<1 | 2 | 3 | 4, string> = {
 type ScheduleViewTab = 'schedule' | 'leaders' | 'news-allstar' | 'almanac';
 type LeaderMetric = 'ppg' | 'rpg' | 'apg' | 'spg' | 'bpg' | 'ts';
 
+const VALID_SCHEDULE_TABS: ReadonlySet<string> = new Set([
+  'schedule',
+  'leaders',
+  'news-allstar',
+  'almanac',
+]);
+
+let rapierPrefetchedFromSchedule = false;
+const prefetchRapierOnIntent = () => {
+  if (rapierPrefetchedFromSchedule) return;
+  rapierPrefetchedFromSchedule = true;
+  void import('@/engine/rapierPhysicsWorld').then((m) => m.ensureRapierReady());
+};
+
+function consumeInitialScheduleTab(): ScheduleViewTab {
+  try {
+    const raw = window.sessionStorage.getItem('nba_gm_schedule_tab');
+    if (raw) {
+      window.sessionStorage.removeItem('nba_gm_schedule_tab');
+      if (VALID_SCHEDULE_TABS.has(raw)) {
+        return raw as ScheduleViewTab;
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'schedule';
+}
+
 export const SchedulePage: React.FC = () => {
   const league = useGameStore((s) => s.league);
   const launchSimCast = useGameStore((s) => s.launchSimCast);
@@ -57,10 +86,34 @@ export const SchedulePage: React.FC = () => {
     [league.schedule]
   );
 
-  const [viewTab, setViewTab] = useState<ScheduleViewTab>('schedule');
+  const [viewTab, setViewTab] = useState<ScheduleViewTab>(consumeInitialScheduleTab);
   const [leaderMetric, setLeaderMetric] = useState<LeaderMetric>('ppg');
   const [schedFilter, setSchedFilter] = useState<'upcoming' | 'final' | 'all'>('upcoming');
   const [schedLimit, setSchedLimit] = useState(14);
+  const [confirmAdvancePlayoffs, setConfirmAdvancePlayoffs] = useState(false);
+
+  // 监听顶栏 LEAGUE WIRE「全部新闻 →」深链事件，即使当前已在赛程页也能直达新闻页签
+  useEffect(() => {
+    const onTabSwitch = (e: Event) => {
+      const targetTab = (e as CustomEvent<string>).detail;
+      if (typeof targetTab === 'string' && VALID_SCHEDULE_TABS.has(targetTab)) {
+        setViewTab(targetTab as ScheduleViewTab);
+        try {
+          window.sessionStorage.removeItem('nba_gm_schedule_tab');
+        } catch {
+          // ignore
+        }
+      }
+    };
+    window.addEventListener('nba-gm:schedule-tab', onTabSwitch);
+    return () => window.removeEventListener('nba-gm:schedule-tab', onTabSwitch);
+  }, []);
+
+  useEffect(() => {
+    if (!confirmAdvancePlayoffs) return;
+    const timer = window.setTimeout(() => setConfirmAdvancePlayoffs(false), 3000);
+    return () => window.clearTimeout(timer);
+  }, [confirmAdvancePlayoffs]);
 
   const sortByWinPct = (a: (typeof league.teams)[string], b: (typeof league.teams)[string]) => {
     const pctA = a.wins / Math.max(1, a.wins + a.losses);
@@ -784,6 +837,8 @@ export const SchedulePage: React.FC = () => {
                                   variant={involvesUser ? 'gold' : 'secondary'}
                                   size="sm"
                                   disabled={isBusy}
+                                  onMouseEnter={prefetchRapierOnIntent}
+                                  onFocus={prefetchRapierOnIntent}
                                   onClick={() => launchPlayoffSimCast(s.id)}
                                   className="flex-1 text-[11px] h-7 px-2"
                                 >
@@ -853,6 +908,8 @@ export const SchedulePage: React.FC = () => {
                     variant="gold"
                     size="sm"
                     disabled={isBusy || !hasUpcomingRegular}
+                    onMouseEnter={prefetchRapierOnIntent}
+                    onFocus={prefetchRapierOnIntent}
                     onClick={() => launchSimCast()}
                   >
                     <Radio className="w-3.5 h-3.5" />
@@ -897,13 +954,29 @@ export const SchedulePage: React.FC = () => {
                     </Button>
                   )}
                   <Button
-                    variant="secondary"
+                    variant={confirmAdvancePlayoffs ? 'danger' : 'secondary'}
                     size="sm"
                     disabled={isBusy}
-                    onClick={() => void advanceToPlayoffs()}
+                    title={
+                      confirmAdvancePlayoffs
+                        ? '再次点击将直接模拟剩余全部常规赛并进入季后赛（3 秒后自动取消）'
+                        : '一键模拟剩余全部常规赛直通季后赛'
+                    }
+                    onClick={() => {
+                      if (!confirmAdvancePlayoffs) {
+                        setConfirmAdvancePlayoffs(true);
+                        return;
+                      }
+                      setConfirmAdvancePlayoffs(false);
+                      void advanceToPlayoffs();
+                    }}
                   >
-                    <Trophy className="w-3.5 h-3.5 text-[#3FD085]" />
-                    <span>直通季后赛</span>
+                    <Trophy
+                      className={`w-3.5 h-3.5 ${
+                        confirmAdvancePlayoffs ? 'text-[#FCA5A5]' : 'text-[#3FD085]'
+                      }`}
+                    />
+                    <span>{confirmAdvancePlayoffs ? '确认直通季后赛?' : '直通季后赛'}</span>
                   </Button>
                 </div>
               )}
@@ -954,6 +1027,8 @@ export const SchedulePage: React.FC = () => {
                                   size="sm"
                                   disabled={blocked}
                                   title={tip}
+                                  onMouseEnter={prefetchRapierOnIntent}
+                                  onFocus={prefetchRapierOnIntent}
                                   onClick={() => launchSimCast(g.id)}
                                 >
                                   <Radio className="w-3 h-3" />

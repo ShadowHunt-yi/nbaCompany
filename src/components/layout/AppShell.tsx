@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React from 'react';
 import {
   ArrowLeftRight,
   BookOpen,
@@ -40,13 +40,78 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'glossary', label: '术语表', icon: BookOpen },
 ];
 
+let rapierPrefetchedFromShell = false;
+const prefetchRapierOnIntent = () => {
+  if (rapierPrefetchedFromShell) return;
+  rapierPrefetchedFromShell = true;
+  void import('@/engine/rapierPhysicsWorld').then((m) => m.ensureRapierReady());
+};
+
 /**
  * 次世代 NBA 2K27 游戏 HUD 壳层（告别老气后台侧边栏）
- * - 顶部全宽透玻璃电视转播态 HUD（球队徽章 + 战绩 + 薪资红线 + 双模式切换器 + 2K 虚拟播报 / 直接模拟双入口）
+ * - 顶部全宽透玻璃电视转播态 HUD（球队徽章 + 战绩 + 薪资红线 + 双模式切换器 + 阶段自适应主 CTA）
  * - 左侧 76px 悬浮发光游戏 Dock（保留全部 7 项导航，为 1280×720 交易页释放 108px 额外横向视野）
  */
 export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const league = useGameStore((s) => s.league);
+  const scenarioLabel = useGameStore((s) => s.league.scenarioMeta?.label);
+  const seasonYear = useGameStore((s) => s.league.seasonYear);
+  const currentDate = useGameStore((s) => s.league.currentDate);
+  const phase = useGameStore((s) => s.league.phase);
+  const userTeamId = useGameStore((s) => s.league.userTeamId);
+  const userTeamAbbr = useGameStore((s) => s.league.teams[s.league.userTeamId]?.abbr ?? '');
+  const userTeamCity = useGameStore((s) => s.league.teams[s.league.userTeamId]?.city ?? '');
+  const userTeamName = useGameStore((s) => s.league.teams[s.league.userTeamId]?.name ?? '');
+  const userTeamPrimaryColor = useGameStore(
+    (s) => s.league.teams[s.league.userTeamId]?.colors.primary ?? '#D4AF37'
+  );
+  const userTeamSoftTint = useGameStore(
+    (s) => s.league.teams[s.league.userTeamId]?.colors.softTint ?? 'rgba(212,175,55,0.12)'
+  );
+  const userTeamWins = useGameStore((s) => s.league.teams[s.league.userTeamId]?.wins ?? 0);
+  const userTeamLosses = useGameStore((s) => s.league.teams[s.league.userTeamId]?.losses ?? 0);
+  const userTeamGmTrust = useGameStore((s) => s.league.teams[s.league.userTeamId]?.gmTrust ?? 50);
+  const userTeamChemistry = useGameStore(
+    (s) => s.league.teams[s.league.userTeamId]?.chemistry ?? 75
+  );
+  const payroll = useGameStore((s) => getTeamPayroll(s.league.userTeamId, s.league));
+  const capTier = useGameStore((s) =>
+    getCapTier(getTeamPayroll(s.league.userTeamId, s.league), s.league.capRules)
+  );
+  const hasUpcomingRegular = useGameStore(
+    (s) =>
+      s.league.phase === 'REGULAR_SEASON' &&
+      s.league.schedule.some((g) => g.status === 'upcoming')
+  );
+  const nextPlayoffSeriesId = useGameStore((s) => {
+    if (s.league.phase !== 'PLAYOFFS' || !s.league.playoffs || s.league.playoffs.championId) {
+      return null;
+    }
+    const curRound = s.league.playoffs.currentRound;
+    const unfinished = s.league.playoffs.series.filter(
+      (sr) => sr.round === curRound && !sr.winnerId
+    );
+    const userSeries = unfinished.find(
+      (sr) => sr.higherSeedId === s.league.userTeamId || sr.lowerSeedId === s.league.userTeamId
+    );
+    return (userSeries ?? unfinished[0])?.id ?? null;
+  });
+  const nextPlayoffGameNo = useGameStore((s) => {
+    if (s.league.phase !== 'PLAYOFFS' || !s.league.playoffs || s.league.playoffs.championId) {
+      return 0;
+    }
+    const curRound = s.league.playoffs.currentRound;
+    const unfinished = s.league.playoffs.series.filter(
+      (sr) => sr.round === curRound && !sr.winnerId
+    );
+    const target =
+      unfinished.find(
+        (sr) => sr.higherSeedId === s.league.userTeamId || sr.lowerSeedId === s.league.userTeamId
+      ) ?? unfinished[0];
+    return target ? target.higherWins + target.lowerWins + 1 : 0;
+  });
+  const newsCount = useGameStore((s) => s.league.leagueNews.length);
+  const latestNewsHeadline = useGameStore((s) => s.league.leagueNews[0]?.headline ?? '');
+
   const mode = useGameStore((s) => s.mode);
   const activeRoute = useGameStore((s) => s.activeRoute);
   const lastNotice = useGameStore((s) => s.lastNotice);
@@ -61,18 +126,24 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   const clearNotice = useGameStore((s) => s.clearNotice);
   const launchSimCast = useGameStore((s) => s.launchSimCast);
   const runQuickSim = useGameStore((s) => s.runQuickSim);
+  const launchPlayoffSimCast = useGameStore((s) => s.launchPlayoffSimCast);
+  const quickSimPlayoffGame = useGameStore((s) => s.quickSimPlayoffGame);
   const setSaveModalOpen = useGameStore((s) => s.setSaveModalOpen);
   const setCommandPaletteOpen = useGameStore((s) => s.setCommandPaletteOpen);
   const toggleSoundMute = useGameStore((s) => s.toggleSoundMute);
 
-  const userTeam = league.teams[league.userTeamId];
-  const payroll = useMemo(() => getTeamPayroll(league.userTeamId, league), [league]);
-  const capTier = getCapTier(payroll, league.capRules);
   const capTierInfo = getCapTierLabel(capTier);
-  const canSimRegularGame =
-    league.phase === 'REGULAR_SEASON' &&
-    !simProgress &&
-    league.schedule.some((g) => g.status === 'upcoming');
+  const canSimRegularGame = phase === 'REGULAR_SEASON' && !simProgress && hasUpcomingRegular;
+
+  const handleOpenAllNews = () => {
+    try {
+      window.sessionStorage.setItem('nba_gm_schedule_tab', 'news-allstar');
+    } catch {
+      // ignore storage quota / privacy errors
+    }
+    setRoute('schedule');
+    window.dispatchEvent(new CustomEvent('nba-gm:schedule-tab', { detail: 'news-allstar' }));
+  };
 
   return (
     <div className="relative z-10 h-screen w-screen overflow-hidden flex flex-col text-[var(--text-primary)]">
@@ -97,37 +168,35 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           >
             <Compass className="w-3.5 h-3.5" />
             <span className="font-display font-bold tracking-wider hidden xl:inline">
-              {league.scenarioMeta?.label
-                ? league.scenarioMeta.label.slice(0, 12)
-                : `DYNASTY ${String(league.seasonYear).slice(-2)}`}
+              {scenarioLabel ? scenarioLabel.slice(0, 12) : `DYNASTY ${String(seasonYear).slice(-2)}`}
             </span>
           </button>
 
           {/* 当前执教豪门身份铭牌（锁定当前存档所属球队，杜绝顶栏自由切队白送球星/绕过解雇后门！） */}
           <button
             type="button"
-            onClick={() => openTeam(userTeam.id)}
+            onClick={() => openTeam(userTeamId)}
             title="点击查看本队队史档案与实时战力（如需执教其他球队请返回主菜单开启新王朝）"
             className="h-8 px-2.5 rounded-lg bg-black/50 hover:bg-white/[0.08] border border-white/12 flex items-center gap-2 text-xs cursor-pointer transition-colors shrink-0"
           >
             <TeamLogo
-              abbr={userTeam.abbr}
-              name={`${userTeam.city}${userTeam.name}`}
-              primaryColor={userTeam.colors.primary}
+              abbr={userTeamAbbr}
+              name={`${userTeamCity}${userTeamName}`}
+              primaryColor={userTeamPrimaryColor}
               size="sm"
             />
             <span className="font-display font-bold text-sm text-[var(--text-primary)] whitespace-nowrap">
-              {userTeam.city}
-              {userTeam.name}
+              {userTeamCity}
+              {userTeamName}
             </span>
           </button>
 
           <div className="hidden md:flex items-center gap-1.5 text-xs shrink-0">
             <span className="px-2 py-1 rounded-md bg-black/45 border border-white/10 font-display text-sm font-bold tabular-nums text-[var(--text-primary)]">
-              {userTeam.wins}胜 - {userTeam.losses}负
+              {userTeamWins}胜 - {userTeamLosses}负
             </span>
             <span className="hidden xl:inline-flex px-2 py-1 rounded-md bg-black/45 border border-white/10 text-[11px] font-mono-code text-[var(--text-secondary)] tabular-nums">
-              {league.currentDate}
+              {currentDate}
             </span>
           </div>
         </div>
@@ -186,29 +255,105 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           </button>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            <Button
-              variant="gold"
-              size="sm"
-              data-testid="launch-simcast-btn"
-              disabled={!canSimRegularGame}
-              onClick={() => launchSimCast()}
-              title={canSimRegularGame ? '启动下一场 2K 虚拟播报' : '当前不在常规赛或赛程已收官'}
-              className="rounded-lg shadow-[0_0_20px_rgba(212,175,55,0.22)]"
-            >
-              <Radio className="w-3.5 h-3.5" />
-              <span>2K 虚拟播报</span>
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={!canSimRegularGame}
-              onClick={() => runQuickSim()}
-              className="rounded-lg bg-white/[0.06]"
-              title={canSimRegularGame ? '直接模拟下一场比赛' : '当前不在常规赛或赛程已收官'}
-            >
-              <Zap className="w-3.5 h-3.5 text-[var(--accent-gold)]" />
-              <span className="hidden sm:inline">直接模拟</span>
-            </Button>
+            {phase === 'PLAYOFFS' ? (
+              nextPlayoffSeriesId ? (
+                <>
+                  <Button
+                    variant="gold"
+                    size="sm"
+                    data-testid="launch-simcast-btn"
+                    disabled={Boolean(simProgress)}
+                    onMouseEnter={prefetchRapierOnIntent}
+                    onFocus={prefetchRapierOnIntent}
+                    onClick={() => launchPlayoffSimCast(nextPlayoffSeriesId)}
+                    title={`启动季后赛 G${nextPlayoffGameNo} 2K 虚拟播报`}
+                    className="rounded-lg shadow-[0_0_20px_rgba(212,175,55,0.22)]"
+                  >
+                    <Radio className="w-3.5 h-3.5" />
+                    <span>季后赛播报 G{nextPlayoffGameNo}</span>
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={Boolean(simProgress)}
+                    onClick={() => quickSimPlayoffGame(nextPlayoffSeriesId)}
+                    className="rounded-lg bg-white/[0.06]"
+                    title={`直接模拟季后赛 G${nextPlayoffGameNo}`}
+                  >
+                    <Zap className="w-3.5 h-3.5 text-[var(--accent-gold)]" />
+                    <span className="hidden sm:inline">直模 G{nextPlayoffGameNo}</span>
+                  </Button>
+                </>
+              ) : (
+                <Button
+                  variant="gold"
+                  size="sm"
+                  data-testid="launch-simcast-btn"
+                  onClick={() => setRoute('schedule')}
+                  title="查看季后赛对阵树与赛果"
+                  className="rounded-lg shadow-[0_0_20px_rgba(212,175,55,0.22)]"
+                >
+                  <Trophy className="w-3.5 h-3.5" />
+                  <span>季后赛对阵</span>
+                </Button>
+              )
+            ) : phase === 'NBA_DRAFT' ? (
+              <Button
+                variant="gold"
+                size="sm"
+                data-testid="launch-simcast-btn"
+                onClick={() => setRoute('draft')}
+                title="前往 60 顺位选秀大会与休赛期运营中心"
+                className="rounded-lg shadow-[0_0_20px_rgba(212,175,55,0.22)]"
+              >
+                <Trophy className="w-3.5 h-3.5" />
+                <span>进入选秀大厅</span>
+              </Button>
+            ) : phase !== 'REGULAR_SEASON' ? (
+              <Button
+                variant="gold"
+                size="sm"
+                data-testid="launch-simcast-btn"
+                onClick={() =>
+                  setRoute(phase === 'PLAY_IN' || phase === 'SEASON_REVIEW' ? 'schedule' : 'draft')
+                }
+                title="前往当前阶段运营中心"
+                className="rounded-lg shadow-[0_0_20px_rgba(212,175,55,0.22)]"
+              >
+                <Trophy className="w-3.5 h-3.5" />
+                <span>
+                  {phase === 'PLAY_IN' || phase === 'SEASON_REVIEW' ? '前往赛程中心' : '前往休赛期'}
+                </span>
+              </Button>
+            ) : (
+              <>
+                <Button
+                  variant="gold"
+                  size="sm"
+                  data-testid="launch-simcast-btn"
+                  disabled={!canSimRegularGame}
+                  onMouseEnter={prefetchRapierOnIntent}
+                  onFocus={prefetchRapierOnIntent}
+                  onClick={() => launchSimCast()}
+                  title={canSimRegularGame ? '启动下一场 2K 虚拟播报' : '常规赛赛程已收官'}
+                  className="rounded-lg shadow-[0_0_20px_rgba(212,175,55,0.22)]"
+                >
+                  <Radio className="w-3.5 h-3.5" />
+                  <span>2K 虚拟播报</span>
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={!canSimRegularGame}
+                  onClick={() => runQuickSim()}
+                  className="rounded-lg bg-white/[0.06]"
+                  title={canSimRegularGame ? '直接模拟下一场比赛' : '常规赛赛程已收官'}
+                >
+                  <Zap className="w-3.5 h-3.5 text-[var(--accent-gold)]" />
+                  <span className="hidden sm:inline">直接模拟</span>
+                </Button>
+              </>
+            )}
           </div>
         </div>
       </header>
@@ -237,8 +382,8 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                   style={
                     active
                       ? {
-                          background: `linear-gradient(180deg, ${userTeam.colors.softTint} 0%, rgba(212,175,55,0.12) 100%)`,
-                          boxShadow: `inset 0 0 0 1px ${userTeam.colors.primary}66`,
+                          background: `linear-gradient(180deg, ${userTeamSoftTint} 0%, rgba(212,175,55,0.12) 100%)`,
+                          boxShadow: `inset 0 0 0 1px ${userTeamPrimaryColor}66`,
                         }
                       : undefined
                   }
@@ -265,13 +410,13 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             <div className="text-center" title="GM 信任">
               <div className="text-[9px] text-[var(--text-muted)]">信任</div>
               <div className="text-sm font-bold text-[var(--accent-gold)] leading-tight">
-                {userTeam.gmTrust}
+                {userTeamGmTrust}
               </div>
             </div>
             <div className="text-center" title="球队化学反应">
               <div className="text-[9px] text-[var(--text-muted)]">化学</div>
               <div className="text-sm font-bold text-[var(--status-success)] leading-tight">
-                {userTeam.chemistry}
+                {userTeamChemistry}
               </div>
             </div>
           </div>
@@ -302,7 +447,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             </div>
           )}
 
-          {league.leagueNews.length > 0 && (
+          {newsCount > 0 && (
             <div className="mx-4 mt-2.5 px-3 py-1.5 rounded-lg bg-[#0A0F1B]/80 border border-white/10 flex items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)]">
               <div className="flex items-center gap-2 min-w-0">
                 <Newspaper className="w-3.5 h-3.5 text-[var(--accent-gold)] shrink-0" />
@@ -310,15 +455,15 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                   LEAGUE WIRE
                 </span>
                 <span className="text-[var(--text-primary)] font-medium truncate">
-                  {league.leagueNews[0].headline}
+                  {latestNewsHeadline}
                 </span>
               </div>
               <button
                 type="button"
-                onClick={() => setRoute('schedule')}
+                onClick={handleOpenAllNews}
                 className="text-[10px] text-[var(--accent-gold-hover)] hover:underline shrink-0 cursor-pointer"
               >
-                全部新闻 ({league.leagueNews.length}) →
+                全部新闻 ({newsCount}) →
               </button>
             </div>
           )}

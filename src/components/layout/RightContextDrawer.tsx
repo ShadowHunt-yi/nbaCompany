@@ -66,7 +66,6 @@ export const RightContextDrawer: React.FC = () => {
   const closeDrawer = useGameStore((s) => s.closeDrawer);
   const openTerm = useGameStore((s) => s.openTerm);
   const openPlayer = useGameStore((s) => s.openPlayer);
-  const league = useGameStore((s) => s.league);
   const mode = useGameStore((s) => s.mode);
   const hasCompletedOnboarding = useGameStore((s) => s.hasCompletedOnboarding);
   const anyModalOpen = useGameStore(
@@ -79,13 +78,6 @@ export const RightContextDrawer: React.FC = () => {
 
   const current = drawerStack[drawerStack.length - 1];
   const previous = drawerStack.length > 1 ? drawerStack[drawerStack.length - 2] : null;
-
-  // 若当前抽屉展示的球员刚被裁员/退役/离队删除，自动安全回退抽屉栈，杜绝空白失效面板
-  useEffect(() => {
-    if (current?.type === 'player' && !league.players[current.playerId]) {
-      popDrawer();
-    }
-  }, [current, league.players, popDrawer]);
 
   useEffect(() => {
     if (!current) return;
@@ -171,8 +163,8 @@ export const RightContextDrawer: React.FC = () => {
           <PlayerPanelContent
             key={current.playerId}
             playerId={current.playerId}
-            league={league}
             onSelectTeammate={openPlayer}
+            onMissing={popDrawer}
           />
         )}
 
@@ -181,7 +173,7 @@ export const RightContextDrawer: React.FC = () => {
         )}
 
         {current.type === 'team' && (
-          <TeamPanelContent teamId={current.teamId} league={league} onSelectPlayer={openPlayer} />
+          <TeamPanelContent teamId={current.teamId} onSelectPlayer={openPlayer} />
         )}
       </div>
     </aside>
@@ -193,7 +185,7 @@ const GlossaryPanelContent: React.FC<{
   termId: string;
   currentMode: 'simple' | 'pro';
   onSelectTerm: (id: string) => void;
-}> = ({ termId, currentMode, onSelectTerm }) => {
+}> = React.memo(({ termId, currentMode, onSelectTerm }) => {
   const entry = getGlossaryEntry(termId);
   if (!entry) {
     return <p className="text-sm text-[var(--text-secondary)]">未找到对应术语词条：{termId}</p>;
@@ -291,7 +283,7 @@ const GlossaryPanelContent: React.FC<{
       )}
     </div>
   );
-};
+});
 
 /* ================= 2. NBA 2K27 富立体球员档案卡 ================= */
 const BADGE_TIER_STYLE: Record<BadgeTier, { label: string; badgeCls: string }> = {
@@ -323,14 +315,22 @@ const TIER_LADDER_ORDER: BadgeTier[] = ['bronze', 'silver', 'gold', 'hof', 'lege
 
 const PlayerPanelContent: React.FC<{
   playerId: string;
-  league: ReturnType<typeof useGameStore.getState>['league'];
   onSelectTeammate: (id: string) => void;
-}> = ({ playerId, league, onSelectTeammate }) => {
+  onMissing: () => void;
+}> = ({ playerId, onSelectTeammate, onMissing }) => {
+  const league = useGameStore((s) => s.league);
   const [subTab, setSubTab] = useState<'overview' | 'badges' | 'fit' | 'era'>('overview');
   const [badgeCatFilter, setBadgeCatFilter] = useState<'all' | BadgeCategory>('all');
   const [selectedBadgeId, setSelectedBadgeId] = useState<string | null>(null);
   const [bioMeta, setBioMeta] = useState<PlayerBioMeta | null>(null);
   const player = league.players[playerId];
+
+  // 若当前抽屉展示的球员刚被裁员/退役/离队删除，自动安全回退抽屉栈，杜绝空白失效面板
+  useEffect(() => {
+    if (!player) {
+      onMissing();
+    }
+  }, [player, onMissing]);
 
   useEffect(() => {
     let active = true;
@@ -958,7 +958,7 @@ const PlayerPanelContent: React.FC<{
     </div>
   );
 };
-const LegendPanelContent: React.FC<{ legendId: string }> = ({ legendId }) => {
+const LegendPanelContent: React.FC<{ legendId: string }> = React.memo(({ legendId }) => {
   const legend = HISTORICAL_PLAYERS.find((l) => l.id === legendId);
   if (!legend) return <p className="text-sm text-[var(--text-secondary)]">未找到名宿档案</p>;
   const legendCardData = buildCardDataFromLegend(legend);
@@ -1037,14 +1037,14 @@ const LegendPanelContent: React.FC<{ legendId: string }> = ({ legendId }) => {
       </div>
     </div>
   );
-};
+});
 
 /* ================= 4. 球队概况视图 ================= */
 const TeamPanelContent: React.FC<{
   teamId: string;
-  league: ReturnType<typeof useGameStore.getState>['league'];
   onSelectPlayer: (id: string) => void;
-}> = ({ teamId, league, onSelectPlayer }) => {
+}> = ({ teamId, onSelectPlayer }) => {
+  const league = useGameStore((s) => s.league);
   const team = league.teams[teamId];
   if (!team) return null;
   const payroll = getTeamPayroll(teamId, league);

@@ -902,22 +902,16 @@ export const TradePage: React.FC = () => {
 
                     <div className="grid grid-cols-2 gap-2.5 pt-1">
                       <div className="rounded-md bg-[var(--bg-panel)] border border-[var(--border-subtle)] px-2.5 py-1.5">
-                        <div className="flex items-center justify-between text-[11px] mb-1">
-                          <span className="text-[var(--text-secondary)]">送出现金</span>
-                          <span className="font-mono-code text-[var(--text-primary)] tabular-nums">
-                            {formatMoney(slot.cashOut)}
-                          </span>
-                        </div>
-                        <CustomSlider
-                          value={slot.cashOut}
-                          min={0}
-                          max={Math.max(0, team.cashAvailable)}
+                        <TeamCashSlider
+                          teamId={team.id}
+                          teamName={team.name}
+                          cashOut={slot.cashOut}
+                          maxCash={Math.max(0, team.cashAvailable)}
                           step={Math.max(
                             50_000,
                             Math.round(league.capRules.maxCashPerSeason / 15 / 10_000) * 10_000
                           )}
-                          onChange={(v) => setTeamCashOut(team.id, v)}
-                          ariaLabel={`${team.name}送出现金`}
+                          onCommit={setTeamCashOut}
                         />
                         {tradeDraft.teams.length >= 3 && slot.cashOut > 0 && (() => {
                           const otherSlots = tradeDraft.teams.filter((ot) => ot.teamId !== team.id);
@@ -1197,6 +1191,45 @@ export const TradePage: React.FC = () => {
     </div>
   );
 };
+
+/* ================= 现金滑块（本地草稿态，松手提交防每帧全库重算） ================= */
+const TeamCashSlider: React.FC<{
+  teamId: string;
+  teamName: string;
+  cashOut: number;
+  maxCash: number;
+  step: number;
+  onCommit: (teamId: string, cash: number) => void;
+}> = React.memo(({ teamId, teamName, cashOut, maxCash, step, onCommit }) => {
+  const [draftCash, setDraftCash] = useState<number | null>(null);
+  const displayCash = draftCash !== null ? draftCash : cashOut;
+
+  return (
+    <>
+      <div className="flex items-center justify-between text-[11px] mb-1">
+        <span className="text-[var(--text-secondary)]">送出现金</span>
+        <span className="font-mono-code text-[var(--text-primary)] tabular-nums">
+          {formatMoney(displayCash)}
+        </span>
+      </div>
+      <CustomSlider
+        value={cashOut}
+        min={0}
+        max={maxCash}
+        step={step}
+        onChange={setDraftCash}
+        onChangeCommit={(v) => {
+          setDraftCash(null);
+          onCommit(teamId, v);
+        }}
+        ariaLabel={`${teamName}送出现金`}
+        ariaValueText={(v) => formatMoney(v)}
+      />
+    </>
+  );
+});
+
+TeamCashSlider.displayName = 'TeamCashSlider';
 
 /* ================= 双模式共用球员筹码卡片 ================= */
 const TradePlayerRow: React.FC<{

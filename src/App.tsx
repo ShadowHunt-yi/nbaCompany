@@ -61,12 +61,20 @@ const RouteLoadingFallback: React.FC = () => (
 );
 
 export const App: React.FC = () => {
-  const league = useGameStore((s) => s.league);
+  const userTeamPrimaryColor = useGameStore(
+    (s) => s.league.teams[s.league.userTeamId]?.colors.primary ?? '#D4AF37'
+  );
   const activeRoute = useGameStore((s) => s.activeRoute);
   const hasCompletedOnboarding = useGameStore((s) => s.hasCompletedOnboarding);
   const activeSimCastGameId = useGameStore((s) => s.activeSimCastGameId);
   const activePlayoffSimCastSeriesId = useGameStore((s) => s.activePlayoffSimCastSeriesId);
   const quickSimResult = useGameStore((s) => s.quickSimResult);
+  const hasMoreUpcoming = useGameStore(
+    (s) =>
+      Boolean(s.quickSimResult) &&
+      s.league.phase === 'REGULAR_SEASON' &&
+      s.league.schedule.some((g) => g.status === 'upcoming')
+  );
   const saveModalOpen = useGameStore((s) => s.saveModalOpen);
   const commandPaletteOpen = useGameStore((s) => s.commandPaletteOpen);
   const hasDrawerOpen = useGameStore((s) => s.drawerStack.length > 0);
@@ -89,18 +97,8 @@ export const App: React.FC = () => {
       setPreviewAccentHex('#D4AF37');
       return;
     }
-    const teamColor = league.teams[league.userTeamId]?.colors.primary;
-    if (teamColor) setPreviewAccentHex(teamColor);
-  }, [hasCompletedOnboarding, league.userTeamId, league.teams]);
-
-  // 进入主控台后空闲预热 Rapier3D WASM（绝不阻塞冷启动开场 TTI，点开 2K 虚拟播报即刻零等待！）
-  useEffect(() => {
-    if (!hasCompletedOnboarding) return;
-    const timer = window.setTimeout(() => {
-      void import('@/engine/rapierPhysicsWorld').then((m) => m.ensureRapierReady());
-    }, 300);
-    return () => window.clearTimeout(timer);
-  }, [hasCompletedOnboarding]);
+    setPreviewAccentHex(userTeamPrimaryColor);
+  }, [hasCompletedOnboarding, userTeamPrimaryColor]);
 
   // 全局 Cmd/Ctrl + K 呼出全库速查面板（冷启动未建档前或全屏球员卡赏析模态开启时拦截）
   useEffect(() => {
@@ -152,13 +150,10 @@ export const App: React.FC = () => {
   const pauseBackdrop = Boolean(
     activeSimCastGameId || activePlayoffSimCastSeriesId || quickSimResult || saveModalOpen
   );
-  const hasMoreUpcoming =
-    league.phase === 'REGULAR_SEASON' &&
-    league.schedule.some((g) => g.status === 'upcoming');
 
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-[var(--bg-deep)]">
-      {/* 持久化 WebGPU / Three.js 3D 球馆雕塑级画布（懒加载不阻塞首屏，进入全屏 SimCast/弹窗时自动挂起 0% GPU 占用） */}
+      {/* 持久化 WebGL2 / Three.js 3D 球馆雕塑级画布（懒加载不阻塞首屏，进入全屏 SimCast/弹窗时自动挂起 0% GPU 占用） */}
       <Suspense fallback={null}>
         <ArenaWebGPUBackdrop
           accentHex={previewAccentHex}

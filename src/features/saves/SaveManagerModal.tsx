@@ -33,8 +33,15 @@ export const SaveManagerModal: React.FC = () => {
   const [slots, setSlots] = useState<SaveSlotMeta[]>([]);
   const [slotName, setSlotName] = useState('');
   const [importError, setImportError] = useState<string | null>(null);
+  const [pendingConfirmKey, setPendingConfirmKey] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const mountedRef = useRef(true);
+
+  useEffect(() => {
+    if (!pendingConfirmKey) return;
+    const timer = window.setTimeout(() => setPendingConfirmKey(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [pendingConfirmKey]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -63,6 +70,7 @@ export const SaveManagerModal: React.FC = () => {
       `${team?.name ?? ''} ${latestLeague.capRules.seasonLabel} (${team?.wins ?? 0}-${team?.losses ?? 0})`
     );
     setImportError(null);
+    setPendingConfirmKey(null);
     void refreshSlots();
   }, [open]);
 
@@ -148,9 +156,17 @@ export const SaveManagerModal: React.FC = () => {
       }}
       className="fixed inset-0 z-50 bg-[#04060A]/80 backdrop-blur-md flex items-center justify-center p-4"
     >
-      <div className="w-full max-w-[640px] max-h-[92vh] flex flex-col gm-elevated border border-[var(--border-gold)]/50 overflow-hidden">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="save-manager-modal-title"
+        className="w-full max-w-[640px] max-h-[92vh] flex flex-col gm-elevated border border-[var(--border-gold)]/50 overflow-hidden"
+      >
         <div className="px-5 py-3.5 shrink-0 bg-[#090C14] border-b border-white/10 flex items-center justify-between">
-          <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+          <div
+            id="save-manager-modal-title"
+            className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]"
+          >
             <HardDrive className="w-4 h-4 text-[var(--accent-gold)]" />
             <span>王朝存档管理（IndexedDB 本地持久化 + JSON 备份）</span>
           </div>
@@ -253,17 +269,36 @@ export const SaveManagerModal: React.FC = () => {
                   </div>
 
                   <div className="flex items-center gap-1.5 shrink-0">
-                    {hasCompletedOnboarding && !slot.isAutoSave && (
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        onClick={() => void handleOverwriteSlot(slot)}
-                        title="用当前最新进度覆盖该档位"
-                      >
-                        <Save className="w-3.5 h-3.5 text-[#6EE7A8]" />
-                        <span>覆盖</span>
-                      </Button>
-                    )}
+                    {hasCompletedOnboarding && !slot.isAutoSave && (() => {
+                      const owKey = `overwrite:${slot.slotId}`;
+                      const confirmingOw = pendingConfirmKey === owKey;
+                      return (
+                        <Button
+                          variant={confirmingOw ? 'danger' : 'secondary'}
+                          size="sm"
+                          onClick={() => {
+                            if (!confirmingOw) {
+                              setPendingConfirmKey(owKey);
+                              return;
+                            }
+                            setPendingConfirmKey(null);
+                            void handleOverwriteSlot(slot);
+                          }}
+                          title={
+                            confirmingOw
+                              ? '再次点击确认用当前进度覆盖该存档（3 秒后自动取消）'
+                              : '用当前最新进度覆盖该档位'
+                          }
+                        >
+                          <Save
+                            className={`w-3.5 h-3.5 ${
+                              confirmingOw ? 'text-[#FCA5A5]' : 'text-[#6EE7A8]'
+                            }`}
+                          />
+                          <span>{confirmingOw ? '确认覆盖?' : '覆盖'}</span>
+                        </Button>
+                      );
+                    })()}
                     <Button
                       variant="secondary"
                       size="sm"
@@ -272,16 +307,33 @@ export const SaveManagerModal: React.FC = () => {
                       <FolderOpen className="w-3.5 h-3.5 text-[var(--accent-gold)]" />
                       <span>读档</span>
                     </Button>
-                    {!slot.isAutoSave && (
-                      <button
-                        type="button"
-                        onClick={() => void handleDelete(slot.slotId)}
-                        aria-label="删除存档"
-                        className="w-7 h-7 rounded-md inline-flex items-center justify-center text-[var(--text-muted)] hover:text-[#F06060] hover:bg-[#F06060]/10 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
+                    {!slot.isAutoSave && (() => {
+                      const delKey = `delete:${slot.slotId}`;
+                      const confirmingDel = pendingConfirmKey === delKey;
+                      return confirmingDel ? (
+                        <Button
+                          variant="danger"
+                          size="sm"
+                          onClick={() => {
+                            setPendingConfirmKey(null);
+                            void handleDelete(slot.slotId);
+                          }}
+                          title="再次点击永久删除该存档（3 秒后自动取消）"
+                        >
+                          <span>确认删除?</span>
+                        </Button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setPendingConfirmKey(delKey)}
+                          aria-label="删除存档"
+                          title="删除该存档槽位"
+                          className="w-7 h-7 rounded-md inline-flex items-center justify-center text-[var(--text-muted)] hover:text-[#F06060] hover:bg-[#F06060]/10 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      );
+                    })()}
                   </div>
                 </div>
               ))

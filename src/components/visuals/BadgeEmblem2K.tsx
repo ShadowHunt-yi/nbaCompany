@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useId } from 'react';
 import type { BadgeCategory, BadgeTier } from '@/domain';
 import { resolveCanonicalBadgeId } from '@/data/cbaConstants';
 
@@ -442,7 +442,8 @@ export const BadgeEmblem2K: React.FC<BadgeEmblem2KProps> = React.memo(
     const px = SIZE_PX[size];
     const vis = TIER_VISUAL[tier];
     const catColor = CAT_UNDERGLOW[category] ?? '#D4AF37';
-    const uid = `b2k-${badgeId}-${tier}-${size}`;
+    const rawId = useId();
+    const uid = `b2k-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
 
     return (
       <div

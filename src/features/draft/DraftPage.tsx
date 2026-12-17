@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeftRight,
   Binoculars,
@@ -80,6 +80,13 @@ export const DraftPage: React.FC = () => {
     cardData: UnifiedPlayerCardData;
   } | null>(null);
   const [inspectedCard, setInspectedCard] = useState<UnifiedPlayerCardData | null>(null);
+  const [confirmActionKey, setConfirmActionKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!confirmActionKey) return;
+    const timer = window.setTimeout(() => setConfirmActionKey(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [confirmActionKey]);
 
   const team = league.teams[league.userTeamId];
   const payroll = useMemo(() => getTeamPayroll(team.id, league), [team.id, league]);
@@ -324,15 +331,36 @@ export const DraftPage: React.FC = () => {
                             <span className="text-[11px] text-[#6EE7A8] truncate">
                               {pickedLog.prospectName} ({pickedLog.ovr})
                             </span>
-                          ) : !isUserSlot ? (
-                            <button
-                              type="button"
-                              onClick={() => draftRoomTradePick(idx)}
-                              className="text-[10px] px-2 py-0.5 rounded bg-white/[0.07] hover:bg-[var(--accent-gold-soft)] border border-white/15 hover:border-[var(--border-gold)] text-[var(--text-secondary)] hover:text-[var(--accent-gold-hover)] inline-flex items-center gap-1 cursor-pointer shrink-0"
-                            >
-                              <ArrowLeftRight className="w-2.5 h-2.5" /> 交易签位
-                            </button>
-                          ) : (
+                          ) : !isUserSlot ? (() => {
+                            const tradeKey = `trade-pick:${idx}`;
+                            const isConfirming = confirmActionKey === tradeKey;
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (!isConfirming) {
+                                    setConfirmActionKey(tradeKey);
+                                    return;
+                                  }
+                                  setConfirmActionKey(null);
+                                  draftRoomTradePick(idx);
+                                }}
+                                title={
+                                  isConfirming
+                                    ? `再次点击确认发起第 #${idx + 1} 顺位选秀夜交易（3 秒后自动取消）`
+                                    : `向 ${t?.name ?? ''} 发起选秀夜向上/向下跳签交易`
+                                }
+                                className={`text-[10px] px-2 py-0.5 rounded border inline-flex items-center gap-1 cursor-pointer shrink-0 transition-colors ${
+                                  isConfirming
+                                    ? 'bg-[#EB5E5E] border-[#FCA5A5] text-white font-semibold'
+                                    : 'bg-white/[0.07] hover:bg-[var(--accent-gold-soft)] border-white/15 hover:border-[var(--border-gold)] text-[var(--text-secondary)] hover:text-[var(--accent-gold-hover)]'
+                                }`}
+                              >
+                                <ArrowLeftRight className="w-2.5 h-2.5" />
+                                {isConfirming ? `确认交易 #${idx + 1}?` : '交易签位'}
+                              </button>
+                            );
+                          })() : (
                             <span className="text-[10px] text-[var(--accent-gold-hover)]">本队签位</span>
                           )}
                         </div>
@@ -576,15 +604,31 @@ export const DraftPage: React.FC = () => {
                         !league.draftRoom &&
                         teamPicks.some(
                           (pk) => pk.year === league.seasonYear && pk.round === 1
-                        ) && (
-                          <Button
-                            variant="gold"
-                            size="sm"
-                            onClick={() => draftRookieAndStartNextSeason(pr.id)}
-                          >
-                            <span>快捷选中开下季</span>
-                          </Button>
-                        )}
+                        ) && (() => {
+                          const quickDraftKey = `quick-draft:${pr.id}`;
+                          const isConfirming = confirmActionKey === quickDraftKey;
+                          return (
+                            <Button
+                              variant={isConfirming ? 'danger' : 'gold'}
+                              size="sm"
+                              title={
+                                isConfirming
+                                  ? `再次点击将直接选中 ${pr.name} 并跳过其余选秀开启新赛季（3 秒后自动取消）`
+                                  : `快捷选中 ${pr.name} 并开启下赛季`
+                              }
+                              onClick={() => {
+                                if (!isConfirming) {
+                                  setConfirmActionKey(quickDraftKey);
+                                  return;
+                                }
+                                setConfirmActionKey(null);
+                                draftRookieAndStartNextSeason(pr.id);
+                              }}
+                            >
+                              <span>{isConfirming ? '确认选中开下季?' : '快捷选中开下季'}</span>
+                            </Button>
+                          );
+                        })()}
                       <Button
                         variant="secondary"
                         size="sm"
@@ -812,14 +856,31 @@ export const DraftPage: React.FC = () => {
                     : 0;
                   const releasableTotal = team.capHoldsTotal + expiringSalary;
                   if (releasableTotal <= 0) return null;
+                  const renounceKey = 'renounce-cap-holds';
+                  const isConfirmingRenounce = confirmActionKey === renounceKey;
                   return (
                     <Button
-                      variant="secondary"
+                      variant={isConfirmingRenounce ? 'danger' : 'secondary'}
                       size="sm"
-                      onClick={renounceTeamCapHolds}
-                      title="放弃全部待签球员占帽额与到期鸟权以释放裸薪资空间（将同步失去对应球员鸟权）"
+                      onClick={() => {
+                        if (!isConfirmingRenounce) {
+                          setConfirmActionKey(renounceKey);
+                          return;
+                        }
+                        setConfirmActionKey(null);
+                        renounceTeamCapHolds();
+                      }}
+                      title={
+                        isConfirmingRenounce
+                          ? '再次点击将永久放弃占帽额与对应球员鸟权以释放裸薪资空间（不可撤销，3 秒后自动取消）'
+                          : '放弃全部待签球员占帽额与到期鸟权以释放裸薪资空间（将同步失去对应球员鸟权）'
+                      }
                     >
-                      <span>放弃 {formatMoney(releasableTotal)} 占帽/到期空间</span>
+                      <span>
+                        {isConfirmingRenounce
+                          ? `确认放弃 ${formatMoney(releasableTotal)} 占帽?`
+                          : `放弃 ${formatMoney(releasableTotal)} 占帽/到期空间`}
+                      </span>
                     </Button>
                   );
                 })()}
@@ -1216,7 +1277,7 @@ export const DraftPage: React.FC = () => {
                         league.phase === 'MORATORIUM' ||
                         league.phase === 'SEASON_REVIEW'
                       }
-                      onClick={() => extendPlayer(p.id, 3, suggestedSal)}
+                      onClick={() => extendPlayer(p.id, actualAdded, suggestedSal)}
                     >
                       <FileSignature className="w-3.5 h-3.5 text-[var(--accent-gold)]" />
                       <span>

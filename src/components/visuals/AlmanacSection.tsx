@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Award, BookOpen, Crown, Flame, Trophy } from 'lucide-react';
 import {
   ALL_TIME_METRICS,
@@ -20,7 +20,14 @@ export const AlmanacSection: React.FC = () => {
   const retirePlayerJersey = useGameStore((s) => s.retirePlayerJersey);
 
   const [metric, setMetric] = useState<AllTimeMetric>('pts');
+  const [confirmRetireKey, setConfirmRetireKey] = useState<string | null>(null);
   const userTeam = league.teams[league.userTeamId];
+
+  useEffect(() => {
+    if (!confirmRetireKey) return;
+    const timer = window.setTimeout(() => setConfirmRetireKey(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [confirmRetireKey]);
 
   const metricMeta = useMemo(
     () => ALL_TIME_METRICS.find((m) => m.id === metric) ?? ALL_TIME_METRICS[0],
@@ -284,19 +291,37 @@ export const AlmanacSection: React.FC = () => {
                     可举办球衣退役仪式的本队功勋：
                   </div>
                   <div className="flex flex-wrap gap-1.5">
-                    {retireCandidates.map((cand) => (
-                      <button
-                        key={cand.key}
-                        type="button"
-                        onClick={() =>
-                          retirePlayerJersey(cand.jersey, cand.name, cand.englishName)
-                        }
-                        title={cand.sub}
-                        className="px-2.5 py-1 rounded-lg bg-[var(--accent-gold-soft)]/50 hover:bg-[var(--accent-gold)] hover:text-[#090C12] border border-[var(--border-gold)]/60 text-[11px] font-medium text-[var(--accent-gold-hover)] cursor-pointer transition-colors"
-                      >
-                        退役 #{cand.jersey} {cand.name}
-                      </button>
-                    ))}
+                    {retireCandidates.map((cand) => {
+                      const isConfirming = confirmRetireKey === cand.key;
+                      return (
+                        <button
+                          key={cand.key}
+                          type="button"
+                          onClick={() => {
+                            if (!isConfirming) {
+                              setConfirmRetireKey(cand.key);
+                              return;
+                            }
+                            setConfirmRetireKey(null);
+                            retirePlayerJersey(cand.jersey, cand.name, cand.englishName);
+                          }}
+                          title={
+                            isConfirming
+                              ? `再次点击将永久退役 #${cand.jersey} 号码（不可撤销，3 秒后自动取消）`
+                              : cand.sub
+                          }
+                          className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium cursor-pointer transition-colors ${
+                            isConfirming
+                              ? 'bg-[#EB5E5E] text-white border-[#FCA5A5] font-semibold'
+                              : 'bg-[var(--accent-gold-soft)]/50 hover:bg-[var(--accent-gold)] hover:text-[#090C12] border-[var(--border-gold)]/60 text-[var(--accent-gold-hover)]'
+                          }`}
+                        >
+                          {isConfirming
+                            ? `确认永久退役 #${cand.jersey}?`
+                            : `退役 #${cand.jersey} ${cand.name}`}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               )}

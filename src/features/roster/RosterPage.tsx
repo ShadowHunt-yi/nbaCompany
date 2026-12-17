@@ -77,6 +77,13 @@ export const RosterPage: React.FC = () => {
   const [indexPageSize, setIndexPageSize] = useState(60);
   const [officialNbaIndex, setOfficialNbaIndex] = useState<OfficialNbaIndexEntry[]>([]);
   const [indexLoading, setIndexLoading] = useState(false);
+  const [confirmWaiveId, setConfirmWaiveId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!confirmWaiveId) return;
+    const timer = window.setTimeout(() => setConfirmWaiveId(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [confirmWaiveId]);
 
   // 按需懒加载 5,198 名官方全历史 NBA 球员索引，降低首屏 bundle 体积
   useEffect(() => {
@@ -659,25 +666,65 @@ export const RosterPage: React.FC = () => {
                               </button>
                             );
                           })()}
-                          <button
-                            type="button"
-                            disabled={
+                          {(() => {
+                            const waiveDisabled =
                               roster.length <= 8 ||
                               league.phase === 'PLAY_IN' ||
                               league.phase === 'PLAYOFFS' ||
                               league.phase === 'MORATORIUM' ||
-                              league.phase === 'SEASON_REVIEW'
-                            }
-                            title={
-                              roster.length <= 8
-                                ? '球队已达 8 人联盟最低名单下限，不可继续裁员'
-                                : '裁员延伸条款（释放名额，进入买断池）'
-                            }
-                            onClick={() => waivePlayer(p.id)}
-                            className="px-1.5 py-0.5 rounded bg-[#EB5E5E]/12 border border-[#EB5E5E]/35 text-[10px] text-[#FCA5A5] hover:bg-[#EB5E5E]/25 disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-0.5 cursor-pointer"
-                          >
-                            <Trash2 className="w-2.5 h-2.5" /> 裁员
-                          </button>
+                              league.phase === 'SEASON_REVIEW';
+                            const isConfirmingWaive = confirmWaiveId === p.id;
+                            const isOffseasonWaive =
+                              league.phase === 'NBA_DRAFT' ||
+                              league.phase === 'FREE_AGENCY' ||
+                              league.phase === 'DRAFT_LOTTERY' ||
+                              league.phase === 'OPTIONS_AND_QO';
+                            const unplayedAnnual =
+                              isOffseasonWaive &&
+                              !p.contract.signedRecently &&
+                              p.contract.yearsRemaining > 1
+                                ? p.contract.annualSalaries.slice(1)
+                                : p.contract.annualSalaries;
+                            const effectiveRemYears = Math.max(1, unplayedAnnual.length);
+                            const totalGuarantee = unplayedAnnual.reduce((s, v) => s + v, 0);
+                            const stretchYears =
+                              effectiveRemYears <= 1
+                                ? 1
+                                : Math.min(5, Math.max(3, effectiveRemYears * 2 - 1));
+                            const annualDead = Math.round(totalGuarantee / stretchYears);
+
+                            return (
+                              <button
+                                type="button"
+                                disabled={waiveDisabled}
+                                title={
+                                  roster.length <= 8
+                                    ? '球队已达 8 人联盟最低名单下限，不可继续裁员'
+                                    : isConfirmingWaive
+                                      ? `总剩余保障 ${formatMoney(totalGuarantee)}，将按延伸条款分 ${stretchYears} 季每年计入 ${formatMoney(annualDead)} 死钱（再次点击执行，3 秒后自动取消）`
+                                      : `裁员延伸条款（剩余保障 ${formatMoney(totalGuarantee)}，约 ${formatMoney(annualDead)}/年 × ${stretchYears} 季死钱）`
+                                }
+                                onClick={() => {
+                                  if (!isConfirmingWaive) {
+                                    setConfirmWaiveId(p.id);
+                                    return;
+                                  }
+                                  setConfirmWaiveId(null);
+                                  waivePlayer(p.id);
+                                }}
+                                className={`px-1.5 py-0.5 rounded border text-[10px] disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-0.5 cursor-pointer transition-colors ${
+                                  isConfirmingWaive
+                                    ? 'bg-[#EB5E5E] border-[#FCA5A5] text-white font-semibold'
+                                    : 'bg-[#EB5E5E]/12 border-[#EB5E5E]/35 text-[#FCA5A5] hover:bg-[#EB5E5E]/25'
+                                }`}
+                              >
+                                <Trash2 className="w-2.5 h-2.5" />
+                                {isConfirmingWaive
+                                  ? `确认裁员? 死钱${formatMoney(annualDead)}×${stretchYears}年`
+                                  : '裁员'}
+                              </button>
+                            );
+                          })()}
                         </div>
                       </td>
                     </tr>

@@ -146,6 +146,7 @@ import {
   evaluateFocusScreenFraming,
   evaluateForegroundPlayerAreaPct,
   sampleWebGLCanvasPixelMetrics,
+  shouldSampleInRafPixelMetrics,
   type PixelLuminanceMetrics,
 } from './visualAudit';
 
@@ -458,7 +459,9 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
     container.appendChild(renderer.domElement);
 
     let disposed = false;
+    let cleanedUp = false;
     let rafId = 0;
+    let runCleanup: (() => void) | null = null;
 
     const handleContextLost = (e: Event) => {
       e.preventDefault();
@@ -466,6 +469,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         disposed = true;
         cancelAnimationFrame(rafId);
         rafId = 0;
+        runCleanup?.();
         setWebglFailed(true);
       }
     };
@@ -570,6 +574,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
     );
     const allEntities: PersistentPlayer3D[] = [...homeEntities, ...awayEntities];
     allEntities.forEach((ent) => {
+      ent.haloMesh.visible = ent.haloMat.opacity > 0.005;
       enablePrimaryRigShadows(ent.rig, true);
       scene.add(ent.root);
     });
@@ -1049,6 +1054,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
     );
     dribbleRippleMesh.rotation.x = -Math.PI / 2;
     dribbleRippleMesh.position.y = 0.036;
+    dribbleRippleMesh.visible = false;
     scene.add(dribbleRippleMesh);
 
     // 短距篮球速度轨迹光带（仅在高速体前变向 / 传球 / 弹筐时浮现，强化运球轨迹与传球视线引导）
@@ -1065,6 +1071,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       depthWrite: false,
     });
     const ballTrailLine = new THREE.Line(trailGeo, trailMat);
+    ballTrailLine.visible = false;
     scene.add(ballTrailLine);
 
     // 投篮发光弧线
@@ -1074,6 +1081,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
     arcGeo.setAttribute('position', new THREE.BufferAttribute(arcPositions, 3));
     const arcMat = new THREE.LineBasicMaterial({ color: 0x3fd085, transparent: true, opacity: 0 });
     const arcLine = new THREE.Line(arcGeo, arcMat);
+    arcLine.visible = false;
     scene.add(arcLine);
 
     // 地面特效环 & PlayVision 战术虚线 & 粒子
@@ -1087,6 +1095,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
     const shockRing = new THREE.Mesh(new THREE.RingGeometry(0.45, 0.72, 36), shockMat);
     shockRing.rotation.x = -Math.PI / 2;
     shockRing.position.y = 0.064;
+    shockRing.visible = false;
     scene.add(shockRing);
 
     const screenRingMat = new THREE.MeshBasicMaterial({
@@ -1099,6 +1108,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
     const screenRing = new THREE.Mesh(new THREE.RingGeometry(0.56, 0.76, 28), screenRingMat);
     screenRing.rotation.x = -Math.PI / 2;
     screenRing.position.y = 0.055;
+    screenRing.visible = false;
     scene.add(screenRing);
 
     const playLinePos = new Float32Array(6);
@@ -1116,6 +1126,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       depthWrite: false,
     });
     const playLine = new THREE.Line(playLineGeo, playLineMat);
+    playLine.visible = false;
     scene.add(playLine);
 
     const foulRingMat = new THREE.MeshBasicMaterial({
@@ -1128,6 +1139,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
     const foulRing = new THREE.Mesh(new THREE.RingGeometry(0.5, 0.92, 32), foulRingMat);
     foulRing.rotation.x = -Math.PI / 2;
     foulRing.position.y = 0.065;
+    foulRing.visible = false;
     scene.add(foulRing);
 
     const reboundRingMat = new THREE.MeshBasicMaterial({
@@ -1140,6 +1152,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
     const reboundRing = new THREE.Mesh(new THREE.RingGeometry(0.42, 0.86, 32), reboundRingMat);
     reboundRing.rotation.x = -Math.PI / 2;
     reboundRing.position.y = 0.062;
+    reboundRing.visible = false;
     scene.add(reboundRing);
 
     const blockSlashMat = new THREE.MeshBasicMaterial({
@@ -1154,6 +1167,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       new THREE.RingGeometry(0.48, 0.96, 24, 1, 0, Math.PI * 1.15),
       blockSlashMat
     );
+    blockSlashMesh.visible = false;
     scene.add(blockSlashMesh);
     let blockSlashLife = 0;
 
@@ -1172,6 +1186,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       depthWrite: false,
     });
     const sparkPoints = new THREE.Points(sparkGeo, sparkMat);
+    sparkPoints.visible = false;
     scene.add(sparkPoints);
 
     const triggerSparkBurst = (ox: number, oy: number, oz: number, colorHex: number, power = 1) => {
@@ -1473,6 +1488,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       lightingRig.mainSpot.castShadow = preset.enableShadows;
       if (preset.enableShadows && preset.shadowMapSize > 0) {
         lightingRig.mainSpot.shadow.radius = preset.shadowRadius;
+        lightingRig.mainSpot.shadow.camera.updateProjectionMatrix();
         if (lightingRig.mainSpot.shadow.mapSize.x !== preset.shadowMapSize) {
           lightingRig.mainSpot.shadow.mapSize.set(preset.shadowMapSize, preset.shadowMapSize);
           if (lightingRig.mainSpot.shadow.map) {
@@ -1485,9 +1501,8 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       courtMat.clearcoat = preset.floorClearcoat;
       courtMat.clearcoatRoughness = preset.floorClearcoatRoughness;
       courtMat.envMapIntensity = preset.envMapIntensity * 0.72;
-      if (preset.enablePmremEnv && lightingRig.envRenderTarget) {
-        scene.environment = lightingRig.envRenderTarget.texture;
-        scene.environmentIntensity = preset.envMapIntensity;
+      if (preset.enablePmremEnv) {
+        lightingRig.ensurePmremEnv(preset.envMapIntensity);
       } else {
         scene.environment = null;
       }
@@ -1931,6 +1946,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         } else {
           ent.haloMat.opacity = 0;
         }
+        ent.haloMesh.visible = ent.haloMat.opacity > 0.005;
       }
 
       // 4. 篮球忠实表现（60fps 丝滑重力 V 形运球压扁 + 触地涟漪 + 短距运动光带 + 精确投篮弧线 + 24Hz 权威插值！）
@@ -2092,6 +2108,8 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         screenRingMat.opacity = frameA.screenRing.opacity;
       } else if (screenRingMat.opacity > 0.01) {
         screenRingMat.opacity = Math.max(0, screenRingMat.opacity - fxDt * 2.2);
+      } else {
+        screenRingMat.opacity = 0;
       }
 
       // 5. 解析式二骨手臂 IK（手掌精确贴合 3D 篮球 / 篮筐，融合 SkillMimic Contact Graph 手球接触锁！）
@@ -2390,14 +2408,20 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       if (foulRingMat.opacity > 0.01) {
         foulRing.scale.addScalar(fxDt * 2.6);
         foulRingMat.opacity = Math.max(0, foulRingMat.opacity - fxDt * 1.15);
+      } else {
+        foulRingMat.opacity = 0;
       }
       if (reboundRingMat.opacity > 0.01) {
         reboundRing.scale.addScalar(fxDt * 1.9);
         reboundRingMat.opacity = Math.max(0, reboundRingMat.opacity - fxDt * 1.25);
+      } else {
+        reboundRingMat.opacity = 0;
       }
       if (shockMat.opacity > 0.01) {
         shockRing.scale.addScalar(fxDt * 6.5);
         shockMat.opacity = Math.max(0, shockMat.opacity - fxDt * 1.9);
+      } else {
+        shockMat.opacity = 0;
       }
       if (sparkLife > 0) {
         sparkLife = Math.max(0, sparkLife - fxDt * 1.75);
@@ -2409,7 +2433,21 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           sparkPos[i * 3 + 2] += sparkVel[i].z * fxDt;
         }
         sparkGeo.attributes.position.needsUpdate = true;
+      } else {
+        sparkMat.opacity = 0;
       }
+
+      // 彻底剔除透明态闲置 VFX 网格的 Draw Call（opacity <= 0.005 时零渲染提交）
+      dribbleRippleMesh.visible = dribbleRippleMat.opacity > 0.005;
+      ballTrailLine.visible = trailMat.opacity > 0.005;
+      arcLine.visible = arcMat.opacity > 0.005;
+      shockRing.visible = shockMat.opacity > 0.005;
+      screenRing.visible = screenRingMat.opacity > 0.005;
+      playLine.visible = playLineMat.opacity > 0.005;
+      foulRing.visible = foulRingMat.opacity > 0.005;
+      reboundRing.visible = reboundRingMat.opacity > 0.005;
+      blockSlashMesh.visible = blockSlashMat.opacity > 0.005;
+      sparkPoints.visible = sparkMat.opacity > 0.005;
 
       // 8. 预知型 3D 虚拟镜头导演（提前 0.4s 预判出手 + 安全框构图 + 球馆遮挡避障 + 3 镜头电影回放剪辑）
       const isIsoDribble =
@@ -2537,15 +2575,26 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         }
       }
 
-      // 每 ~45 帧（或在首帧/审计控制变更后立即下一帧）在渲染刚结束时通过 gl.readPixels 下采样 64×36 像素；
-      // 当外部审计脚本声明 `__SIMCAST_AUDIT_EXTERNAL_PIXELS__`（如 CI SwiftShader 软渲染模式由 PNG 截屏侧直接分析）时跳过帧内回读，避免软件管线阻塞！
+      // 仅在显式审计模式（window.__SIMCAST_AUDIT_MODE__ 或冻结帧）且未声明外部像素分析时才执行 RAF 帧内 gl.readPixels，
+      // 生产正常观赛零 GPU 管线同步阻塞！
       const skipInRafPixelReadback = Boolean(
-        typeof window !== 'undefined' &&
-          (window as unknown as { __SIMCAST_AUDIT_EXTERNAL_PIXELS__?: boolean })
-            .__SIMCAST_AUDIT_EXTERNAL_PIXELS__
+        typeof window !== 'undefined' && window.__SIMCAST_AUDIT_EXTERNAL_PIXELS__
       );
+      const auditModeFlag = Boolean(
+        typeof window !== 'undefined' && window.__SIMCAST_AUDIT_MODE__
+      );
+      const explicitAuditActive = auditModeFlag || auditFreezeSecRef.current !== null;
       const needImmediateAudit = dirtyAuditSample && frameParity >= 2;
-      if (!skipInRafPixelReadback && (needImmediateAudit || frameParity % 45 === 2) && !document.hidden) {
+      if (
+        shouldSampleInRafPixelMetrics({
+          auditMode: auditModeFlag,
+          auditFrozen: auditFreezeSecRef.current !== null,
+          externalPixels: skipInRafPixelReadback,
+          needImmediateAudit,
+          frameParity,
+          documentHidden: document.hidden,
+        })
+      ) {
         latestPixelMetrics = sampleWebGLCanvasPixelMetrics(
           renderer.domElement,
           pixelScratchCanvas,
@@ -2555,7 +2604,10 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
 
       const publishStride = auditFreezeSecRef.current !== null ? 5 : 15;
       if (needImmediateAudit || frameParity % publishStride === 0) {
-        if (needImmediateAudit && (latestPixelMetrics || skipInRafPixelReadback)) {
+        if (
+          needImmediateAudit &&
+          (latestPixelMetrics || skipInRafPixelReadback || !explicitAuditActive)
+        ) {
           dirtyAuditSample = false;
         }
         const framing = evaluateFocusScreenFraming(
@@ -2686,9 +2738,9 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       };
     }
 
-    rafId = requestAnimationFrame(animate);
-
-    return () => {
+    const cleanup = () => {
+      if (cleanedUp) return;
+      cleanedUp = true;
       disposed = true;
       if (typeof window !== 'undefined') {
         delete window.__SIMCAST_AUDIT_CONTROL__;
@@ -2698,7 +2750,10 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       setCallout(null);
       setLiveBeatLabel(null);
       setMotionHudLabel(null);
-      cancelAnimationFrame(rafId);
+      if (rafId !== 0) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
       renderer?.domElement.removeEventListener('webglcontextlost', handleContextLost, false);
       document.removeEventListener('visibilitychange', handleVisibility);
       resizeObs?.disconnect();
@@ -2753,6 +2808,16 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       renderer?.domElement.remove();
       renderer?.dispose();
     };
+    runCleanup = cleanup;
+
+    if (disposed) {
+      cleanup();
+      return cleanup;
+    }
+
+    rafId = requestAnimationFrame(animate);
+
+    return cleanup;
   }, [
     homeTeam.id,
     awayTeam.id,

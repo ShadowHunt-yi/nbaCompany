@@ -49,7 +49,31 @@ export interface SimCastVisualAuditSnapshot {
 declare global {
   interface Window {
     __SIMCAST_VISUAL_AUDIT__?: SimCastVisualAuditSnapshot;
+    __SIMCAST_AUDIT_MODE__?: boolean;
+    __SIMCAST_AUDIT_EXTERNAL_PIXELS__?: boolean;
   }
+}
+
+export interface InRafPixelSampleGateInput {
+  auditMode: boolean;
+  auditFrozen: boolean;
+  externalPixels: boolean;
+  needImmediateAudit: boolean;
+  frameParity: number;
+  documentHidden: boolean;
+}
+
+/**
+ * 生产态零 gl.readPixels 阻塞门控：
+ * 仅在显式视觉审计模式（window.__SIMCAST_AUDIT_MODE__ 或冻结帧）且未声明外部像素分析时，
+ * 才允许在 RAF 帧末执行同步像素回读。
+ */
+export function shouldSampleInRafPixelMetrics(input: InRafPixelSampleGateInput): boolean {
+  const explicitAuditActive = input.auditMode || input.auditFrozen;
+  if (!explicitAuditActive || input.externalPixels || input.documentHidden) {
+    return false;
+  }
+  return input.needImmediateAudit || input.frameParity % 45 === 2;
 }
 
 /**

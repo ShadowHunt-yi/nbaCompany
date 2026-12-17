@@ -11,6 +11,7 @@ export interface BroadcastLightingRig {
   rimLightL: THREE.PointLight;
   rimLightR: THREE.PointLight;
   envRenderTarget: THREE.WebGLRenderTarget | null;
+  ensurePmremEnv: (envMapIntensity: number) => THREE.WebGLRenderTarget | null;
   dispose: () => void;
 }
 
@@ -82,16 +83,17 @@ export function buildBroadcastLightingRig(
   );
   mainSpot.position.set(2.5, 22.5, 11.5);
   mainSpot.castShadow = preset.enableShadows;
+  // 始终配置阴影相机视锥与偏移参数（无 GPU 显存分配），确保从 low 升档至 medium/high 时阴影裁剪框立即可用
+  mainSpot.shadow.camera.near = 6;
+  mainSpot.shadow.camera.far = 48;
+  mainSpot.shadow.camera.left = -18.5;
+  mainSpot.shadow.camera.right = 18.5;
+  mainSpot.shadow.camera.top = 12.5;
+  mainSpot.shadow.camera.bottom = -12.5;
+  mainSpot.shadow.bias = -0.0005;
+  mainSpot.shadow.normalBias = 0.025;
   if (preset.enableShadows && preset.shadowMapSize > 0) {
     mainSpot.shadow.mapSize.set(preset.shadowMapSize, preset.shadowMapSize);
-    mainSpot.shadow.camera.near = 6;
-    mainSpot.shadow.camera.far = 48;
-    mainSpot.shadow.camera.left = -18.5;
-    mainSpot.shadow.camera.right = 18.5;
-    mainSpot.shadow.camera.top = 12.5;
-    mainSpot.shadow.camera.bottom = -12.5;
-    mainSpot.shadow.bias = -0.0005;
-    mainSpot.shadow.normalBias = 0.025;
     mainSpot.shadow.radius = preset.shadowRadius;
   }
   scene.add(mainSpot);
@@ -112,50 +114,73 @@ export function buildBroadcastLightingRig(
   scene.add(rimLightR);
 
   let envRenderTarget: THREE.WebGLRenderTarget | null = null;
-  if (preset.enablePmremEnv) {
-    try {
-      const pmrem = new THREE.PMREMGenerator(renderer);
-      pmrem.compileEquirectangularShader();
-      const arenaEnvScene = buildSoftArenaEnvScene(arenaTheme);
-      envRenderTarget = pmrem.fromScene(arenaEnvScene, 0.06);
-      scene.environment = envRenderTarget.texture;
-      scene.environmentIntensity = preset.envMapIntensity;
-      arenaEnvScene.traverse((obj) => {
-        if (obj instanceof THREE.Mesh) {
-          obj.geometry.dispose();
-          if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
-          else obj.material.dispose();
-        }
-      });
-      pmrem.dispose();
-    } catch {
-      envRenderTarget = null;
-      scene.environment = null;
-    }
-  } else {
-    scene.environment = null;
-  }
 
-  return {
+  const rig: BroadcastLightingRig = {
     hemiLight,
     mainSpot,
     rimBackLight,
     rimLightL,
     rimLightR,
-    envRenderTarget,
+    envRenderTarget: null,
+    ensurePmremEnv: (envMapIntensity: number): THREE.WebGLRenderTarget | null => {
+      if (!envRenderTarget) {
+        try {
+          const pmrem = new THREE.PMREMGenerator(renderer);
+          const arenaEnvScene = buildSoftArenaEnvScene(arenaTheme);
+          envRenderTarget = pmrem.fromScene(arenaEnvScene, 0.06);
+          const disposedGeos = new Set<THREE.BufferGeometry>();
+          const disposedMats = new Set<THREE.Material>();
+          arenaEnvScene.traverse((obj) => {
+            if (obj instanceof THREE.Mesh) {
+              if (!disposedGeos.has(obj.geometry)) {
+                disposedGeos.add(obj.geometry);
+                obj.geometry.dispose();
+              }
+              const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+              for (const m of mats) {
+                if (!disposedMats.has(m)) {
+                  disposedMats.add(m);
+                  m.dispose();
+                }
+              }
+            }
+          });
+          pmrem.dispose();
+        } catch {
+          envRenderTarget = null;
+          rig.envRenderTarget = null;
+          scene.environment = null;
+          return null;
+        }
+      }
+      rig.envRenderTarget = envRenderTarget;
+      scene.environment = envRenderTarget.texture;
+      scene.environmentIntensity = envMapIntensity;
+      return envRenderTarget;
+    },
     dispose: () => {
       if (envRenderTarget) {
         envRenderTarget.dispose();
         envRenderTarget = null;
       }
+      rig.envRenderTarget = null;
       if (scene.environment) {
         scene.environment = null;
       }
       if (mainSpot.shadow.map) {
         mainSpot.shadow.map.dispose();
+        mainSpot.shadow.map = null;
       }
     },
   };
+
+  if (preset.enablePmremEnv) {
+    rig.ensurePmremEnv(preset.envMapIntensity);
+  } else {
+    scene.environment = null;
+  }
+
+  return rig;
 }
 
 /**

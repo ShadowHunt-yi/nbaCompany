@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { computeTrueShootingPct } from '@/domain';
 import { getEraRulesProfile } from '@/engine/eraRules';
+import { daysBetweenDates } from '@/engine/livingLeague';
 import { useGameStore } from '@/store/useGameStore';
 import { Button } from '@/components/primitives/Button';
 import { Term } from '@/components/glossary/Term';
@@ -31,6 +32,29 @@ const ROUND_LABELS: Record<1 | 2 | 3 | 4, string> = {
 
 type ScheduleViewTab = 'schedule' | 'leaders' | 'news-allstar' | 'almanac';
 type LeaderMetric = 'ppg' | 'rpg' | 'apg' | 'spg' | 'bpg' | 'ts';
+
+const NEWS_CATEGORY_META: Record<string, { label: string; cls: string }> = {
+  'ai-trade': { label: '交易', cls: 'bg-[#5896F7]/18 text-[#93C5FD] border-[#5896F7]/35' },
+  trade: { label: '交易', cls: 'bg-[#5896F7]/18 text-[#93C5FD] border-[#5896F7]/35' },
+  injury: { label: '伤病', cls: 'bg-[#EB5E5E]/18 text-[#FCA5A5] border-[#EB5E5E]/35' },
+  'free-agency': { label: '签约', cls: 'bg-[#3FD085]/18 text-[#6EE7A8] border-[#3FD085]/35' },
+  buyout: { label: '买断', cls: 'bg-[#3FD085]/18 text-[#6EE7A8] border-[#3FD085]/35' },
+  'all-star': { label: '全明星', cls: 'bg-[var(--accent-gold-soft)] text-[var(--accent-gold-hover)] border-[var(--border-gold)]/60' },
+  record: { label: '里程碑', cls: 'bg-[var(--accent-gold-soft)] text-[var(--accent-gold-hover)] border-[var(--border-gold)]/60' },
+  milestone: { label: '里程碑', cls: 'bg-[var(--accent-gold-soft)] text-[var(--accent-gold-hover)] border-[var(--border-gold)]/60' },
+  draft: { label: '选秀', cls: 'bg-[#8B5CF6]/20 text-[#DDD6FE] border-[#A78BFA]/45' },
+  playoffs: { label: '季后赛', cls: 'bg-[#E0A938]/20 text-[#FDE68A] border-[#E0A938]/45' },
+  retirement: { label: '退役', cls: 'bg-white/10 text-[var(--text-primary)] border-white/20' },
+};
+
+function getNewsCategoryBadge(category: string): { label: string; cls: string } {
+  return (
+    NEWS_CATEGORY_META[category] ?? {
+      label: '联盟动态',
+      cls: 'bg-[var(--accent-gold-soft)] text-[var(--accent-gold-hover)] border-[var(--border-gold)]/50',
+    }
+  );
+}
 
 const VALID_SCHEDULE_TABS: ReadonlySet<string> = new Set([
   'schedule',
@@ -91,6 +115,7 @@ export const SchedulePage: React.FC = () => {
   const [schedFilter, setSchedFilter] = useState<'upcoming' | 'final' | 'all'>('upcoming');
   const [schedLimit, setSchedLimit] = useState(14);
   const [confirmAdvancePlayoffs, setConfirmAdvancePlayoffs] = useState(false);
+  const [confirmSimToGameId, setConfirmSimToGameId] = useState<string | null>(null);
 
   // 监听顶栏 LEAGUE WIRE「全部新闻 →」深链事件，即使当前已在赛程页也能直达新闻页签
   useEffect(() => {
@@ -115,38 +140,44 @@ export const SchedulePage: React.FC = () => {
     return () => window.clearTimeout(timer);
   }, [confirmAdvancePlayoffs]);
 
+  useEffect(() => {
+    if (!confirmSimToGameId) return;
+    const timer = window.setTimeout(() => setConfirmSimToGameId(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [confirmSimToGameId]);
+
   const sortByWinPct = (a: (typeof league.teams)[string], b: (typeof league.teams)[string]) => {
     const pctA = a.wins / Math.max(1, a.wins + a.losses);
     const pctB = b.wins / Math.max(1, b.wins + b.losses);
     return pctB - pctA || b.wins - a.wins || a.losses - b.losses;
   };
 
-  const eastTeams = useMemo(
-    () =>
-      Object.values(league.teams)
-        .filter((t) => t.conference === 'East')
-        .sort(sortByWinPct),
-    [league.teams]
-  );
+  const eastTeams = useMemo(() => {
+    if (viewTab !== 'schedule') return [];
+    return Object.values(league.teams)
+      .filter((t) => t.conference === 'East')
+      .sort(sortByWinPct);
+  }, [viewTab, league.teams]);
 
-  const westTeams = useMemo(
-    () =>
-      Object.values(league.teams)
-        .filter((t) => t.conference === 'West')
-        .sort(sortByWinPct),
-    [league.teams]
-  );
+  const westTeams = useMemo(() => {
+    if (viewTab !== 'schedule') return [];
+    return Object.values(league.teams)
+      .filter((t) => t.conference === 'West')
+      .sort(sortByWinPct);
+  }, [viewTab, league.teams]);
 
   const filteredSchedule = useMemo(() => {
+    if (viewTab !== 'schedule') return [];
     const list = league.schedule.filter((g) => {
       if (schedFilter === 'upcoming') return g.status === 'upcoming';
       if (schedFilter === 'final') return g.status === 'final';
       return true;
     });
     return schedFilter === 'final' ? [...list].reverse() : list;
-  }, [league.schedule, schedFilter]);
+  }, [viewTab, league.schedule, schedFilter]);
 
   const leagueLeaders = useMemo(() => {
+    if (viewTab !== 'leaders') return [];
     const all = Object.values(league.players);
     const scoreOf = (p: (typeof all)[number]) => {
       if (leaderMetric === 'ts') {
@@ -159,7 +190,7 @@ export const SchedulePage: React.FC = () => {
       .sort((a, b) => scoreOf(b) - scoreOf(a) || b.ovr - a.ovr)
       .slice(0, 20)
       .map((p) => ({ player: p, value: scoreOf(p) }));
-  }, [league.players, leaderMetric]);
+  }, [viewTab, league.players, leaderMetric]);
 
   return (
     <div className="space-y-4">
@@ -271,8 +302,16 @@ export const SchedulePage: React.FC = () => {
                   return (
                     <tr
                       key={player.id}
+                      tabIndex={0}
                       onClick={() => openPlayer(player.id)}
-                      className={`hover:bg-[var(--surface-hover)] cursor-pointer transition-colors ${
+                      onKeyDown={(e) => {
+                        if (e.target !== e.currentTarget) return;
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          openPlayer(player.id);
+                        }
+                      }}
+                      className={`hover:bg-[var(--surface-hover)] focus:outline-none focus-visible:bg-[var(--surface-hover)] focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--accent-gold)] cursor-pointer transition-colors ${
                         isUserTeam ? 'bg-[var(--accent-team-soft)]/50' : ''
                       }`}
                     >
@@ -358,21 +397,24 @@ export const SchedulePage: React.FC = () => {
             </div>
 
             <div className="space-y-2 max-h-[340px] overflow-y-auto pr-1">
-              {league.leagueNews.map((n) => (
-                <div
-                  key={n.id}
-                  className="rounded-xl bg-black/45 border border-white/10 px-3.5 py-2.5 space-y-1"
-                >
-                  <div className="flex items-center justify-between gap-2 text-[10px]">
-                    <span className="px-1.5 py-0.5 rounded bg-[var(--accent-gold-soft)] text-[var(--accent-gold-hover)] font-mono-code uppercase">
-                      {n.category}
-                    </span>
-                    <span className="text-[var(--text-muted)] font-mono-code">{n.date}</span>
+              {league.leagueNews.map((n) => {
+                const badge = getNewsCategoryBadge(n.category);
+                return (
+                  <div
+                    key={n.id}
+                    className="rounded-xl bg-black/45 border border-white/10 px-3.5 py-2.5 space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[10px]">
+                      <span className={`px-1.5 py-0.5 rounded border font-semibold ${badge.cls}`}>
+                        {badge.label}
+                      </span>
+                      <span className="text-[var(--text-muted)] font-mono-code">{n.date}</span>
+                    </div>
+                    <div className="text-sm font-semibold text-[var(--text-primary)]">{n.headline}</div>
+                    <div className="text-xs text-[var(--text-secondary)]">{n.detail}</div>
                   </div>
-                  <div className="text-sm font-semibold text-[var(--text-primary)]">{n.headline}</div>
-                  <div className="text-xs text-[var(--text-secondary)]">{n.detail}</div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </section>
 
@@ -1019,31 +1061,73 @@ export const SchedulePage: React.FC = () => {
                           {(() => {
                             const isNextChrono = g.id === nextUpcomingGameId;
                             const blocked = isBusy || league.phase !== 'REGULAR_SEASON' || !isNextChrono;
-                            const tip = !isNextChrono ? '请按时间顺序先完成前序赛程（禁止跳日跳场）' : undefined;
+                            const diffDays = daysBetweenDates(league.currentDate, g.date);
+                            const canSimToDay =
+                              !isNextChrono &&
+                              league.phase === 'REGULAR_SEASON' &&
+                              diffDays > 0;
+                            const isConfirmingSimTo = confirmSimToGameId === g.id;
+                            const tip = !isNextChrono
+                              ? '请按时间顺序先完成前序赛程，或点击「模拟至此日」快速推进'
+                              : undefined;
                             return (
                               <>
-                                <Button
-                                  variant={isNextChrono ? 'gold' : 'secondary'}
-                                  size="sm"
-                                  disabled={blocked}
-                                  title={tip}
-                                  onMouseEnter={prefetchRapierOnIntent}
-                                  onFocus={prefetchRapierOnIntent}
-                                  onClick={() => launchSimCast(g.id)}
-                                >
-                                  <Radio className="w-3 h-3" />
-                                  <span>播报</span>
-                                </Button>
-                                <Button
-                                  variant="secondary"
-                                  size="sm"
-                                  disabled={blocked}
-                                  title={tip}
-                                  onClick={() => runQuickSim(g.id)}
-                                >
-                                  <Zap className="w-3 h-3 text-[var(--accent-gold)]" />
-                                  <span>直模</span>
-                                </Button>
+                                {canSimToDay ? (
+                                  <Button
+                                    variant={isConfirmingSimTo ? 'danger' : 'secondary'}
+                                    size="sm"
+                                    disabled={isBusy}
+                                    title={
+                                      isConfirmingSimTo
+                                        ? `再次点击将推进 ${diffDays} 天并模拟至 ${g.date}（3 秒后自动取消）`
+                                        : `推进 ${diffDays} 天，模拟截至 ${g.date} 的全部前序与当日赛程`
+                                    }
+                                    onClick={() => {
+                                      if (diffDays > 7 && !isConfirmingSimTo) {
+                                        setConfirmSimToGameId(g.id);
+                                        return;
+                                      }
+                                      setConfirmSimToGameId(null);
+                                      advanceDays(diffDays);
+                                    }}
+                                  >
+                                    <FastForward
+                                      className={`w-3 h-3 ${
+                                        isConfirmingSimTo ? 'text-[#FCA5A5]' : 'text-[#60A5FA]'
+                                      }`}
+                                    />
+                                    <span>
+                                      {isConfirmingSimTo
+                                        ? `确认模拟 ${diffDays} 天?`
+                                        : `模拟至此日 (+${diffDays}天)`}
+                                    </span>
+                                  </Button>
+                                ) : (
+                                  <>
+                                    <Button
+                                      variant={isNextChrono ? 'gold' : 'secondary'}
+                                      size="sm"
+                                      disabled={blocked}
+                                      title={tip}
+                                      onMouseEnter={prefetchRapierOnIntent}
+                                      onFocus={prefetchRapierOnIntent}
+                                      onClick={() => launchSimCast(g.id)}
+                                    >
+                                      <Radio className="w-3 h-3" />
+                                      <span>播报</span>
+                                    </Button>
+                                    <Button
+                                      variant="secondary"
+                                      size="sm"
+                                      disabled={blocked}
+                                      title={tip}
+                                      onClick={() => runQuickSim(g.id)}
+                                    >
+                                      <Zap className="w-3 h-3 text-[var(--accent-gold)]" />
+                                      <span>直模</span>
+                                    </Button>
+                                  </>
+                                )}
                               </>
                             );
                           })()}
@@ -1067,29 +1151,6 @@ export const SchedulePage: React.FC = () => {
               </div>
             )}
           </section>
-
-          {league.dynastyHistory.length > 0 && (
-            <section className="gm-panel p-4 space-y-2">
-              <div className="font-display text-base font-bold text-[var(--accent-gold-hover)]">
-                本档王朝编年史
-              </div>
-              <div className="space-y-1.5 text-xs">
-                {league.dynastyHistory.map((h) => (
-                  <div
-                    key={h.seasonYear}
-                    className="rounded-lg bg-black/45 border border-white/10 px-3 py-2 flex flex-wrap items-center justify-between gap-2"
-                  >
-                    <span className="font-semibold text-[var(--text-primary)]">
-                      {h.seasonYear - 1}–{String(h.seasonYear).slice(-2)} 总冠军：{h.championName}
-                    </span>
-                    <span className="text-[var(--text-secondary)]">
-                      FMVP：{h.finalsMvp} · MVP：{h.mvpName} · 本队战绩：{h.userRecord}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
 
           {/* 东西部实时战绩榜 */}
           {(() => {
@@ -1129,8 +1190,16 @@ export const SchedulePage: React.FC = () => {
                       return (
                         <tr
                           key={t.id}
+                          tabIndex={0}
                           onClick={() => openTeam(t.id)}
-                          className={`hover:bg-[var(--surface-hover)] cursor-pointer transition-colors ${
+                          onKeyDown={(e) => {
+                            if (e.target !== e.currentTarget) return;
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              openTeam(t.id);
+                            }
+                          }}
+                          className={`hover:bg-[var(--surface-hover)] focus:outline-none focus-visible:bg-[var(--surface-hover)] focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--accent-gold)] cursor-pointer transition-colors ${
                             isUser ? 'bg-[var(--accent-team-soft)]' : ''
                           } ${cutBorder}`}
                         >

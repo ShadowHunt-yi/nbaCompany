@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   Binoculars,
@@ -20,6 +20,7 @@ import {
   getCapTier,
   getCapTierLabel,
   getTeamPayroll,
+  type Position,
 } from '@/domain';
 import {
   evaluateFreeAgentSigning,
@@ -53,6 +54,22 @@ const SIGNING_METHODS: SigningMethod[] = [
   'vet-min',
 ];
 
+const FA_POS_OPTIONS: readonly ('ALL' | Position)[] = ['ALL', 'PG', 'SG', 'SF', 'PF', 'C'];
+const FA_MIN_OVR_OPTIONS = [
+  { value: '0', label: 'OVR 不限' },
+  { value: '75', label: 'OVR ≥ 75' },
+  { value: '80', label: 'OVR ≥ 80' },
+  { value: '85', label: 'OVR ≥ 85' },
+  { value: '90', label: 'OVR ≥ 90' },
+];
+const FA_MAX_AGE_OPTIONS = [
+  { value: '99', label: '年龄不限' },
+  { value: '24', label: '≤ 24 岁（新星）' },
+  { value: '27', label: '≤ 27 岁（黄金期）' },
+  { value: '30', label: '≤ 30 岁' },
+  { value: '34', label: '≤ 34 岁' },
+];
+
 export const DraftPage: React.FC = () => {
   const league = useGameStore((s) => s.league);
   const scoutProspect = useGameStore((s) => s.scoutProspect);
@@ -81,6 +98,10 @@ export const DraftPage: React.FC = () => {
   } | null>(null);
   const [inspectedCard, setInspectedCard] = useState<UnifiedPlayerCardData | null>(null);
   const [confirmActionKey, setConfirmActionKey] = useState<string | null>(null);
+  const [faPosFilter, setFaPosFilter] = useState<'ALL' | Position>('ALL');
+  const [faMinOvr, setFaMinOvr] = useState<number>(0);
+  const [faMaxAge, setFaMaxAge] = useState<number>(99);
+  const activePickRowRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!confirmActionKey) return;
@@ -162,6 +183,26 @@ export const DraftPage: React.FC = () => {
       ? draftRoom.orderTeamIds[draftRoom.currentPickIndex]
       : null;
   const isUserOnClock = currentPickTeamId === league.userTeamId;
+
+  // 选秀顺位推进时，自动将当前 ON CLOCK 行平滑滚动入视口
+  useEffect(() => {
+    if (activeTab !== 'draft' || !draftRoom || draftRoom.completed) return;
+    const rafId = requestAnimationFrame(() => {
+      activePickRowRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [activeTab, draftRoom?.currentPickIndex, draftRoom?.completed]);
+
+  const hasActiveFaFilters = faPosFilter !== 'ALL' || faMinOvr > 0 || faMaxAge < 99;
+  const filteredFreeAgents = useMemo(() => {
+    if (activeTab !== 'free-agency') return [];
+    return league.freeAgents.filter((fa) => {
+      if (faPosFilter !== 'ALL' && fa.position !== faPosFilter) return false;
+      if (fa.ovr < faMinOvr) return false;
+      if (fa.age > faMaxAge) return false;
+      return true;
+    });
+  }, [activeTab, league.freeAgents, faPosFilter, faMinOvr, faMaxAge]);
 
   return (
     <div className="space-y-4">
@@ -306,6 +347,7 @@ export const DraftPage: React.FC = () => {
                       return (
                         <div
                           key={`${idx}-${tid}`}
+                          ref={isCurrent ? activePickRowRef : undefined}
                           className={`rounded-lg px-2.5 py-1.5 text-xs flex items-center justify-between gap-2 border ${
                             isCurrent
                               ? 'bg-[var(--accent-gold-soft)] border-[var(--accent-gold)]'
@@ -1016,13 +1058,93 @@ export const DraftPage: React.FC = () => {
               </span>
             </div>
 
+            {league.freeAgents.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/[0.08]">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div
+                    role="group"
+                    aria-label="按位置筛选自由球员"
+                    className="inline-flex items-center p-0.5 rounded-lg bg-black/50 border border-white/12 text-[11px]"
+                  >
+                    {FA_POS_OPTIONS.map((pos) => (
+                      <button
+                        key={pos}
+                        type="button"
+                        onClick={() => setFaPosFilter(pos)}
+                        className={`h-7 px-2 rounded-md cursor-pointer transition-colors ${
+                          faPosFilter === pos
+                            ? 'bg-[var(--bg-elevated)] text-[var(--accent-gold-hover)] font-semibold'
+                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {pos}
+                      </button>
+                    ))}
+                  </div>
+
+                  <CustomSelect
+                    size="sm"
+                    value={String(faMinOvr)}
+                    options={FA_MIN_OVR_OPTIONS}
+                    onChange={(v) => setFaMinOvr(Number(v))}
+                    ariaLabel="自由球员最低 OVR 筛选"
+                    className="w-32"
+                  />
+
+                  <CustomSelect
+                    size="sm"
+                    value={String(faMaxAge)}
+                    options={FA_MAX_AGE_OPTIONS}
+                    onChange={(v) => setFaMaxAge(Number(v))}
+                    ariaLabel="自由球员最高年龄筛选"
+                    className="w-40"
+                  />
+
+                  {hasActiveFaFilters && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFaPosFilter('ALL');
+                        setFaMinOvr(0);
+                        setFaMaxAge(99);
+                      }}
+                      className="h-8 px-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] border border-white/15 text-[11px] text-[var(--accent-gold-hover)] cursor-pointer transition-colors"
+                    >
+                      重置筛选
+                    </button>
+                  )}
+                </div>
+
+                <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                  显示 <strong className="text-[var(--text-primary)]">{filteredFreeAgents.length}</strong> / {league.freeAgents.length} 人
+                </span>
+              </div>
+            )}
+
             {league.freeAgents.length === 0 ? (
               <div className="rounded-xl bg-black/40 border border-white/10 p-6 text-center text-xs text-[var(--text-muted)]">
                 本届自由球员市场已全部签约完毕。
               </div>
+            ) : filteredFreeAgents.length === 0 ? (
+              <div className="rounded-xl bg-black/40 border border-white/10 p-6 text-center space-y-2">
+                <div className="text-xs font-semibold text-[var(--text-primary)]">
+                  当前筛选条件下暂无符合条件的自由球员
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFaPosFilter('ALL');
+                    setFaMinOvr(0);
+                    setFaMaxAge(99);
+                  }}
+                  className="px-3 py-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] border border-white/15 text-xs text-[var(--accent-gold-hover)] cursor-pointer"
+                >
+                  清除筛选条件
+                </button>
+              </div>
             ) : (
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-                {league.freeAgents.map((fa) => {
+                {filteredFreeAgents.map((fa) => {
                   const chosenMethod = getDefaultMethodForCandidate(fa);
                   const evalResult = evaluateFreeAgentSigning(league, fa, chosenMethod);
                   const methodOptions = SIGNING_METHODS.map((m) => ({

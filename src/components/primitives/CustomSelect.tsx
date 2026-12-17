@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown } from 'lucide-react';
 
@@ -32,7 +32,7 @@ interface MenuCoords {
  * 全局自定义下拉选择器（Portal 顶层渲染，彻底免疫 .gm-panel backdrop-blur 层叠上下文与 overflow-hidden 裁剪！）
  * - 通过 createPortal 挂载到 document.body，位于全局 --z-popover (80) 层
  * - 实时计算视口空间，底部空间不足时自动向上翻转展开并做水平防溢出钳位
- * - 监听窗口缩放与任意滚动容器滚动，保证下拉面板始终贴合触发器
+ * - 完整 WAI-ARIA Listbox 语义与全键盘导航（ArrowUp/Down/Home/End/Enter/Space/Escape）
  */
 export function CustomSelect<T extends string = string>({
   value,
@@ -43,13 +43,75 @@ export function CustomSelect<T extends string = string>({
   size = 'md',
   ariaLabel,
 }: CustomSelectProps<T>) {
+  const listboxId = useId();
   const [open, setOpen] = useState(false);
   const [coords, setCoords] = useState<MenuCoords | null>(null);
+  const [activeIndex, setActiveIndex] = useState<number>(-1);
   const rootRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const optionRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
-  const selected = options.find((o) => o.value === value);
+  const selectedIndex = options.findIndex((o) => o.value === value);
+  const selected = selectedIndex >= 0 ? options[selectedIndex] : undefined;
+
+  const findFirstEnabled = useCallback(() => {
+    return options.findIndex((o) => !o.disabled);
+  }, [options]);
+
+  const findLastEnabled = useCallback(() => {
+    for (let i = options.length - 1; i >= 0; i--) {
+      if (!options[i].disabled) return i;
+    }
+    return -1;
+  }, [options]);
+
+  const findNextEnabled = useCallback(
+    (startIdx: number, delta: 1 | -1) => {
+      if (options.length === 0) return -1;
+      let idx = startIdx + delta;
+      while (idx >= 0 && idx < options.length) {
+        if (!options[idx].disabled) return idx;
+        idx += delta;
+      }
+      return startIdx >= 0 && startIdx < options.length && !options[startIdx].disabled
+        ? startIdx
+        : -1;
+    },
+    [options]
+  );
+
+  const openMenu = useCallback(
+    (initialIdx?: number) => {
+      const targetIdx =
+        initialIdx !== undefined && initialIdx >= 0 && !options[initialIdx]?.disabled
+          ? initialIdx
+          : selectedIndex >= 0 && !options[selectedIndex]?.disabled
+            ? selectedIndex
+            : findFirstEnabled();
+      setActiveIndex(targetIdx);
+      setOpen(true);
+    },
+    [options, selectedIndex, findFirstEnabled]
+  );
+
+  const closeMenu = useCallback((restoreFocus = false) => {
+    setOpen(false);
+    setActiveIndex(-1);
+    if (restoreFocus) {
+      requestAnimationFrame(() => buttonRef.current?.focus());
+    }
+  }, []);
+
+  const commitIndex = useCallback(
+    (idx: number) => {
+      const opt = options[idx];
+      if (!opt || opt.disabled) return;
+      onChange(opt.value);
+      closeMenu(true);
+    },
+    [options, onChange, closeMenu]
+  );
 
   const updateCoords = useCallback(() => {
     const trigger = buttonRef.current;
@@ -94,6 +156,12 @@ export function CustomSelect<T extends string = string>({
     updateCoords();
   }, [open, updateCoords]);
 
+  // 键盘高亮项变化时自动滚入下拉视口
+  useEffect(() => {
+    if (!open || activeIndex < 0) return;
+    optionRefs.current[activeIndex]?.scrollIntoView({ block: 'nearest' });
+  }, [open, activeIndex]);
+
   useEffect(() => {
     if (!open) return;
     const handleOutside = (e: MouseEvent) => {
@@ -103,7 +171,7 @@ export function CustomSelect<T extends string = string>({
         !rootRef.current.contains(target) &&
         (!menuRef.current || !menuRef.current.contains(target))
       ) {
-        setOpen(false);
+        closeMenu(false);
       }
     };
     const handleEsc = (e: KeyboardEvent) => {
@@ -111,7 +179,7 @@ export function CustomSelect<T extends string = string>({
         e.preventDefault();
         e.stopPropagation();
         e.stopImmediatePropagation();
-        setOpen(false);
+        closeMenu(true);
       }
     };
     const handleScrollOrResize = (e: Event) => {
@@ -132,7 +200,69 @@ export function CustomSelect<T extends string = string>({
       window.removeEventListener('resize', handleScrollOrResize);
       window.removeEventListener('scroll', handleScrollOrResize, true);
     };
-  }, [open, updateCoords]);
+  }, [open, updateCoords, closeMenu]);
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (!open) {
+      if (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        openMenu();
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        openMenu(selectedIndex >= 0 ? selectedIndex : findLastEnabled());
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        openMenu(findFirstEnabled());
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        openMenu(findLastEnabled());
+      }
+      return;
+    }
+
+    switch (e.key) {
+      case 'ArrowDown':
+        e.preventDefault();
+        setActiveIndex((cur) => (cur < 0 ? findFirstEnabled() : findNextEnabled(cur, 1)));
+        break;
+      case 'ArrowUp':
+        e.preventDefault();
+        setActiveIndex((cur) => (cur < 0 ? findLastEnabled() : findNextEnabled(cur, -1)));
+        break;
+      case 'Home':
+        e.preventDefault();
+        setActiveIndex(findFirstEnabled());
+        break;
+      case 'End':
+        e.preventDefault();
+        setActiveIndex(findLastEnabled());
+        break;
+      case 'Enter':
+      case ' ':
+        e.preventDefault();
+        if (activeIndex >= 0) {
+          commitIndex(activeIndex);
+        } else {
+          closeMenu(true);
+        }
+        break;
+      case 'Escape':
+        e.preventDefault();
+        e.stopPropagation();
+        closeMenu(true);
+        break;
+      case 'Tab':
+        closeMenu(false);
+        break;
+      default:
+        break;
+    }
+  };
+
+  const activeDescendantId =
+    open && activeIndex >= 0 && options[activeIndex]
+      ? `${listboxId}-opt-${activeIndex}`
+      : undefined;
 
   const heightCls = size === 'sm' ? 'h-8 px-2.5 text-xs' : 'h-9 px-3 text-sm';
 
@@ -144,8 +274,11 @@ export function CustomSelect<T extends string = string>({
         aria-label={ariaLabel}
         aria-expanded={open}
         aria-haspopup="listbox"
-        onClick={() => setOpen((o) => !o)}
-        className={`w-full inline-flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-elevated)] border transition-colors duration-150 cursor-pointer ${heightCls} ${
+        aria-controls={open ? listboxId : undefined}
+        aria-activedescendant={activeDescendantId}
+        onClick={() => (open ? closeMenu(false) : openMenu())}
+        onKeyDown={handleKeyDown}
+        className={`w-full inline-flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-elevated)] border transition-colors duration-150 cursor-pointer focus:outline-none focus-visible:border-[var(--accent-gold)] focus-visible:ring-1 focus-visible:ring-[var(--accent-gold)]/50 ${heightCls} ${
           open
             ? 'border-[var(--border-gold)] text-[var(--text-primary)]'
             : 'border-[var(--border-strong)] text-[var(--text-primary)] hover:border-[var(--border-gold)]'
@@ -173,7 +306,11 @@ export function CustomSelect<T extends string = string>({
         createPortal(
           <div
             ref={menuRef}
+            id={listboxId}
             role="listbox"
+            aria-label={ariaLabel}
+            aria-activedescendant={activeDescendantId}
+            onKeyDown={handleKeyDown}
             style={{
               position: 'fixed',
               left: coords.left,
@@ -185,23 +322,34 @@ export function CustomSelect<T extends string = string>({
             }}
             className="overflow-y-auto rounded-lg bg-[#141925]/98 backdrop-blur-xl border border-[var(--border-strong)] shadow-[0_18px_42px_rgba(0,0,0,0.82)] py-1"
           >
-            {options.map((opt) => {
+            {options.map((opt, idx) => {
               const isSelected = opt.value === value;
+              const isActive = idx === activeIndex;
               return (
                 <button
                   key={opt.value}
+                  ref={(el) => {
+                    optionRefs.current[idx] = el;
+                  }}
+                  id={`${listboxId}-opt-${idx}`}
                   type="button"
                   role="option"
+                  tabIndex={-1}
                   aria-selected={isSelected}
+                  aria-disabled={opt.disabled || undefined}
                   disabled={opt.disabled}
-                  onClick={() => {
-                    onChange(opt.value);
-                    setOpen(false);
+                  onMouseEnter={() => {
+                    if (!opt.disabled) setActiveIndex(idx);
                   }}
+                  onClick={() => commitIndex(idx)}
                   className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                     isSelected
-                      ? 'bg-[var(--accent-gold-soft)] text-[var(--accent-gold-hover)] font-medium'
-                      : 'text-[var(--text-primary)] hover:bg-[var(--surface-hover)]'
+                      ? isActive
+                        ? 'bg-[var(--accent-gold-soft)] text-[var(--accent-gold-hover)] font-medium ring-1 ring-inset ring-[var(--border-gold)]/70'
+                        : 'bg-[var(--accent-gold-soft)] text-[var(--accent-gold-hover)] font-medium'
+                      : isActive
+                        ? 'bg-[var(--surface-hover)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--border-gold)]/45'
+                        : 'text-[var(--text-primary)] hover:bg-[var(--surface-hover)]'
                   }`}
                 >
                   <span className="flex items-center gap-2 min-w-0">

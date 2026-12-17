@@ -95,6 +95,7 @@ export const CinematicOnboarding: React.FC<CinematicOnboardingProps> = ({
   // 纯本地向导草稿状态（在最终签署合同建档前，绝不污染任何现有存档或全局 Store！）
   const [universe, setUniverse] = useState<NewDynastyConfig['universe']>('modern');
   const [eraYear, setEraYear] = useState<number>(1991);
+  const [debouncedEraYear, setDebouncedEraYear] = useState<number>(1991);
   const [randomSeed, setRandomSeed] = useState<number>(() => Math.floor(10000 + Math.random() * 89000));
   const [selectedTeamId, setSelectedTeamId] = useState<string>('BOS');
   const [selectedMode, setSelectedMode] = useState<GameMode>(currentMode);
@@ -107,12 +108,19 @@ export const CinematicOnboarding: React.FC<CinematicOnboardingProps> = ({
   const [loadSaveError, setLoadSaveError] = useState<string | null>(null);
   const [timelineReadyTick, setTimelineReadyTick] = useState(0);
 
+  // 防抖历史时代滑块更新（150ms），避免拖动过程中每帧触发快照预加载与时代规则重算
+  useEffect(() => {
+    if (debouncedEraYear === eraYear) return;
+    const timer = window.setTimeout(() => setDebouncedEraYear(eraYear), 150);
+    return () => window.clearTimeout(timer);
+  }, [eraYear, debouncedEraYear]);
+
   // 当用户浏览历史时代或随机年份盲盒模式时，按需精准预加载目标单年数据包 + 172 球星时间轴 + 45 届历史选秀池！
   useEffect(() => {
     if (universe !== 'era' && universe !== 'random-year') return;
     let active = true;
     const targetYear =
-      universe === 'random-year' ? resolveRandomEraStartYear(randomSeed) : eraYear;
+      universe === 'random-year' ? resolveRandomEraStartYear(randomSeed) : debouncedEraYear;
     void Promise.all([
       ensureEraSnapshotLoaded(targetYear),
       ensureStarEraTimelineLoaded(),
@@ -123,7 +131,7 @@ export const CinematicOnboarding: React.FC<CinematicOnboardingProps> = ({
     return () => {
       active = false;
     };
-  }, [universe, eraYear, randomSeed]);
+  }, [universe, debouncedEraYear, randomSeed]);
 
   // 冷启动及每次关闭存档管理弹窗时，实时同步 IndexedDB 本地存档列表（删除存档后不再显示失效的「继续上次王朝」）
   useEffect(() => {
@@ -218,11 +226,11 @@ export const CinematicOnboarding: React.FC<CinematicOnboardingProps> = ({
   const stageOrder: OnboardingStage[] = ['curtain', 'select-universe', 'select-team', 'briefing'];
   const currentStageIdx = stageOrder.indexOf(stage);
 
-  const previewEraCap = useMemo(() => buildHistoricalCapRules(eraYear), [eraYear]);
-  const previewEraRules = useMemo(() => getEraRulesProfile(eraYear + 1), [eraYear]);
+  const previewEraCap = useMemo(() => buildHistoricalCapRules(debouncedEraYear), [debouncedEraYear]);
+  const previewEraRules = useMemo(() => getEraRulesProfile(debouncedEraYear + 1), [debouncedEraYear]);
   const activeEraPreset = useMemo(
-    () => ERA_PRESETS.find((e) => e.startYear === eraYear) ?? null,
-    [eraYear]
+    () => ERA_PRESETS.find((e) => e.startYear === debouncedEraYear) ?? null,
+    [debouncedEraYear]
   );
 
   const universeSummaryLabel = useMemo(() => {
@@ -528,6 +536,7 @@ export const CinematicOnboarding: React.FC<CinematicOnboardingProps> = ({
                   onClick={() => {
                     setUniverse('era');
                     setEraYear(2024);
+                    setDebouncedEraYear(2024);
                   }}
                   className={`px-2.5 py-1 rounded-lg text-[11px] border cursor-pointer transition-colors ${
                     universe === 'era' && eraYear === 2024
@@ -578,6 +587,7 @@ export const CinematicOnboarding: React.FC<CinematicOnboardingProps> = ({
                     onClick={() => {
                       setUniverse('era');
                       setEraYear(era.startYear);
+                      setDebouncedEraYear(era.startYear);
                     }}
                     className={`px-2 py-1 rounded-md text-[11px] border cursor-pointer transition-colors ${
                       universe === 'era' && eraYear === era.startYear
@@ -763,7 +773,7 @@ export const CinematicOnboarding: React.FC<CinematicOnboardingProps> = ({
 
       {/* ==================== STAGE 2: STEP 02 执掌三十支豪门 ==================== */}
       {stage === 'select-team' && previewLeague && selectedTeam && selectedCapTier && (
-        <div className="flex-1 min-h-0 px-6 lg:px-12 py-3 grid grid-cols-1 lg:grid-cols-12 gap-5 overflow-hidden animate-fade-up">
+        <div className="flex-1 min-h-0 px-6 lg:px-12 py-3 grid grid-cols-1 lg:grid-cols-12 gap-5 overflow-y-auto lg:overflow-hidden animate-fade-up">
           {/* 左侧 7 列：30 队矩阵 */}
           <div className="lg:col-span-7 flex flex-col min-h-0">
             <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
@@ -996,11 +1006,15 @@ export const CinematicOnboarding: React.FC<CinematicOnboardingProps> = ({
           {/* 总经理姓名 & 专属存档位命名 */}
           <div className="gm-panel p-4 grid grid-cols-1 md:grid-cols-2 gap-3.5">
             <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-[var(--accent-gold-hover)] flex items-center gap-1.5">
+              <label
+                htmlFor="onboarding-gm-name"
+                className="text-xs font-semibold text-[var(--accent-gold-hover)] flex items-center gap-1.5"
+              >
                 <UserCheck className="w-3.5 h-3.5" />
                 <span>总经理姓名（将出现在老板备忘与联盟头条）</span>
               </label>
               <input
+                id="onboarding-gm-name"
                 type="text"
                 value={gmName}
                 onChange={(e) => setGmName(e.target.value)}
@@ -1011,11 +1025,15 @@ export const CinematicOnboarding: React.FC<CinematicOnboardingProps> = ({
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-[var(--accent-gold-hover)] flex items-center gap-1.5">
+              <label
+                htmlFor="onboarding-save-name"
+                className="text-xs font-semibold text-[var(--accent-gold-hover)] flex items-center gap-1.5"
+              >
                 <HardDrive className="w-3.5 h-3.5" />
                 <span>独立存档槽位名称（签约后自动写入本地 IndexedDB）</span>
               </label>
               <input
+                id="onboarding-save-name"
                 type="text"
                 value={saveName}
                 onChange={(e) => {

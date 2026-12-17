@@ -1,5 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   Award,
   Crown,
   Database,
@@ -26,6 +29,7 @@ import {
   TRAINING_FOCUS_LIST,
 } from '@/engine/playerDevelopment';
 import { useGameStore } from '@/store/useGameStore';
+import { CustomSelect } from '@/components/primitives/CustomSelect';
 import { Term } from '@/components/glossary/Term';
 import { PlayerAvatar } from '@/components/visuals/PlayerAvatar';
 import { PlayerCard2K, PlayerCardInspectorModal } from '@/components/visuals/PlayerCard2K';
@@ -50,6 +54,9 @@ const ERA_LIST: HistoricalEra[] = [
   '2020s-modern',
 ];
 
+type RosterSortKey = 'ovr' | 'pot' | 'age' | 'salary' | 'ppg';
+const ROSTER_POS_OPTIONS: readonly ('ALL' | Position)[] = ['ALL', 'PG', 'SG', 'SF', 'PF', 'C'];
+
 export const RosterPage: React.FC = () => {
   const league = useGameStore((s) => s.league);
   const openPlayer = useGameStore((s) => s.openPlayer);
@@ -65,6 +72,10 @@ export const RosterPage: React.FC = () => {
   const [activeViewMode, setActiveViewMode] = useState<'cards' | 'table'>('cards');
   const [legendViewMode, setLegendViewMode] = useState<'cards' | 'list'>('cards');
   const [gemFilter, setGemFilter] = useState<CardGemTierId | 'all'>('all');
+  const [rosterPosFilter, setRosterPosFilter] = useState<'ALL' | Position>('ALL');
+  const [rosterSortKey, setRosterSortKey] = useState<RosterSortKey>('ovr');
+  const [rosterSortDir, setRosterSortDir] = useState<'desc' | 'asc'>('desc');
+  const [selectedTeamId, setSelectedTeamId] = useState<string>(league.userTeamId);
   const [inspectedCard, setInspectedCard] = useState<UnifiedPlayerCardData | null>(null);
   const [legendSearch, setLegendSearch] = useState('');
   const [legendEra, setLegendEra] = useState<HistoricalEra | 'all'>('all');
@@ -78,6 +89,10 @@ export const RosterPage: React.FC = () => {
   const [officialNbaIndex, setOfficialNbaIndex] = useState<OfficialNbaIndexEntry[]>([]);
   const [indexLoading, setIndexLoading] = useState(false);
   const [confirmWaiveId, setConfirmWaiveId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSelectedTeamId(league.userTeamId);
+  }, [league.userTeamId]);
 
   useEffect(() => {
     if (!confirmWaiveId) return;
@@ -105,44 +120,98 @@ export const RosterPage: React.FC = () => {
     };
   }, [tab, officialNbaIndex.length]);
 
-  const team = league.teams[league.userTeamId];
-  const roster = useMemo(
-    () =>
-      Object.values(league.players)
-        .filter((p) => p.teamId === team.id)
-        .sort((a, b) => b.ovr - a.ovr),
-    [league.players, team.id]
-  );
+  const userTeam = league.teams[league.userTeamId];
+  const effectiveTeamId = league.teams[selectedTeamId] ? selectedTeamId : league.userTeamId;
+  const team = league.teams[effectiveTeamId] ?? userTeam;
+  const isViewingUserTeam = team.id === league.userTeamId;
 
-  // 若交易/裁员后所选宝石分档已无球员，自动回退为全队视图，避免空白筛选态
+  const teamSelectOptions = useMemo(() => {
+    if (tab !== 'active') return [];
+    const allTeams = Object.values(league.teams).sort((a, b) => {
+      if (a.id === league.userTeamId) return -1;
+      if (b.id === league.userTeamId) return 1;
+      return b.wins - a.wins || a.losses - b.losses || a.name.localeCompare(b.name, 'zh-CN');
+    });
+    return allTeams.map((t) => ({
+      value: t.id,
+      label: t.id === league.userTeamId ? `★ ${t.city}${t.name}（本队）` : `${t.city}${t.name}`,
+      sublabel: `${t.wins}-${t.losses}`,
+      accentColor: t.colors.primary,
+    }));
+  }, [tab, league.teams, league.userTeamId]);
+
+  const roster = useMemo(() => {
+    if (tab !== 'active') return [];
+    return Object.values(league.players)
+      .filter((p) => p.teamId === team.id)
+      .sort((a, b) => b.ovr - a.ovr);
+  }, [tab, league.players, team.id]);
+
+  // 若交易/裁员或切换球队后所选宝石分档已无球员，自动回退为全队视图，避免空白筛选态
   const effectiveGemFilter: CardGemTierId | 'all' = useMemo(() => {
     if (gemFilter === 'all') return 'all';
     return roster.some((p) => getPlayerCardGemTier(p.ovr) === gemFilter) ? gemFilter : 'all';
   }, [gemFilter, roster]);
 
-  const filteredRoster = useMemo(
-    () =>
-      roster.filter(
-        (p) => effectiveGemFilter === 'all' || getPlayerCardGemTier(p.ovr) === effectiveGemFilter
-      ),
-    [roster, effectiveGemFilter]
-  );
+  const handleSortToggle = (key: RosterSortKey) => {
+    if (rosterSortKey === key) {
+      setRosterSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+    } else {
+      setRosterSortKey(key);
+      setRosterSortDir(key === 'age' ? 'asc' : 'desc');
+    }
+  };
 
-  const rosterCardEntries = useMemo(
-    () =>
-      filteredRoster.map((p) => ({
-        player: p,
-        cardData: buildCardDataFromPlayer(
-          p,
-          team,
-          league.capRules.seasonLabel,
-          `${formatMoney(p.contract.currentSalary)} · ${p.contract.yearsRemaining}年`
-        ),
-      })),
-    [filteredRoster, team, league.capRules.seasonLabel]
-  );
+  const filteredRoster = useMemo(() => {
+    if (tab !== 'active') return [];
+    const filtered = roster.filter((p) => {
+      if (effectiveGemFilter !== 'all' && getPlayerCardGemTier(p.ovr) !== effectiveGemFilter) {
+        return false;
+      }
+      if (rosterPosFilter !== 'ALL' && p.position !== rosterPosFilter) {
+        return false;
+      }
+      return true;
+    });
+    const dir = rosterSortDir === 'asc' ? 1 : -1;
+    return [...filtered].sort((a, b) => {
+      let diff = 0;
+      switch (rosterSortKey) {
+        case 'ovr':
+          diff = a.ovr - b.ovr;
+          break;
+        case 'pot':
+          diff = a.pot - b.pot;
+          break;
+        case 'age':
+          diff = a.age - b.age;
+          break;
+        case 'salary':
+          diff = a.contract.currentSalary - b.contract.currentSalary;
+          break;
+        case 'ppg':
+          diff = a.stats.ppg - b.stats.ppg;
+          break;
+      }
+      return diff !== 0 ? diff * dir : b.ovr - a.ovr;
+    });
+  }, [tab, roster, effectiveGemFilter, rosterPosFilter, rosterSortKey, rosterSortDir]);
+
+  const rosterCardEntries = useMemo(() => {
+    if (tab !== 'active' || activeViewMode !== 'cards') return [];
+    return filteredRoster.map((p) => ({
+      player: p,
+      cardData: buildCardDataFromPlayer(
+        p,
+        team,
+        league.capRules.seasonLabel,
+        `${formatMoney(p.contract.currentSalary)} · ${p.contract.yearsRemaining}年`
+      ),
+    }));
+  }, [tab, activeViewMode, filteredRoster, team, league.capRules.seasonLabel]);
 
   const filteredLegends = useMemo(() => {
+    if (tab !== 'legends') return [];
     const q = legendSearch.trim().toLowerCase();
     return HISTORICAL_PLAYERS.filter((lg) => {
       if (legendEra !== 'all' && lg.era !== legendEra) return false;
@@ -156,36 +225,39 @@ export const RosterPage: React.FC = () => {
         lg.teamsPlayed.some((t) => t.toLowerCase().includes(q))
       );
     });
-  }, [legendSearch, legendEra, legendPos, onlyNba75]);
+  }, [tab, legendSearch, legendEra, legendPos, onlyNba75]);
 
   // 筛选条件变动时重置传奇卡墙分页，防止一次性挂载 106 张全息动画卡片
   useEffect(() => {
     setLegendPageSize(24);
   }, [legendSearch, legendEra, legendPos, onlyNba75]);
 
-  const legendCardEntries = useMemo(
-    () =>
-      filteredLegends.slice(0, legendPageSize).map((lg) => ({
-        legend: lg,
-        cardData: buildCardDataFromLegend(lg),
-      })),
-    [filteredLegends, legendPageSize]
-  );
+  const legendCardEntries = useMemo(() => {
+    if (tab !== 'legends' || legendViewMode !== 'cards') return [];
+    return filteredLegends.slice(0, legendPageSize).map((lg) => ({
+      legend: lg,
+      cardData: buildCardDataFromLegend(lg),
+    }));
+  }, [tab, legendViewMode, filteredLegends, legendPageSize]);
 
-  // 英文名 -> 详档（现役球员 / 百大名宿）快速索引
+  // 英文名 -> 详档（现役球员 / 百大名宿）快速索引（仅在官方全历史页签激活时构建）
   const detailLookup = useMemo(() => {
     const legendByEng = new Map<string, string>();
+    const activeByEng = new Map<string, string>();
+    if (tab !== 'official-index') {
+      return { legendByEng, activeByEng };
+    }
     for (const lg of HISTORICAL_PLAYERS) {
       legendByEng.set(lg.englishName.toLowerCase(), lg.id);
     }
-    const activeByEng = new Map<string, string>();
     for (const p of Object.values(league.players)) {
       activeByEng.set(p.englishName.toLowerCase(), p.id);
     }
     return { legendByEng, activeByEng };
-  }, [league.players]);
+  }, [tab, league.players]);
 
   const filteredOfficialIndex = useMemo(() => {
+    if (tab !== 'official-index') return [];
     const q = indexQuery.trim().toLowerCase();
     return officialNbaIndex.filter((item) => {
       if (indexStatus === 'active' && !item.isActive) return false;
@@ -195,7 +267,18 @@ export const RosterPage: React.FC = () => {
         item.fullName.toLowerCase().includes(q) || String(item.id).includes(q)
       );
     });
-  }, [officialNbaIndex, indexQuery, indexStatus]);
+  }, [tab, officialNbaIndex, indexQuery, indexStatus]);
+
+  const renderSortIcon = (key: RosterSortKey) => {
+    if (rosterSortKey !== key) {
+      return <ArrowUpDown className="w-3 h-3 opacity-45 shrink-0" />;
+    }
+    return rosterSortDir === 'desc' ? (
+      <ArrowDown className="w-3 h-3 text-[var(--accent-gold)] shrink-0" />
+    ) : (
+      <ArrowUp className="w-3 h-3 text-[var(--accent-gold)] shrink-0" />
+    );
+  };
 
   return (
     <div className="space-y-4">
@@ -276,86 +359,151 @@ export const RosterPage: React.FC = () => {
         </div>
       </section>
 
-      {/* ==================== TAB 1: 本队现役大名单（支持 2K27 典藏卡墙 / 精简数据表双视图） ==================== */}
+      {/* ==================== TAB 1: 联盟 30 队现役大名单（支持 2K27 典藏卡墙 / 精简数据表双视图） ==================== */}
       {tab === 'active' && (
         <div className="space-y-3">
-          <section className="gm-panel p-3 flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-              <span className="inline-flex items-center gap-1 text-[var(--text-secondary)] mr-1">
-                <Sparkles className="w-3.5 h-3.5 text-[var(--accent-gold)]" />
-                <span>宝石筛选：</span>
-              </span>
-              <button
-                type="button"
-                onClick={() => setGemFilter('all')}
-                className={`px-2 py-1 rounded-md border cursor-pointer transition-colors ${
-                  effectiveGemFilter === 'all'
-                    ? 'bg-[var(--accent-gold-soft)] border-[var(--border-gold)] text-[var(--accent-gold-hover)] font-semibold'
-                    : 'bg-black/35 border-white/10 text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                全队 ({roster.length})
-              </button>
-              {CARD_GEM_ORDER.map((gid) => {
-                const cnt = roster.filter((p) => getPlayerCardGemTier(p.ovr) === gid).length;
-                if (cnt === 0) return null;
-                const th = CARD_GEM_THEMES[gid];
-                return (
+          <section className="gm-panel p-3 space-y-2.5">
+            {/* 第一行：30 队球探切换 + 位置筛选 + 视图切换 */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <CustomSelect
+                  size="sm"
+                  value={effectiveTeamId}
+                  options={teamSelectOptions}
+                  onChange={(tid) => {
+                    setSelectedTeamId(tid);
+                    setGemFilter('all');
+                    setConfirmWaiveId(null);
+                  }}
+                  ariaLabel="切换查看联盟 30 支球队阵容"
+                  className="w-56"
+                />
+                {!isViewingUserTeam && (
                   <button
-                    key={gid}
                     type="button"
-                    onClick={() => setGemFilter(gid)}
-                    className={`px-2 py-1 rounded-md border cursor-pointer transition-colors ${
-                      effectiveGemFilter === gid
-                        ? 'font-semibold text-white'
-                        : 'bg-black/35 border-white/10 text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                    }`}
-                    style={
-                      effectiveGemFilter === gid
-                        ? {
-                            background: `${th.borderHex}2E`,
-                            borderColor: th.borderHex,
-                            color: th.accentHex,
-                          }
-                        : undefined
-                    }
+                    onClick={() => {
+                      setSelectedTeamId(league.userTeamId);
+                      setGemFilter('all');
+                    }}
+                    className="h-8 px-2.5 rounded-lg bg-[var(--accent-gold-soft)] border border-[var(--border-gold)]/70 text-[11px] font-medium text-[var(--accent-gold-hover)] hover:bg-[var(--accent-gold)]/25 cursor-pointer transition-colors"
                   >
-                    {th.labelZh} ({cnt})
+                    返回本队 ({userTeam.abbr})
                   </button>
-                );
-              })}
+                )}
+
+                <div
+                  role="group"
+                  aria-label="按位置筛选球员"
+                  className="inline-flex items-center p-0.5 rounded-lg bg-black/50 border border-white/12 text-[11px]"
+                >
+                  {ROSTER_POS_OPTIONS.map((pos) => (
+                    <button
+                      key={pos}
+                      type="button"
+                      onClick={() => setRosterPosFilter(pos)}
+                      className={`h-7 px-2 rounded-md cursor-pointer transition-colors ${
+                        rosterPosFilter === pos
+                          ? 'bg-[var(--bg-elevated)] text-[var(--accent-gold-hover)] font-semibold'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {pos}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="inline-flex items-center p-0.5 rounded-lg bg-black/50 border border-white/12 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setActiveViewMode('cards')}
+                  className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md cursor-pointer transition-colors ${
+                    activeViewMode === 'cards'
+                      ? 'bg-[var(--accent-gold)] text-[#05070B] font-bold'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                  <span>2K 球员卡墙</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveViewMode('table')}
+                  className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md cursor-pointer transition-colors ${
+                    activeViewMode === 'table'
+                      ? 'bg-[var(--accent-gold)] text-[#05070B] font-bold'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <List className="w-3.5 h-3.5" />
+                  <span>合同与数据表</span>
+                </button>
+              </div>
             </div>
 
-            <div className="inline-flex items-center p-0.5 rounded-lg bg-black/50 border border-white/12 text-xs">
-              <button
-                type="button"
-                onClick={() => setActiveViewMode('cards')}
-                className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md cursor-pointer transition-colors ${
-                  activeViewMode === 'cards'
-                    ? 'bg-[var(--accent-gold)] text-[#05070B] font-bold'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <LayoutGrid className="w-3.5 h-3.5" />
-                <span>2K 球员卡墙</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveViewMode('table')}
-                className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md cursor-pointer transition-colors ${
-                  activeViewMode === 'table'
-                    ? 'bg-[var(--accent-gold)] text-[#05070B] font-bold'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                <List className="w-3.5 h-3.5" />
-                <span>合同与数据表</span>
-              </button>
+            {/* 第二行：宝石分档筛选 + 排序快捷状态 */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/[0.07]">
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="inline-flex items-center gap-1 text-[var(--text-secondary)] mr-1">
+                  <Sparkles className="w-3.5 h-3.5 text-[var(--accent-gold)]" />
+                  <span>宝石筛选：</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setGemFilter('all')}
+                  className={`px-2 py-1 rounded-md border cursor-pointer transition-colors ${
+                    effectiveGemFilter === 'all'
+                      ? 'bg-[var(--accent-gold-soft)] border-[var(--border-gold)] text-[var(--accent-gold-hover)] font-semibold'
+                      : 'bg-black/35 border-white/10 text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  全队 ({roster.length})
+                </button>
+                {CARD_GEM_ORDER.map((gid) => {
+                  const cnt = roster.filter((p) => getPlayerCardGemTier(p.ovr) === gid).length;
+                  if (cnt === 0) return null;
+                  const th = CARD_GEM_THEMES[gid];
+                  return (
+                    <button
+                      key={gid}
+                      type="button"
+                      onClick={() => setGemFilter(gid)}
+                      className={`px-2 py-1 rounded-md border cursor-pointer transition-colors ${
+                        effectiveGemFilter === gid
+                          ? 'font-semibold text-white'
+                          : 'bg-black/35 border-white/10 text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                      style={
+                        effectiveGemFilter === gid
+                          ? {
+                              background: `${th.borderHex}2E`,
+                              borderColor: th.borderHex,
+                              color: th.accentHex,
+                            }
+                          : undefined
+                      }
+                    >
+                      {th.labelZh} ({cnt})
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
+                {!isViewingUserTeam && (
+                  <span className="px-2 py-0.5 rounded bg-[#5C9CFF]/15 border border-[#5C9CFF]/40 text-[#93C5FD]">
+                    球探视察模式（只读）
+                  </span>
+                )}
+                <span>
+                  显示 <strong className="text-[var(--text-primary)] tabular-nums">{filteredRoster.length}</strong> / {roster.length} 人
+                </span>
+              </div>
             </div>
           </section>
 
-          {/* 青年才俊定向养成 & G-League 发展联盟实验室（Phase 2） */}
-          {(() => {
+          {/* 青年才俊定向养成 & G-League 发展联盟实验室（仅本队可操作） */}
+          {isViewingUserTeam && (() => {
             const youngCore = roster.filter((p) => p.age <= 28 || p.inGLeague);
             if (youngCore.length === 0) return null;
             return (
@@ -453,7 +601,26 @@ export const RosterPage: React.FC = () => {
             );
           })()}
 
-          {activeViewMode === 'cards' ? (
+          {filteredRoster.length === 0 ? (
+            <section className="gm-panel p-8 text-center space-y-2">
+              <div className="text-sm font-semibold text-[var(--text-primary)]">
+                当前筛选条件下暂无符合条件的球员
+              </div>
+              <p className="text-xs text-[var(--text-muted)] m-0">
+                可重置位置或宝石筛选以查看 {team.city}{team.name} 完整大名单。
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setRosterPosFilter('ALL');
+                  setGemFilter('all');
+                }}
+                className="mt-1 px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] border border-white/15 text-xs text-[var(--accent-gold-hover)] cursor-pointer"
+              >
+                重置筛选
+              </button>
+            </section>
+          ) : activeViewMode === 'cards' ? (
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3.5">
               {rosterCardEntries.map(({ player: p, cardData }) => (
                 <div key={p.id} className="flex flex-col gap-1.5">
@@ -489,13 +656,102 @@ export const RosterPage: React.FC = () => {
                 <tr className="bg-white/[0.04] border-b border-white/10 text-[var(--text-secondary)]">
                   <th className="py-2.5 px-3 font-medium">球员</th>
                   <th className="py-2.5 px-2 font-medium">位置</th>
-                  <th className="py-2.5 px-2 font-medium text-right">年龄</th>
-                  <th className="py-2.5 px-2 font-medium text-right">OVR</th>
-                  <th className="py-2.5 px-2 font-medium text-right">
-                    <Term id="player-potential">潜力</Term>
+                  <th
+                    className="py-2.5 px-2 font-medium text-right"
+                    aria-sort={
+                      rosterSortKey === 'age'
+                        ? rosterSortDir === 'asc'
+                          ? 'ascending'
+                          : 'descending'
+                        : 'none'
+                    }
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleSortToggle('age')}
+                      className="inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer"
+                    >
+                      <span>年龄</span>
+                      {renderSortIcon('age')}
+                    </button>
                   </th>
-                  <th className="py-2.5 px-2 font-medium text-right">场均数据</th>
-                  <th className="py-2.5 px-2 font-medium text-right">本季薪资</th>
+                  <th
+                    className="py-2.5 px-2 font-medium text-right"
+                    aria-sort={
+                      rosterSortKey === 'ovr'
+                        ? rosterSortDir === 'asc'
+                          ? 'ascending'
+                          : 'descending'
+                        : 'none'
+                    }
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleSortToggle('ovr')}
+                      className="inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer"
+                    >
+                      <span>OVR</span>
+                      {renderSortIcon('ovr')}
+                    </button>
+                  </th>
+                  <th
+                    className="py-2.5 px-2 font-medium text-right"
+                    aria-sort={
+                      rosterSortKey === 'pot'
+                        ? rosterSortDir === 'asc'
+                          ? 'ascending'
+                          : 'descending'
+                        : 'none'
+                    }
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleSortToggle('pot')}
+                      className="inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer"
+                    >
+                      <Term id="player-potential">潜力</Term>
+                      {renderSortIcon('pot')}
+                    </button>
+                  </th>
+                  <th
+                    className="py-2.5 px-2 font-medium text-right"
+                    aria-sort={
+                      rosterSortKey === 'ppg'
+                        ? rosterSortDir === 'asc'
+                          ? 'ascending'
+                          : 'descending'
+                        : 'none'
+                    }
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleSortToggle('ppg')}
+                      className="inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer"
+                      title="按场均得分排序"
+                    >
+                      <span>场均数据</span>
+                      {renderSortIcon('ppg')}
+                    </button>
+                  </th>
+                  <th
+                    className="py-2.5 px-2 font-medium text-right"
+                    aria-sort={
+                      rosterSortKey === 'salary'
+                        ? rosterSortDir === 'asc'
+                          ? 'ascending'
+                          : 'descending'
+                        : 'none'
+                    }
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleSortToggle('salary')}
+                      className="inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer"
+                    >
+                      <span>本季薪资</span>
+                      {renderSortIcon('salary')}
+                    </button>
+                  </th>
                   <th className="py-2.5 px-2 font-medium">
                     <Term id="bird-rights">鸟权</Term> / 条款
                   </th>
@@ -503,7 +759,9 @@ export const RosterPage: React.FC = () => {
                     <Term id="morale">士气</Term>
                   </th>
                   <th className="py-2.5 px-3 font-medium text-right">TradeValue</th>
-                  <th className="py-2.5 px-2.5 font-medium text-right">合同操作</th>
+                  {isViewingUserTeam && (
+                    <th className="py-2.5 px-2.5 font-medium text-right">合同操作</th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/[0.06]">
@@ -527,8 +785,16 @@ export const RosterPage: React.FC = () => {
                   return (
                     <tr
                       key={p.id}
+                      tabIndex={0}
                       onClick={() => openPlayer(p.id)}
-                      className="hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
+                      onKeyDown={(e) => {
+                        if (e.target !== e.currentTarget) return;
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          openPlayer(p.id);
+                        }
+                      }}
+                      className="hover:bg-[var(--surface-hover)] focus:outline-none focus-visible:bg-[var(--surface-hover)] focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--accent-gold)] transition-colors cursor-pointer"
                     >
                       <td className="py-2.5 px-3">
                         <div className="flex items-center gap-2.5">
@@ -628,6 +894,7 @@ export const RosterPage: React.FC = () => {
                       <td className="py-2.5 px-3 text-right font-display text-base font-bold text-[var(--text-primary)] tabular-nums">
                         {tv}
                       </td>
+                      {isViewingUserTeam && (
                       <td
                         className="py-2.5 px-2.5 text-right whitespace-nowrap"
                         onClick={(e) => e.stopPropagation()}
@@ -727,6 +994,7 @@ export const RosterPage: React.FC = () => {
                           })()}
                         </div>
                       </td>
+                      )}
                     </tr>
                   );
                 })}
@@ -773,12 +1041,12 @@ export const RosterPage: React.FC = () => {
                 本档退役名人堂与高挂球衣殿堂（Hall of Fame）
               </h2>
               <span className="text-[11px] text-[var(--text-muted)]">
-                本队已退役球衣：{(team.retiredJerseys ?? []).length} 件（实时悬吊于主场 3D 球馆穹顶）
+                本队已退役球衣：{(userTeam.retiredJerseys ?? []).length} 件（实时悬吊于主场 3D 球馆穹顶）
               </span>
             </div>
-            {(team.retiredJerseys ?? []).length > 0 && (
+            {(userTeam.retiredJerseys ?? []).length > 0 && (
               <div className="flex flex-wrap gap-2 pb-1">
-                {(team.retiredJerseys ?? []).map((rj) => (
+                {(userTeam.retiredJerseys ?? []).map((rj) => (
                   <span
                     key={`${rj.jersey}-${rj.playerName}`}
                     className="px-2.5 py-1 rounded-lg bg-[var(--accent-gold-soft)]/50 border border-[var(--border-gold)] text-xs font-semibold text-[var(--accent-gold-hover)]"
@@ -795,8 +1063,8 @@ export const RosterPage: React.FC = () => {
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
                 {league.hallOfFame.map((h) => {
-                  const isOwnTeam = h.primaryTeamId === team.id;
-                  const alreadyRetired = (team.retiredJerseys ?? []).some(
+                  const isOwnTeam = h.primaryTeamId === userTeam.id;
+                  const alreadyRetired = (userTeam.retiredJerseys ?? []).some(
                     (r) => r.jersey === h.jerseyRetired
                   );
                   return (

@@ -14,8 +14,34 @@ import {
 } from 'lucide-react';
 import type { BadgeTier } from '@/domain';
 import { ensureAllHistoryPortraitIndex, getPlayerPortraitUrl } from '@/data/playerMedia';
-import { resolveSignatureProfile } from '@/features/simcast/signatureProfiles';
-import { exportPlayerCardPng } from '@/utils/playerCardExport';
+
+interface SignatureTagSummary {
+  readonly isSuperstar: boolean;
+  readonly signatureTag?: string;
+}
+
+type ResolveSignatureFn = (
+  englishName: string | undefined,
+  position: string,
+  fallbackId?: string
+) => SignatureTagSummary;
+
+const FALLBACK_SIGNATURE: SignatureTagSummary = { isSuperstar: false };
+let cachedResolveSignature: ResolveSignatureFn | null = null;
+let signatureLoadPromise: Promise<ResolveSignatureFn | null> | null = null;
+
+function ensureSignatureResolver(): Promise<ResolveSignatureFn | null> {
+  if (cachedResolveSignature) return Promise.resolve(cachedResolveSignature);
+  if (!signatureLoadPromise) {
+    signatureLoadPromise = import('@/features/simcast/signatureProfiles')
+      .then((mod) => {
+        cachedResolveSignature = mod.resolveSignatureProfile;
+        return cachedResolveSignature;
+      })
+      .catch(() => null);
+  }
+  return signatureLoadPromise;
+}
 import { TeamLogo } from './TeamLogo';
 import { HalfCourtHotZones } from './HalfCourtHotZones';
 import {
@@ -86,10 +112,30 @@ export const PlayerCard2K: React.FC<PlayerCard2KProps> = React.memo(
       };
     }, [portraitUrl, data.englishName]);
 
+    const [sigResolver, setSigResolver] = useState<ResolveSignatureFn | null>(
+      () => cachedResolveSignature
+    );
+
+    useEffect(() => {
+      if (sigResolver) return;
+      let cancelled = false;
+      void ensureSignatureResolver().then((fn) => {
+        if (!cancelled && fn) {
+          setSigResolver(() => fn);
+        }
+      });
+      return () => {
+        cancelled = true;
+      };
+    }, [sigResolver]);
+
     const theme = useMemo(() => getPlayerCardTheme(data.ovr), [data.ovr]);
     const sig = useMemo(
-      () => resolveSignatureProfile(data.englishName, data.position, data.id),
-      [data.englishName, data.position, data.id]
+      () =>
+        sigResolver
+          ? sigResolver(data.englishName, data.position, data.id)
+          : FALLBACK_SIGNATURE,
+      [sigResolver, data.englishName, data.position, data.id]
     );
 
     const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -752,20 +798,40 @@ export const PlayerCardInspectorModal: React.FC<{
 }> = ({ data, onClose }) => {
   const [flipped, setFlipped] = useState(false);
   const [exportState, setExportState] = useState<'idle' | 'working' | 'done' | 'error'>('idle');
+  const onCloseRef = useRef(onClose);
+  const exportTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (exportTimerRef.current !== null) {
+        window.clearTimeout(exportTimerRef.current);
+        exportTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setFlipped(false);
     setExportState('idle');
   }, [data?.id]);
 
+  const isOpen = Boolean(data);
+
   // 捕获阶段优先拦截 Escape 与 F，防止底层 RightContextDrawer / CommandPalette 抢先响应导致抽屉被连带误关！
   useEffect(() => {
-    if (!data) return;
+    if (!isOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopImmediatePropagation();
-        onClose();
+        onCloseRef.current();
         return;
       }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -782,19 +848,32 @@ export const PlayerCardInspectorModal: React.FC<{
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [data, onClose]);
+  }, [isOpen]);
 
   if (!data || typeof document === 'undefined') return null;
+
+  const scheduleResetExportState = () => {
+    if (exportTimerRef.current !== null) {
+      window.clearTimeout(exportTimerRef.current);
+    }
+    exportTimerRef.current = window.setTimeout(() => {
+      exportTimerRef.current = null;
+      if (mountedRef.current) setExportState('idle');
+    }, 2400);
+  };
 
   const handleExport = async () => {
     setExportState('working');
     try {
+      const { exportPlayerCardPng } = await import('@/utils/playerCardExport');
       const ok = await exportPlayerCardPng(data);
+      if (!mountedRef.current) return;
       setExportState(ok ? 'done' : 'error');
-      window.setTimeout(() => setExportState('idle'), 2400);
+      scheduleResetExportState();
     } catch {
+      if (!mountedRef.current) return;
       setExportState('error');
-      window.setTimeout(() => setExportState('idle'), 2400);
+      scheduleResetExportState();
     }
   };
 
@@ -878,11 +957,34 @@ export const PlayerCardShowcaseWidget: React.FC<{
   const [flipped, setFlipped] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [exportState, setExportState] = useState<'idle' | 'working' | 'done' | 'error'>('idle');
+  const exportTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (exportTimerRef.current !== null) {
+        window.clearTimeout(exportTimerRef.current);
+        exportTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setFlipped(false);
     setExportState('idle');
   }, [data.id]);
+
+  const scheduleResetExportState = () => {
+    if (exportTimerRef.current !== null) {
+      window.clearTimeout(exportTimerRef.current);
+    }
+    exportTimerRef.current = window.setTimeout(() => {
+      exportTimerRef.current = null;
+      if (mountedRef.current) setExportState('idle');
+    }, 2200);
+  };
 
   return (
     <div className="space-y-2">
@@ -915,12 +1017,15 @@ export const PlayerCardShowcaseWidget: React.FC<{
           onClick={async () => {
             setExportState('working');
             try {
+              const { exportPlayerCardPng } = await import('@/utils/playerCardExport');
               const ok = await exportPlayerCardPng(data);
+              if (!mountedRef.current) return;
               setExportState(ok ? 'done' : 'error');
-              window.setTimeout(() => setExportState('idle'), 2200);
+              scheduleResetExportState();
             } catch {
+              if (!mountedRef.current) return;
               setExportState('error');
-              window.setTimeout(() => setExportState('idle'), 2200);
+              scheduleResetExportState();
             }
           }}
           className="h-8 rounded-lg bg-[var(--accent-gold-soft)] hover:bg-[var(--accent-gold)]/25 border border-[var(--border-gold)]/70 text-[var(--accent-gold-hover)] font-medium inline-flex items-center justify-center gap-1 cursor-pointer transition-colors disabled:opacity-60"

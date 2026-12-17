@@ -275,6 +275,44 @@ export const TradePage: React.FC = () => {
     return map;
   }, [slotTeamIdsKey, league.teams]);
 
+  const userSummary = useMemo(
+    () => validation.teamSummaries.find((s) => s.teamId === league.userTeamId),
+    [validation.teamSummaries, league.userTeamId]
+  );
+
+  // 实时汇总用户球队「送出 vs 得到」资产数量，供底部粘性对比提交栏展示
+  const stickyPackageCounts = useMemo(() => {
+    const outPlayers = userDraftSlot?.playersOut.length ?? 0;
+    const outPicks = userDraftSlot?.picksOut.length ?? 0;
+    let inPlayers = 0;
+    let inPicks = 0;
+    const allIds = tradeDraft.teams.map((t) => t.teamId);
+
+    for (const slot of tradeDraft.teams) {
+      if (slot.teamId === league.userTeamId) continue;
+      const otherIds = allIds.filter((id) => id !== slot.teamId);
+      const fallbackDest = otherIds[0];
+      for (const pid of slot.playersOut) {
+        const dest = slot.playerDestinations?.[pid];
+        const resolved = dest && otherIds.includes(dest) ? dest : fallbackDest;
+        if (resolved === league.userTeamId) inPlayers += 1;
+      }
+      for (const pk of slot.picksOut) {
+        const dest = slot.pickDestinations?.[pk.id];
+        const resolved = dest && otherIds.includes(dest) ? dest : fallbackDest;
+        if (resolved === league.userTeamId) inPicks += 1;
+      }
+    }
+
+    const totalAssetsSelected = tradeDraft.teams.reduce(
+      (sum, t) =>
+        sum + t.playersOut.length + t.picksOut.length + (mode === 'pro' && t.cashOut > 0 ? 1 : 0),
+      0
+    );
+
+    return { outPlayers, outPicks, inPlayers, inPicks, totalAssetsSelected };
+  }, [tradeDraft.teams, league.userTeamId, userDraftSlot, mode]);
+
   return (
     <div className="space-y-4 min-w-0">
       {/* 顶部模式横幅与操作工具栏 */}
@@ -1142,6 +1180,107 @@ export const TradePage: React.FC = () => {
             </div>
           );
         })}
+      </section>
+
+      {/* 底部粘性交易包裹对比与快捷提交栏（长阵容滚动时无需反复滚回顶部） */}
+      <section
+        aria-label="交易包裹实时对比与提交栏"
+        className={`sticky bottom-2 z-30 rounded-xl px-4 py-3 backdrop-blur-xl border shadow-[0_-10px_32px_rgba(0,0,0,0.65)] flex flex-wrap items-center justify-between gap-3 transition-colors ${
+          blockingViolations.length > 0
+            ? 'bg-[#160D11]/95 border-[#EB5E5E]/55'
+            : canSubmit
+              ? 'bg-[#0C1914]/95 border-[#3FB97A]/55'
+              : 'bg-[#0B0F1A]/95 border-[var(--border-gold)]/45'
+        }`}
+      >
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs min-w-0">
+          <div className="flex items-center gap-2">
+            <span className="text-[10px] font-mono-code uppercase px-1.5 py-0.5 rounded bg-white/[0.06] text-[var(--text-muted)]">
+              送出
+            </span>
+            <span className="font-semibold text-[var(--text-primary)] tabular-nums">
+              {stickyPackageCounts.outPlayers} 球员
+              {stickyPackageCounts.outPicks > 0 ? ` + ${stickyPackageCounts.outPicks} 签` : ''}
+            </span>
+            <span className="font-mono-code text-[var(--text-secondary)] tabular-nums">
+              {formatMoney(userSummary?.outgoingSalary ?? 0)}
+            </span>
+          </div>
+
+          <ArrowLeftRight className="w-3.5 h-3.5 text-[var(--accent-gold)] shrink-0" />
+
+          <div className="flex items-center gap-2">
+            <span className="text-[10px] font-mono-code uppercase px-1.5 py-0.5 rounded bg-[var(--accent-gold-soft)] text-[var(--accent-gold-hover)]">
+              得到
+            </span>
+            <span className="font-semibold text-[var(--accent-gold-hover)] tabular-nums">
+              {stickyPackageCounts.inPlayers} 球员
+              {stickyPackageCounts.inPicks > 0 ? ` + ${stickyPackageCounts.inPicks} 签` : ''}
+            </span>
+            <span className="font-mono-code text-[var(--text-secondary)] tabular-nums">
+              {formatMoney(userSummary?.incomingMatchingSalary ?? 0)}
+            </span>
+          </div>
+
+          <span
+            title={blockingViolations[0]?.message ?? submitDisabledReason}
+            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border ${
+              stickyPackageCounts.totalAssetsSelected === 0
+                ? 'bg-white/[0.05] border-white/12 text-[var(--text-muted)]'
+                : blockingViolations.length > 0
+                  ? 'bg-[#EB5E5E]/20 border-[#EB5E5E]/50 text-[#FCA5A5]'
+                  : canSubmit
+                    ? 'bg-[#3FB97A]/20 border-[#3FB97A]/50 text-[#6EE7A8]'
+                    : validation.valid
+                      ? 'bg-[#E0A938]/18 border-[#E0A938]/45 text-[#FDE68A]'
+                      : 'bg-white/[0.06] border-white/12 text-[var(--text-secondary)]'
+            }`}
+          >
+            {stickyPackageCounts.totalAssetsSelected === 0 ? (
+              '请在上方勾选双方筹码'
+            ) : blockingViolations.length > 0 ? (
+              <>
+                <ShieldAlert className="w-3 h-3 shrink-0" />
+                <span>{blockingViolations.length} 项合规阻断</span>
+              </>
+            ) : canSubmit ? (
+              <>
+                <CheckCircle2 className="w-3 h-3 shrink-0" />
+                <span>{mode === 'pro' ? '薪资配平合规 · AI 同意成交' : '自由交易就绪 · AI 同意'}</span>
+              </>
+            ) : validation.valid ? (
+              <span>{mode === 'pro' ? '薪资合规 · 待对方同意' : '待对方同意'}</span>
+            ) : (
+              <span>请补齐交易双方筹码</span>
+            )}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={stickyPackageCounts.totalAssetsSelected === 0}
+            onClick={resetTradeDraft}
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>清空</span>
+          </Button>
+          <Button
+            variant={canSubmit ? 'gold' : 'secondary'}
+            size="sm"
+            disabled={!canSubmit && !canProbeOffer}
+            title={
+              canProbeOffer
+                ? '方案符合 CBA 但对方暂未同意：点击将正式递交试探报价（低价压价会消耗对方耐心，归零触发 14 天冷静期）'
+                : submitDisabledReason
+            }
+            onClick={commitCurrentTrade}
+          >
+            <ArrowLeftRight className="w-3.5 h-3.5" />
+            <span>{canProbeOffer ? '试探提交报价' : '提交交易'}</span>
+          </Button>
+        </div>
       </section>
 
       {/* 已完成交易日志 */}

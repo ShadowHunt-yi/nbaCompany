@@ -209,7 +209,7 @@ describe('Hero Continuous SkinnedMesh GLB & Runtime Rig (M2a)', () => {
     setHeroShadowCasting(heroA, true);
     expect(heroA.bodySkinMesh.castShadow).toBe(true);
 
-    // Uniform re-skinning
+    // Uniform re-skinning with crisp multi-tone DataTextures on HeroShoes & HeroShorts
     applyHeroTeamUniform(heroB, {
       primaryColor: new THREE.Color(0xce1141),
       secondaryColor: new THREE.Color(0x111111),
@@ -217,7 +217,31 @@ describe('Hero Continuous SkinnedMesh GLB & Runtime Rig (M2a)', () => {
       isHome: false,
     });
     expect(heroB.materials.skinMat.color.getHex()).toBe(0x7b4c2f);
-    expect(heroB.materials.shoeMat.color.getHex()).toBe(0xce1141);
+    expect(heroB.materials.shoeMat.map).toBeInstanceOf(THREE.DataTexture);
+    expect(heroB.materials.shortsMat.map).toBeInstanceOf(THREE.DataTexture);
+    expect(heroB.materials.shoeMat.color.getHex()).toBe(0xffffff);
+    expect(heroB.materials.shortsMat.color.getHex()).toBe(0xffffff);
+
+    // Verify HeroShoes texture contains crisp white midsole (v≈0.16), team red upper (v≈0.45), and white crew sock (v≈0.82)
+    const shoeImg = (heroB.materials.shoeMat.map as THREE.DataTexture).image;
+    const shoeData = shoeImg.data as Uint8Array;
+    const samplePixel = (data: Uint8Array, w: number, h: number, u: number, v: number) => {
+      const px = Math.min(w - 1, Math.max(0, Math.round(u * (w - 1))));
+      const py = Math.min(h - 1, Math.max(0, Math.round(v * (h - 1))));
+      const i = (py * w + px) * 4;
+      return [data[i], data[i + 1], data[i + 2]] as const;
+    };
+    const [msR, msG, msB] = samplePixel(shoeData, shoeImg.width, shoeImg.height, 0.5, 0.16);
+    expect(msR).toBeGreaterThan(225);
+    expect(msG).toBeGreaterThan(225);
+    expect(msB).toBeGreaterThan(225);
+    const [upR, upG] = samplePixel(shoeData, shoeImg.width, shoeImg.height, 0.5, 0.58);
+    expect(upR).toBeGreaterThan(150);
+    expect(upG).toBeLessThan(60);
+    const [skR, skG, skB] = samplePixel(shoeData, shoeImg.width, shoeImg.height, 0.5, 0.82);
+    expect(skR).toBeGreaterThan(225);
+    expect(skG).toBeGreaterThan(225);
+    expect(skB).toBeGreaterThan(225);
 
     // Disposing heroA must NOT corrupt heroB's shared geometries
     heroA.dispose();
@@ -452,6 +476,142 @@ describe('Hero Continuous SkinnedMesh GLB & Runtime Rig (M2a)', () => {
         }
       }
     }
+
+    hero.dispose();
+  });
+
+  it('prevents thigh-through-shorts clipping in deep defensive squat via matched hip skinning and clearance', async () => {
+    const template = await loadHeroTemplateFromDisk();
+    const hero = createHeroSkinnedRigFromAsset(template);
+
+    // Extreme deep defensive squat (wide athletic stance + deep hip & knee flexion)
+    const squat = createZeroPose();
+    squat.pelvisY = -0.22;
+    squat.pelvisPitch = 0.24;
+    squat.lHipX = -1.35;
+    squat.rHipX = -1.35;
+    squat.lHipZ = -0.35;
+    squat.rHipZ = 0.35;
+    squat.lKneeX = 1.85;
+    squat.rKneeX = 1.85;
+    squat.lAnkleX = -0.45;
+    squat.rAnkleX = -0.45;
+
+    applyPoseToHeroRig(hero, squat);
+    hero.root.updateMatrixWorld(true);
+    hero.skeleton.update();
+
+    // Helper: compute exact Linear Blend Skinning world position for a vertex
+    const boneMats = hero.skeleton.bones.map((bone, idx) =>
+      new THREE.Matrix4().multiplyMatrices(bone.matrixWorld, hero.skeleton.boneInverses[idx])
+    );
+    const skinVertex = (
+      geo: THREE.BufferGeometry,
+      vertIdx: number,
+      out: THREE.Vector3
+    ): THREE.Vector3 => {
+      const pos = geo.attributes.position as THREE.BufferAttribute;
+      const si = geo.attributes.skinIndex as THREE.BufferAttribute;
+      const sw = geo.attributes.skinWeight as THREE.BufferAttribute;
+      const bindV = new THREE.Vector3(pos.getX(vertIdx), pos.getY(vertIdx), pos.getZ(vertIdx));
+      const tmp = new THREE.Vector3();
+      out.set(0, 0, 0);
+      const bIds = [si.getX(vertIdx), si.getY(vertIdx), si.getZ(vertIdx), si.getW(vertIdx)];
+      const wts = [sw.getX(vertIdx), sw.getY(vertIdx), sw.getZ(vertIdx), sw.getW(vertIdx)];
+      for (let k = 0; k < 4; k++) {
+        if (wts[k] <= 1e-6) continue;
+        tmp.copy(bindV).applyMatrix4(boneMats[bIds[k]]);
+        out.addScaledVector(tmp, wts[k]);
+      }
+      return out;
+    };
+
+    const hipPosL = new THREE.Vector3();
+    const kneePosL = new THREE.Vector3();
+    const hipPosR = new THREE.Vector3();
+    const kneePosR = new THREE.Vector3();
+    hero.bones.L_Hip.getWorldPosition(hipPosL);
+    hero.bones.L_Knee.getWorldPosition(kneePosL);
+    hero.bones.R_Hip.getWorldPosition(hipPosR);
+    hero.bones.R_Knee.getWorldPosition(kneePosR);
+
+    const radialDistFromAxis = (p: THREE.Vector3, a: THREE.Vector3, b: THREE.Vector3) => {
+      const ab = b.clone().sub(a);
+      const t = THREE.MathUtils.clamp(p.clone().sub(a).dot(ab) / Math.max(1e-6, ab.lengthSq()), 0, 1);
+      const proj = a.clone().addScaledVector(ab, t);
+      return { r: p.distanceTo(proj), t };
+    };
+
+    // Measure min outer shorts radius vs max concealed thigh radius along each thigh axis (t ∈ [0.10, 0.72])
+    const shortsGeo = hero.shortsMesh.geometry;
+    const shortsPos = shortsGeo.attributes.position as THREE.BufferAttribute;
+    const minShortsRadiusL = new Array<number>(6).fill(Infinity);
+    const minShortsRadiusR = new Array<number>(6).fill(Infinity);
+    const skinned = new THREE.Vector3();
+
+    for (let i = 0; i < shortsPos.count; i++) {
+      const by = shortsPos.getY(i);
+      const bx = shortsPos.getX(i);
+      // Exclude inner hem return lip (by ≈ 0.454, smaller inner radius) and top waistband (by > 0.72)
+      if (by < 0.46 || by > 0.70 || Math.abs(bx) < 0.03) continue;
+      skinVertex(shortsGeo, i, skinned);
+      const isLeft = bx < 0;
+      const { r, t } = radialDistFromAxis(
+        skinned,
+        isLeft ? hipPosL : hipPosR,
+        isLeft ? kneePosL : kneePosR
+      );
+      if (t >= 0.08 && t <= 0.78) {
+        const bin = Math.min(5, Math.floor(((t - 0.08) / 0.70) * 6));
+        if (isLeft) minShortsRadiusL[bin] = Math.min(minShortsRadiusL[bin], r);
+        else minShortsRadiusR[bin] = Math.min(minShortsRadiusR[bin], r);
+      }
+    }
+
+    const skinGeo = hero.bodySkinMesh.geometry;
+    const skinPos = skinGeo.attributes.position as THREE.BufferAttribute;
+    const skinSi = skinGeo.attributes.skinIndex as THREE.BufferAttribute;
+    const legBoneIndices = new Set<number>([
+      hero.skeleton.bones.indexOf(hero.bones.L_Hip),
+      hero.skeleton.bones.indexOf(hero.bones.R_Hip),
+      hero.skeleton.bones.indexOf(hero.bones.L_Knee),
+      hero.skeleton.bones.indexOf(hero.bones.R_Knee),
+      hero.skeleton.bones.indexOf(hero.bones.Pelvis),
+    ]);
+    let checkedConcealedThighVerts = 0;
+    let clippedVerts = 0;
+    let hipCreaseSkinVerts = 0;
+
+    for (let i = 0; i < skinPos.count; i++) {
+      if (!legBoneIndices.has(skinSi.getX(i))) continue;
+      const by = skinPos.getY(i);
+      const bx = skinPos.getX(i);
+      // Verify no redundant skin leg geometry sits inside the hip-flexion crease (y ∈ (0.55, 0.72))
+      if (by > 0.55 && by < 0.72) {
+        hipCreaseSkinVerts++;
+      }
+      // Concealed upper-thigh vertices (inside HeroShorts leg sleeves, y ∈ [0.45, 0.55])
+      if (by < 0.45 || by > 0.55) continue;
+      skinVertex(skinGeo, i, skinned);
+      const isLeft = bx < 0;
+      const { r, t } = radialDistFromAxis(
+        skinned,
+        isLeft ? hipPosL : hipPosR,
+        isLeft ? kneePosL : kneePosR
+      );
+      if (t >= 0.08 && t <= 0.78) {
+        const bin = Math.min(5, Math.floor(((t - 0.08) / 0.70) * 6));
+        const shortsR = isLeft ? minShortsRadiusL[bin] : minShortsRadiusR[bin];
+        if (Number.isFinite(shortsR)) {
+          checkedConcealedThighVerts++;
+          if (r >= shortsR - 0.002) clippedVerts++;
+        }
+      }
+    }
+
+    expect(hipCreaseSkinVerts).toBe(0);
+    expect(checkedConcealedThighVerts).toBeGreaterThanOrEqual(30);
+    expect(clippedVerts).toBe(0);
 
     hero.dispose();
   });

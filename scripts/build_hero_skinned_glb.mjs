@@ -64,6 +64,13 @@ const cosineBlend = (e0, e1, x) => {
   return 0.5 - 0.5 * Math.cos(t * Math.PI);
 };
 
+/**
+ * Shared hip-to-pelvis skinning weight curve used identically by BOTH HeroBodySkin
+ * concealed upper thighs AND HeroShorts hip/leg sleeves so concentric shells deform
+ * in lockstep under deep defensive squat flexion (zero thigh-through-shorts clipping!).
+ */
+const computeHipPelvisWeight = (y) => cosineBlend(0.54, 0.72, y) * 0.52;
+
 // ============================================================================
 // 43-Bone Skeleton Builder
 // ============================================================================
@@ -613,22 +620,24 @@ function buildHeroBodySkinGeometry(bi) {
     const iAnkle = bi[`${prefix}_Ankle`];
 
     // Ordered BOTTOM-to-TOP (+Y) so flipWinding = false gives OUTWARD normals!
+    // Terminates cleanly capped 10cm inside HeroShorts (y = 0.535 vs shorts hem y = 0.436),
+    // matching AAA character-art best practice: zero visible gap from low-angle cameras AND
+    // 100% immune to hip-crease thigh-through-shorts clipping under extreme deep squats!
     const legSpec = [
       // [y, rx, rz, zOff]
-      [0.015, 0.042, 0.048, -0.006], // inside sneaker collar
-      [0.035, 0.044, 0.050, -0.005], // ankle malleoli
-      [0.080, 0.043, 0.048, -0.004], // Achilles taper
-      [0.140, 0.050, 0.056, -0.008], // lower gastroc
+      [0.015, 0.041, 0.046, -0.006], // inside sneaker collar
+      [0.035, 0.043, 0.048, -0.005], // ankle malleoli
+      [0.080, 0.042, 0.047, -0.004], // Achilles taper (inside crew sock cuff)
+      [0.140, 0.048, 0.054, -0.008], // lower gastroc (top of crew sock)
       [0.215, 0.065, 0.072, -0.012], // peak calf muscle bulge (-Z rear)
       [0.275, 0.068, 0.073, -0.008], // upper calf
       [0.320, 0.062, 0.066, 0.000],  // below knee
       [0.345, 0.064, 0.069, 0.006],  // lower knee / patella
       [0.365, 0.066, 0.072, 0.008],  // knee joint center (y = 0.36)
       [0.390, 0.070, 0.074, 0.005],  // upper knee
-      [0.440, 0.080, 0.085, 0.006],  // lower quad (emerging from shorts hem at y=0.43)
-      [0.515, 0.090, 0.096, 0.008],  // mid quad / hamstring
-      [0.595, 0.096, 0.100, 0.004],  // upper thigh inside shorts
-      [0.675, 0.094, 0.096, 0.000],  // hip root inside shorts
+      [0.435, 0.078, 0.082, 0.004],  // lower quad (emerging below shorts hem y=0.436)
+      [0.485, 0.081, 0.085, 0.003],  // mid quad tucked inside shorts
+      [0.535, 0.076, 0.079, 0.001],  // capped cleanly 10cm inside shorts leg sleeve
     ];
 
     const legFrames = legSpec.map(([y, rx, rz, zOff], idx) => ({
@@ -654,12 +663,7 @@ function buildHeroBodySkinGeometry(bi) {
             [iHip, tHip],
           ];
         }
-        if (y <= 0.61) return [[iHip, 1]];
-        const tPelv = cosineBlend(0.61, 0.68, y) * 0.35;
-        return [
-          [iHip, 1 - tPelv],
-          [iPelvis, tPelv],
-        ];
+        return [[iHip, 1]];
       },
     }));
 
@@ -792,26 +796,27 @@ function buildHeroJerseyGeometry(bi) {
 
 // ============================================================================
 // 3. HeroShorts: Continuous Athletic Basketball Shorts (Waist + Hip + 2 Leg Sleeves)
+//    UV layout: v ∈ [0.88, 1.00] waistband, v ∈ [0.00, 0.14] hem trim,
+//               u ≈ 0.0 / 0.5 / 1.0 continuous outer athletic side stripes!
 // ============================================================================
 function buildHeroShortsGeometry(bi) {
   const b = new SkinnedGeoBuilder();
 
-  // --- 3A. Waistband & Pelvis Hip Skirt (y = 0.60 -> 0.815) ---
-  // Smoothly pinches at the center crotch as y approaches 0.60 so it seamlessly joins the 2 short legs
+  // --- 3A. Waistband & Pelvis Hip Skirt (y = 0.60 -> 0.822) ---
+  // Generous +8mm hip-crease radial clearance & weight-matched to thigh so deep squats never clip!
   const hipSegs = 24;
   const hipSpec = [
-    // [y, rx, rz, crotchPinch]
-    [0.605, 0.232, 0.138, 0.56],
-    [0.640, 0.234, 0.144, 0.32],
-    [0.680, 0.228, 0.144, 0.12],
-    [0.725, 0.214, 0.140, 0.02],
-    [0.768, 0.198, 0.134, 0.00],
-    [0.805, 0.190, 0.130, 0.00],
-    [0.818, 0.186, 0.126, 0.00],
+    // [y, rx, rz, crotchPinch, v]
+    [0.600, 0.246, 0.156, 0.38, 0.58],
+    [0.635, 0.248, 0.160, 0.22, 0.64],
+    [0.675, 0.242, 0.158, 0.08, 0.72],
+    [0.720, 0.226, 0.150, 0.01, 0.80],
+    [0.768, 0.204, 0.138, 0.00, 0.87],
+    [0.795, 0.195, 0.133, 0.00, 0.93],
+    [0.820, 0.189, 0.128, 0.00, 1.00],
   ];
 
-  const hipRings = hipSpec.map(([y, rx, rz, pinch], rIdx) => {
-    const v = rIdx / (hipSpec.length - 1);
+  const hipRings = hipSpec.map(([y, rx, rz, pinch, v]) => {
     const ring = [];
     for (let c = 0; c <= hipSegs; c++) {
       const u = c / hipSegs;
@@ -819,25 +824,26 @@ function buildHeroShortsGeometry(bi) {
       const cosT = -Math.cos(theta);
       const sinT = Math.sin(theta);
 
-      // Gentle figure-8 crotch indent at x ≈ 0 on bottom rings
-      const centerProximity = Math.exp(-Math.pow(cosT / 0.34, 2));
+      // Gentle figure-8 crotch indent ONLY near centerline (|cosT| < 0.26) preserving full outer hip clearance
+      const centerProximity = Math.exp(-Math.pow(cosT / 0.24, 2));
       const zScale = 1 - pinch * centerProximity;
 
       const x = cosT * rx;
       const z = sinT * rz * zScale;
 
       let weights;
-      if (y >= 0.77) {
-        const tSpine = smoothstep(0.77, 0.82, y) * 0.18;
+      if (y >= 0.76) {
+        const tSpine = smoothstep(0.76, 0.82, y) * 0.16;
         weights = [
           [bi.Pelvis, 1 - tSpine],
           [bi.Spine, tSpine],
         ];
       } else {
-        // Weight-matched lateral transition toward L_Hip / R_Hip below y=0.73
-        const hipVert = cosineBlend(0.73, 0.605, y) * 0.68;
-        const hipLat = smoothstep(0.015, 0.10, Math.abs(x));
-        const tHip = hipVert * hipLat;
+        // Weight-matched outer hip crease: matches computeHipPelvisWeight(y) on outer sides!
+        const hipTarget = 1 - computeHipPelvisWeight(y);
+        const hipLat = smoothstep(0.02, 0.10, Math.abs(x));
+        const hipVertFade = 1 - smoothstep(0.69, 0.76, y);
+        const tHip = hipTarget * hipLat * hipVertFade;
         const hipIdx = x < 0 ? bi.L_Hip : bi.R_Hip;
         weights = [
           [bi.Pelvis, 1 - tHip],
@@ -851,29 +857,28 @@ function buildHeroShortsGeometry(bi) {
 
   b.addLoft(hipRings, {
     flipWinding: false,
-    capStart: { x: 0, y: 0.605, z: 0, u: 0.5, v: 0, weights: [[bi.Pelvis, 1]] },
-    capEnd: { x: 0, y: 0.818, z: 0, u: 0.5, v: 1, weights: [[bi.Pelvis, 0.85], [bi.Spine, 0.15]] },
+    capStart: { x: 0, y: 0.600, z: 0, u: 0.25, v: 0.58, weights: [[bi.Pelvis, 1]] },
+    capEnd: { x: 0, y: 0.820, z: 0, u: 0.25, v: 1.0, weights: [[bi.Pelvis, 0.85], [bi.Spine, 0.15]] },
   });
 
-  // --- 3B. Left & Right Draped Basketball Short Legs (y = 0.435 -> 0.695) ---
+  // --- 3B. Left & Right Draped Basketball Short Legs (y = 0.436 -> 0.702) ---
   function addShortLeg(prefix, sideSign) {
     const cx = sideSign * HIP_X;
     const iHip = bi[`${prefix}_Hip`];
     const segs = 16;
     const legSpec = [
-      // Bottom-to-top (+Y) with inner hem cuff return at bottom so low camera never sees holes!
-      // [y, rx, rz, isInnerLip]
-      [0.452, 0.088, 0.090, true],
-      [0.436, 0.108, 0.112, false],
-      [0.468, 0.111, 0.116, false],
-      [0.520, 0.114, 0.118, false],
-      [0.575, 0.116, 0.120, false],
-      [0.630, 0.114, 0.118, false],
-      [0.685, 0.108, 0.112, false],
+      // Bottom-to-top (+Y) with inner hem cuff return at bottom; generous +10mm radial clearance over thigh
+      // [y, rx, rz, isInnerLip, v]
+      [0.454, 0.094, 0.096, true, 0.04],
+      [0.436, 0.116, 0.120, false, 0.06],
+      [0.468, 0.120, 0.124, false, 0.15],
+      [0.520, 0.123, 0.127, false, 0.28],
+      [0.578, 0.125, 0.129, false, 0.41],
+      [0.638, 0.123, 0.127, false, 0.53],
+      [0.700, 0.118, 0.122, false, 0.64],
     ];
 
-    const rings = legSpec.map(([baseY, rx, rz, isInnerLip], rIdx) => {
-      const v = rIdx / (legSpec.length - 1);
+    const rings = legSpec.map(([baseY, rx, rz, isInnerLip, v], rIdx) => {
       const ring = [];
       for (let c = 0; c <= segs; c++) {
         const u = c / segs;
@@ -883,12 +888,15 @@ function buildHeroShortsGeometry(bi) {
 
         // Authentic basketball shorts outer side hem slit (slight upward notch on outer side)
         const isOuter = cosT * sideSign > 0.65;
-        const slitLift = !isInnerLip && rIdx === 1 && isOuter ? 0.018 * Math.pow((cosT * sideSign - 0.65) / 0.35, 1.5) : 0;
+        const slitLift =
+          !isInnerLip && rIdx === 1 && isOuter
+            ? 0.018 * Math.pow((cosT * sideSign - 0.65) / 0.35, 1.5)
+            : 0;
 
-        // Slightly compress inner medial side at top to prevent left/right thigh overlap at x=0
+        // Slight medial flatten near crotch only on inner side so L/R legs don't intersect at x=0
         let xOff = cosT * rx;
         if (cosT * sideSign < 0 && baseY > 0.56) {
-          const medialFactor = smoothstep(0.56, 0.685, baseY);
+          const medialFactor = smoothstep(0.56, 0.70, baseY);
           xOff *= 1 - 0.14 * medialFactor;
         }
 
@@ -896,12 +904,15 @@ function buildHeroShortsGeometry(bi) {
         const y = baseY + slitLift;
         const z = sinT * rz;
 
-        // Smooth Pelvis <-> Hip blend matching hip skirt weights
-        const tPelv = cosineBlend(0.57, 0.685, baseY) * 0.42;
-        const weights = [
-          [iHip, 1 - tPelv],
-          [bi.Pelvis, tPelv],
-        ];
+        // Exact shared Pelvis <-> Hip blend matching HeroBodySkin upper thigh (zero clipping!)
+        const tPelv = baseY <= 0.54 ? 0 : computeHipPelvisWeight(baseY);
+        const weights =
+          tPelv <= 0.005
+            ? [[iHip, 1]]
+            : [
+                [iHip, 1 - tPelv],
+                [bi.Pelvis, tPelv],
+              ];
         ring.push({ x, y, z, u, v, weights });
       }
       return ring;
@@ -1066,30 +1077,33 @@ function buildHeroHeadGeometry(bi) {
 }
 
 // ============================================================================
-// 5. HeroShoes: Sleek Contoured Basketball Sneakers (L & R, Ankle + Toe Flex)
+// 5. HeroShoes: Sleek Contoured Basketball Sneakers + Ribbed NBA Crew Socks
+//    UV bands (zero bleed, single draw call!):
+//      v ∈ [0.00, 0.08]: outsole rubber grip tread
+//      v ∈ [0.08, 0.25]: crisp white sculpted cushioned midsole
+//      v ∈ [0.25, 0.72]: sneaker upper (u = 0 heel -> 1 toe; contrast wing, laces, padded collar)
+//      v ∈ [0.74, 1.00]: athletic white ribbed NBA crew sock cuff with team stripe band
 // ============================================================================
 function buildHeroShoesGeometry(bi) {
   const b = new SkinnedGeoBuilder();
 
-  function addSneaker(prefix, sideSign) {
+  function addSneakerAndSock(prefix, sideSign) {
     const cx = sideSign * HIP_X;
+    const iKnee = bi[`${prefix}_Knee`];
     const iAnkle = bi[`${prefix}_Ankle`];
     const iToe = bi[`${prefix}_Toe`];
 
-    // Build sneaker lengthwise from heel (-0.082) -> toe tip (+0.176) along +Z!
-    // Sole bottom sits at y = -0.022 (exact match to L_Toe/R_Toe ground contact level).
-    // Frames advance along +Z; with right = (+1,0,0), fwd = (0,+1,0) (UP):
-    // dP/dCol at theta=pi/2 (top of shoe, +Y) is +X; dP/dRow is +Z; (+X) x (+Z) = -Y (INWARD!) -> flipWinding = true gives OUTWARD!
+    // --- 5A. Contoured Basketball Sneaker (heel -0.080 -> toe +0.175) ---
     const zSlices = [
       // [z, yBottom, yTop, halfWidth, soleFlare]
-      [-0.080, -0.018, 0.056, 0.044, 0.004], // heel back counter
-      [-0.058, -0.022, 0.078, 0.055, 0.006], // heel cup / Achilles collar
-      [-0.024, -0.022, 0.084, 0.059, 0.006], // ankle collar peak
-      [0.014, -0.022, 0.072, 0.058, 0.005],  // tongue / midfoot arch
-      [0.054, -0.022, 0.052, 0.061, 0.006],  // forefoot / metatarsal flex line
-      [0.096, -0.022, 0.038, 0.063, 0.005],  // wide toe box ball
-      [0.138, -0.020, 0.028, 0.056, 0.004],  // toe taper
-      [0.164, -0.015, 0.018, 0.040, 0.002],  // toe rocker tip
+      [-0.080, -0.018, 0.058, 0.045, 0.005], // heel back counter
+      [-0.058, -0.022, 0.080, 0.056, 0.007], // heel cup / Achilles collar
+      [-0.024, -0.022, 0.086, 0.060, 0.007], // ankle collar peak
+      [0.014, -0.022, 0.074, 0.059, 0.006],  // tongue / midfoot arch
+      [0.054, -0.022, 0.054, 0.062, 0.007],  // forefoot / metatarsal flex line
+      [0.096, -0.022, 0.040, 0.064, 0.006],  // wide toe box ball
+      [0.138, -0.020, 0.029, 0.057, 0.005],  // toe taper
+      [0.164, -0.015, 0.018, 0.040, 0.003],  // toe rocker tip
       [0.175, -0.008, 0.008, 0.020, 0.000],  // front bumper
     ];
 
@@ -1098,8 +1112,8 @@ function buildHeroShoesGeometry(bi) {
 
     for (let s = 0; s < zSlices.length; s++) {
       const [z, yBot, yTop, hw, flare] = zSlices[s];
-      const v = s / (zSlices.length - 1);
-      const yMid = (yBot + yTop) * 0.5;
+      // u runs lengthwise 0.0 (heel) -> 1.0 (toe) so side-panel accents & heel counters map cleanly!
+      const uLen = s / (zSlices.length - 1);
       const ry = Math.max(0.004, (yTop - yBot) * 0.5);
 
       // Smooth Ankle -> Toe skinning across the metatarsal flex zone z ∈ [0.035, 0.095]
@@ -1116,32 +1130,42 @@ function buildHeroShoesGeometry(bi) {
 
       const ring = [];
       for (let c = 0; c <= segs; c++) {
-        const u = c / segs;
-        const theta = u * Math.PI * 2;
+        const theta = (c / segs) * Math.PI * 2;
         const cosT = -Math.cos(theta); // -1..+1 along X
         const sinT = Math.sin(theta);  // -1 (sole bottom) .. +1 (top vamp/collar)
 
-        // Flatten bottom into a crisp rubber outsole & flare midsole slightly
         let y;
         let xHalf = hw;
         if (sinT < -0.25) {
-          // Flat sole plate with rounded outsole bevel
+          // Flat sole plate with sculpted midsole sidewall & flared traction outsole
           const soleT = clamp01((-sinT - 0.25) / 0.75);
-          y = yBot + (1 - soleT) * ry * 0.35;
-          xHalf = hw + flare * (1 - soleT * 0.35);
+          y = yBot + (1 - soleT) * ry * 0.40;
+          xHalf = hw + flare * (1 - soleT * 0.30);
         } else {
-          // Athletic contoured sneaker upper (slight lateral/medial asymmetry)
           const upNorm = (sinT + 0.25) / 1.25; // 0..1
-          y = yBot + ry * 0.35 + Math.pow(upNorm, 0.85) * (yTop - (yBot + ry * 0.35));
-          // Slight midsole bevel near bottom, narrow toward laces at top
+          y = yBot + ry * 0.40 + Math.pow(upNorm, 0.85) * (yTop - (yBot + ry * 0.40));
           xHalf = hw * (1 - 0.22 * Math.pow(upNorm, 1.5));
         }
 
-        // Slight anatomical arch curve (medial side curves slightly inward at midfoot)
         const medialCurve = cosT * sideSign < 0 && z > -0.02 && z < 0.07 ? 0.006 : 0;
         const x = cx + cosT * (xHalf - medialCurve);
 
-        ring.push({ x, y, z, u, v, weights });
+        // Height-based v band:
+        //   y <= -0.014        -> outsole tread (v ∈ [0.01, 0.07])
+        //   y ∈ (-0.014, 0.010] -> crisp white cushioned midsole (v ∈ [0.09, 0.24])
+        //   y > 0.010          -> colored sneaker upper + padded collar (v ∈ [0.27, 0.71])
+        let vHeight;
+        if (y <= -0.014) {
+          vHeight = 0.04;
+        } else if (y <= 0.010) {
+          const mT = clamp01((y - -0.014) / 0.024);
+          vHeight = 0.09 + mT * 0.15;
+        } else {
+          const uT = clamp01((y - 0.010) / Math.max(0.02, yTop - 0.010));
+          vHeight = 0.27 + uT * 0.44;
+        }
+
+        ring.push({ x, y, z, u: uLen, v: vHeight, weights });
       }
       rings.push(ring);
     }
@@ -1150,13 +1174,47 @@ function buildHeroShoesGeometry(bi) {
     const last = zSlices[zSlices.length - 1];
     b.addLoft(rings, {
       flipWinding: true,
-      capStart: { x: cx, y: (first[1] + first[2]) * 0.5, z: first[0], u: 0.5, v: 0, weights: [[iAnkle, 1]] },
-      capEnd: { x: cx, y: (last[1] + last[2]) * 0.5, z: last[0], u: 0.5, v: 1, weights: [[iToe, 1]] },
+      capStart: { x: cx, y: (first[1] + first[2]) * 0.5, z: first[0], u: 0.0, v: 0.42, weights: [[iAnkle, 1]] },
+      capEnd: { x: cx, y: (last[1] + last[2]) * 0.5, z: last[0], u: 1.0, v: 0.18, weights: [[iToe, 1]] },
     });
+
+    // --- 5B. Athletic White Ribbed NBA Crew Sock Cuff (y = 0.064 -> 0.160) ---
+    // Hugs lower ankle/Achilles with +5mm radial clearance over HeroBodySkin and identical Ankle<->Knee skinning!
+    const sockSpec = [
+      // [y, rx, rz, zOff, v]
+      [0.064, 0.047, 0.053, -0.005, 0.75], // tucked cleanly inside sneaker collar
+      [0.088, 0.048, 0.054, -0.004, 0.80], // above collar rim
+      [0.118, 0.051, 0.057, -0.006, 0.87], // mid crew sock
+      [0.145, 0.055, 0.061, -0.008, 0.94], // athletic stripe cuff
+      [0.158, 0.056, 0.062, -0.009, 0.98], // top elastic cuff outer rim
+      [0.161, 0.052, 0.058, -0.009, 0.99], // plush rounded cuff crown
+      [0.157, 0.048, 0.054, -0.009, 0.98], // inner lip tuck onto calf (zero hollow top edge!)
+    ];
+
+    const sockFrames = sockSpec.map(([y, rx, rz, zOff, v]) => ({
+      pos: [cx, y, zOff],
+      rx,
+      rz,
+      right: [1, 0, 0],
+      fwd: [0, 0, 1],
+      v,
+      weights: () => {
+        if (y <= 0.085) {
+          const tKnee = cosineBlend(0.025, 0.085, y);
+          return [
+            [iAnkle, 1 - tKnee],
+            [iKnee, tKnee],
+          ];
+        }
+        return [[iKnee, 1]];
+      },
+    }));
+
+    b.addTubeFrames(sockFrames, 14, { capStart: false, capEnd: false, flipWinding: false });
   }
 
-  addSneaker('L', -1);
-  addSneaker('R', 1);
+  addSneakerAndSock('L', -1);
+  addSneakerAndSock('R', 1);
 
   return b.toBufferGeometry();
 }

@@ -145,11 +145,266 @@ export interface HeroSkinnedRig {
 let cachedHeroAssetPromise: Promise<THREE.Group | null> | null = null;
 let cachedFallbackTemplate: THREE.Group | null = null;
 
+// Cached pure-JS procedural DataTextures for HeroShoes (white sole + contrast upper + white NBA crew sock)
+// and HeroShorts (waistband + vertical side stripes + hem piping). Works in both WebGL and Node/Vitest!
+const heroShoeTexCache = new Map<string, THREE.DataTexture>();
+const heroShortsTexCache = new Map<string, THREE.DataTexture>();
+
+function clampByte(v: number): number {
+  return Math.max(0, Math.min(255, Math.round(v)));
+}
+
+function setPixelRgba(
+  data: Uint8Array,
+  idx: number,
+  r: number,
+  g: number,
+  b: number,
+  a = 255
+): void {
+  data[idx] = clampByte(r);
+  data[idx + 1] = clampByte(g);
+  data[idx + 2] = clampByte(b);
+  data[idx + 3] = a;
+}
+
+/**
+ * Generates (and caches) a crisp 128×128 RGBA DataTexture for `HeroShoes` matching its UV bands:
+ *   v ∈ [0.00, 0.08]: dark rubber traction outsole
+ *   v ∈ [0.08, 0.25]: bright white sculpted basketball midsole + sole welt seam
+ *   v ∈ [0.25, 0.73]: team/signature sneaker upper + contrast side wing + heel counter + padded collar
+ *   v ∈ [0.73, 1.00]: crisp white ribbed NBA crew sock + twin team-color athletic cuff stripes
+ */
+export function getHeroShoeTexture(
+  upperColor: THREE.Color,
+  accentColor: THREE.Color
+): THREE.DataTexture {
+  const key = `${upperColor.getHexString()}-${accentColor.getHexString()}`;
+  const cached = heroShoeTexCache.get(key);
+  if (cached) return cached;
+
+  const w = 128;
+  const h = 128;
+  const data = new Uint8Array(w * h * 4);
+
+  const ur = upperColor.r * 255;
+  const ug = upperColor.g * 255;
+  const ub = upperColor.b * 255;
+  const ar = accentColor.r * 255;
+  const ag = accentColor.g * 255;
+  const ab = accentColor.b * 255;
+
+  // Pick a crisp high-contrast swoosh/collar trim if upper and accent are very close in luminance
+  const upperLum = (ur * 0.299 + ug * 0.587 + ub * 0.114) / 255;
+  const accentLum = (ar * 0.299 + ag * 0.587 + ab * 0.114) / 255;
+  const useCrispWhiteAccent = Math.abs(upperLum - accentLum) < 0.18 && upperLum < 0.72;
+  const sr = useCrispWhiteAccent ? 246 : ar;
+  const sg = useCrispWhiteAccent ? 248 : ag;
+  const sb = useCrispWhiteAccent ? 252 : ab;
+
+  for (let py = 0; py < h; py++) {
+    // DataTexture flipY = false => py=0 maps to v=0.0 (outsole), py=h-1 maps to v=1.0 (sock top)
+    const v = py / (h - 1);
+    for (let px = 0; px < w; px++) {
+      const u = px / (w - 1);
+      const idx = (py * w + px) * 4;
+
+      if (v < 0.08) {
+        // Traction rubber outsole (charcoal with subtle herringbone tread variation)
+        const tread = ((px >> 2) + (py >> 1)) & 1 ? 8 : 0;
+        setPixelRgba(data, idx, 34 + tread, 38 + tread, 44 + tread);
+      } else if (v < 0.25) {
+        // Crisp bright-white sculpted EVA midsole + subtle top welt line
+        const isWelt = v > 0.232;
+        const shade = isWelt ? 0.72 : 0.96 + 0.04 * Math.sin(u * Math.PI);
+        setPixelRgba(data, idx, 248 * shade, 250 * shade, 253 * shade);
+      } else if (v < 0.73) {
+        // Sneaker upper
+        let r = ur;
+        let g = ug;
+        let b = ub;
+
+        // Subtle sculpted upper depth & breathable forefoot micro-mesh
+        const mesh = ((px + py) & 3) === 0 ? 0.94 : 1.0;
+        const vNorm = (v - 0.25) / 0.48;
+        const grad = (0.90 + 0.14 * Math.sin(vNorm * Math.PI)) * mesh;
+        r *= grad;
+        g *= grad;
+        b *= grad;
+
+        // Subtle darker reinforced heel counter (u < 0.19) and toe mudguard (u > 0.80, v < 0.42)
+        if (u < 0.19 && v < 0.56) {
+          r *= 0.80;
+          g *= 0.80;
+          b *= 0.80;
+        } else if (u > 0.80 && v < 0.40) {
+          r = r * 0.82 + 245 * 0.18;
+          g = g * 0.82 + 247 * 0.18;
+          b = b * 0.82 + 250 * 0.18;
+        }
+
+        // Dynamic swept side athletic wing / swoosh panel across midfoot (u ∈ [0.22, 0.74])
+        if (u >= 0.22 && u <= 0.74) {
+          const wingCenter = 0.34 + 0.19 * ((u - 0.22) / 0.52);
+          const wingHalfH = 0.048 * (1 - 0.42 * Math.abs((u - 0.46) / 0.28));
+          const dv = Math.abs(v - wingCenter);
+          if (dv < wingHalfH) {
+            r = sr;
+            g = sg;
+            b = sb;
+          } else if (dv < wingHalfH + 0.014) {
+            // Thin crisp outline around wing
+            r = r * 0.35 + 248 * 0.65;
+            g = g * 0.35 + 250 * 0.65;
+            b = b * 0.35 + 252 * 0.65;
+          }
+        }
+
+        // Padded contrast ankle collar rim at top of sneaker (v ∈ [0.64, 0.73])
+        if (v >= 0.64) {
+          const collarMix = v >= 0.67 ? 0.88 : 0.45;
+          r = r * (1 - collarMix) + sr * collarMix;
+          g = g * (1 - collarMix) + sg * collarMix;
+          b = b * (1 - collarMix) + sb * collarMix;
+        }
+
+        setPixelRgba(data, idx, r, g, b);
+      } else {
+        // Athletic bright-white ribbed NBA crew sock (v ∈ [0.73, 1.00])
+        const rib = (px & 3) < 2 ? 248 : 235;
+        let r = rib;
+        let g = rib + 1;
+        let b = rib + 4;
+
+        // Twin athletic team-color knit stripes near top elastic cuff
+        if ((v >= 0.88 && v <= 0.915) || (v >= 0.935 && v <= 0.962)) {
+          r = ur * 0.85 + ar * 0.15;
+          g = ug * 0.85 + ag * 0.15;
+          b = ub * 0.85 + ab * 0.15;
+        } else if (v < 0.76) {
+          // Subtle soft collar shadow where sock enters sneaker
+          r *= 0.88;
+          g *= 0.88;
+          b *= 0.90;
+        }
+        setPixelRgba(data, idx, r, g, b);
+      }
+    }
+  }
+
+  const tex = new THREE.DataTexture(data, w, h, THREE.RGBAFormat);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.userData.heroSharedTex = true;
+  tex.needsUpdate = true;
+
+  heroShoeTexCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * Generates (and caches) a crisp 128×128 RGBA DataTexture for `HeroShorts` matching its UV layout:
+ *   v ∈ [0.88, 1.00]: contrast elastic waistband + drawstring shadow seam
+ *   v ∈ [0.00, 0.13]: contrast hem trim band + crisp white piping line
+ *   u ≈ 0.0 / 0.5 / 1.0: continuous outer athletic vertical side stripes aligned with jersey ribs!
+ */
+export function getHeroShortsTexture(
+  primaryColor: THREE.Color,
+  secondaryColor: THREE.Color
+): THREE.DataTexture {
+  const key = `${primaryColor.getHexString()}-${secondaryColor.getHexString()}`;
+  const cached = heroShortsTexCache.get(key);
+  if (cached) return cached;
+
+  const w = 128;
+  const h = 128;
+  const data = new Uint8Array(w * h * 4);
+
+  // Match Modular LOD athletic shorts depth (primaryColor * 0.62)
+  const br = primaryColor.r * 255 * 0.62;
+  const bg = primaryColor.g * 255 * 0.62;
+  const bb = primaryColor.b * 255 * 0.62;
+  const sr = secondaryColor.r * 255;
+  const sg = secondaryColor.g * 255;
+  const sb = secondaryColor.b * 255;
+
+  for (let py = 0; py < h; py++) {
+    const v = py / (h - 1);
+    for (let px = 0; px < w; px++) {
+      const u = px / (w - 1);
+      const idx = (py * w + px) * 4;
+
+      // Subtle breathable athletic shorts mesh micro-weave
+      const meshShade = ((px & 1) === 0 && (py & 1) === 0) ? 0.93 : 1.02;
+      let r = br * meshShade;
+      let g = bg * meshShade;
+      let b = bb * meshShade;
+
+      // Continuous vertical outer athletic side stripes (u near 0.0, 0.5, 1.0)
+      const distSide = Math.min(u, Math.abs(u - 0.5), 1 - u);
+      if (distSide < 0.055) {
+        r = sr * 0.92;
+        g = sg * 0.92;
+        b = sb * 0.92;
+      } else if (distSide < 0.072) {
+        // Crisp white piping edge along side panel
+        r = 244;
+        g = 246;
+        b = 250;
+      }
+
+      // Contrast elastic waistband at top (v >= 0.88)
+      if (v >= 0.895) {
+        const rib = (py & 1) === 0 ? 0.92 : 1.0;
+        r = (sr * 0.72 + br * 0.28) * rib;
+        g = (sg * 0.72 + bg * 0.28) * rib;
+        b = (sb * 0.72 + bb * 0.28) * rib;
+      } else if (v >= 0.875) {
+        // Subtle waistband tuck shadow seam
+        r *= 0.62;
+        g *= 0.62;
+        b *= 0.62;
+      }
+
+      // Crisp bottom hem trim band + thin white piping (v <= 0.145)
+      if (v <= 0.115) {
+        r = sr * 0.92;
+        g = sg * 0.92;
+        b = sb * 0.92;
+      } else if (v <= 0.140) {
+        r = 244;
+        g = 246;
+        b = 250;
+      }
+
+      setPixelRgba(data, idx, r, g, b);
+    }
+  }
+
+  const tex = new THREE.DataTexture(data, w, h, THREE.RGBAFormat);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.userData.heroSharedTex = true;
+  tex.needsUpdate = true;
+
+  heroShortsTexCache.set(key, tex);
+  return tex;
+}
+
 // Pre-allocated scratch math objects for zero-GC runtime updates
 const scratchInvMat = new THREE.Matrix4();
 const scratchBallLocal = new THREE.Vector3();
 const scratchPalmCenter = new THREE.Vector3();
 const scratchToBall = new THREE.Vector3();
+const HERO_CRISP_WHITE = new THREE.Color(0xf8fafc);
 
 function toThreeColor(input: THREE.Color | THREE.ColorRepresentation | undefined, fallback: number): THREE.Color {
   if (input instanceof THREE.Color) return input.clone();
@@ -427,8 +682,15 @@ export function createHeroSkinnedRigFromAsset(
     emissive: primaryColor.clone(),
     emissiveIntensity: 0.03,
   });
+  const shortsTex = getHeroShortsTexture(primaryColor, secondaryColor);
+  const shoeTex = getHeroShoeTexture(
+    primaryColor,
+    isHome ? secondaryColor : HERO_CRISP_WHITE
+  );
+
   const shortsMat = new THREE.MeshStandardMaterial({
-    color: primaryColor.clone().multiplyScalar(0.58),
+    color: 0xffffff,
+    map: shortsTex,
     roughness: 0.78,
     metalness: 0.02,
     envMapIntensity: 0.3,
@@ -441,9 +703,10 @@ export function createHeroSkinnedRigFromAsset(
     envMapIntensity: 0.32,
   });
   const shoeMat = new THREE.MeshStandardMaterial({
-    color: isHome ? secondaryColor.clone() : primaryColor.clone(),
-    roughness: 0.42,
-    metalness: 0.16,
+    color: 0xffffff,
+    map: shoeTex,
+    roughness: 0.44,
+    metalness: 0.12,
   });
 
   bodySkinMesh.material = skinMat;
@@ -566,8 +829,24 @@ export function applyHeroTeamUniform(hero: HeroSkinnedRig, opts: HeroTeamUniform
     jerseyMat.needsUpdate = true;
   }
 
-  shortsMat.color.copy(opts.primaryColor).multiplyScalar(0.58);
-  shoeMat.color.copy(opts.isHome ? opts.secondaryColor : opts.primaryColor);
+  const nextShortsTex = getHeroShortsTexture(opts.primaryColor, opts.secondaryColor);
+  if (shortsMat.map !== nextShortsTex) {
+    shortsMat.map = nextShortsTex;
+    shortsMat.needsUpdate = true;
+  }
+  shortsMat.color.setHex(0xffffff);
+
+  // Home wears clean team-primary/secondary contrast sneaker (white midsole + white crew sock + vibrant upper);
+  // Away wears bold primary upper with secondary wing accent + crisp white midsole & crew sock.
+  const nextShoeTex = getHeroShoeTexture(
+    opts.primaryColor,
+    opts.isHome ? opts.secondaryColor : HERO_CRISP_WHITE
+  );
+  if (shoeMat.map !== nextShoeTex) {
+    shoeMat.map = nextShoeTex;
+    shoeMat.needsUpdate = true;
+  }
+  shoeMat.color.setHex(0xffffff);
 }
 
 /**

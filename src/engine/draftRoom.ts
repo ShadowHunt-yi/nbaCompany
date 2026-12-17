@@ -712,14 +712,71 @@ export function executeDraftRoomPick(
   const teamId = room.orderTeamIds[pickIndex];
   const isUser = teamId === league.userTeamId;
 
-  // AI 球队依据隐藏真实球探板（trueOvr/truePot + 轻微独立评估噪声）选人，绝不因玩家考察收窄 ovrRange[1] 而被操控降位！
+  // AI 球队依据隐藏真实球探板（trueOvr/truePot）+ 球队建队方向权重 + 阵容位置需求（缺口加分 / 位置冗余惩罚）选人，
+  // 绝不因玩家考察收窄 ovrRange[1] 而被操控降位！
+  const pickingTeam = league.teams[teamId];
+  const pickingDirection = pickingTeam?.direction ?? 'retool';
+  const pickingRoster = Object.values(league.players).filter((pl) => pl.teamId === teamId);
+  const posStats: Record<Position, { strongCount: number; bestOvr: number }> = {
+    PG: { strongCount: 0, bestOvr: 0 },
+    SG: { strongCount: 0, bestOvr: 0 },
+    SF: { strongCount: 0, bestOvr: 0 },
+    PF: { strongCount: 0, bestOvr: 0 },
+    C: { strongCount: 0, bestOvr: 0 },
+  };
+  for (const pl of pickingRoster) {
+    const stat = posStats[pl.position];
+    if (!stat) continue;
+    if (pl.ovr >= 78) stat.strongCount += 1;
+    if (pl.ovr > stat.bestOvr) stat.bestOvr = pl.ovr;
+  }
+
   const aiProspectScore = (p: DraftProspect): number => {
     const baseOvr = p.trueOvr ?? (p.ovrRange[0] + p.ovrRange[1]) / 2;
     const basePot = p.truePot ?? (p.potRange[0] + p.potRange[1]) / 2;
+
+    // 建队方向权重：争冠队更看重即战力 OVR，重建队更看重上限 POT 与年轻年龄
+    let ovrWeight = 0.55;
+    let potWeight = 0.45;
+    let youthBonus = 0;
+    if (pickingDirection === 'contender') {
+      ovrWeight = 0.68;
+      potWeight = 0.32;
+      youthBonus = baseOvr >= 76 ? 1.0 : 0;
+    } else if (pickingDirection === 'playoff') {
+      ovrWeight = 0.58;
+      potWeight = 0.42;
+    } else if (pickingDirection === 'retool') {
+      ovrWeight = 0.48;
+      potWeight = 0.52;
+      youthBonus = p.age <= 19 ? 0.8 : 0;
+    } else if (pickingDirection === 'rebuild') {
+      ovrWeight = 0.36;
+      potWeight = 0.64;
+      youthBonus = p.age <= 19 ? 1.8 : p.age <= 20 ? 0.9 : 0;
+    }
+
+    // 位置需求修正：同位置已有 2+ 名强力首发（OVR >= 78）明显扣分；存在明显首发缺口（最高 OVR < 75）显著加分
+    const pStat = posStats[p.position];
+    let needMod = 0;
+    if (pStat) {
+      if (pStat.strongCount >= 3) {
+        needMod = -4.5;
+      } else if (pStat.strongCount >= 2) {
+        needMod = -3.8;
+      } else if (pStat.bestOvr < 75) {
+        needMod = 3.2;
+      } else if (pStat.bestOvr < 78) {
+        needMod = 1.6;
+      }
+    }
+    // 乐透前三更倾向 BPA（适度收敛位置修正权重），但仍有效规避同位置堆砌
+    const bpaScale = pickNumber <= 3 ? 0.7 : 1.0;
+
     const h =
       ((p.id.charCodeAt(p.id.length - 1) * 31 + teamId.charCodeAt(0) * 17 + pickNumber * 13) % 11) -
       5;
-    return baseOvr * 0.55 + basePot * 0.45 + h * 0.25;
+    return baseOvr * ovrWeight + basePot * potWeight + youthBonus + needMod * bpaScale + h * 0.25;
   };
   const chosen = prospectId
     ? room.availableProspects.find((p) => p.id === prospectId) ?? room.availableProspects[0]

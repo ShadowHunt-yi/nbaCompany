@@ -130,7 +130,7 @@ export function computeDirectedOffseasonDevelopment(
     ovrDelta = Math.max(1, Math.min(4, Math.round((player.pot - player.ovr) * 0.25 * devMult)));
   }
 
-  const nextOvr = Math.max(64, Math.min(player.pot, player.ovr + ovrDelta));
+  let nextOvr = Math.max(64, Math.min(player.pot, player.ovr + ovrDelta));
   const actualOvrChange = nextOvr - player.ovr;
 
   const clampR = (n: number) => Math.max(44, Math.min(99, Math.round(n)));
@@ -160,6 +160,30 @@ export function computeDirectedOffseasonDevelopment(
     const statKey = focusMeta.targetStat;
     const prevVal = nextRatings[statKey];
     nextRatings[statKey] = clampR(prevVal + bonusGain);
+
+    // 温和重校准 OVR：专项特训取得实质增幅时，向 OVR 同步反馈（最高 +1，严格不超 POT/99）
+    const actualBonusGain = nextRatings[statKey] - prevVal;
+    const avgRatingsAfterFocus =
+      (nextRatings.finishing +
+        nextRatings.shooting +
+        nextRatings.playmaking +
+        nextRatings.defense +
+        nextRatings.rebounding +
+        nextRatings.athleticism) /
+      6;
+    if (
+      actualBonusGain > 0 &&
+      nextOvr < player.pot &&
+      (actualBonusGain >= 3 || avgRatingsAfterFocus >= nextOvr + 2.5)
+    ) {
+      nextOvr = Math.min(player.pot, 99, nextOvr + 1);
+    }
+
+    // 遏制属性与 OVR 极端脱节：专项训练单项属性最高允许领先 OVR +14（防止低 OVR 球员无限单练出现 70 OVR + 99 投射的畸变）
+    const maxFocusedDivergenceCap = Math.min(99, nextOvr + 14);
+    if (nextRatings[statKey] > maxFocusedDivergenceCap) {
+      nextRatings[statKey] = maxFocusedDivergenceCap;
+    }
 
     // 若定向训练把对应能力练破门槛（>= 84）且尚未拥有该规范徽章，概率觉醒新徽章（严格走 canonical ID 去重防重名徽章！）
     const rawBadgeId =

@@ -38,7 +38,7 @@ import {
   buildInitialAllTimeCareerStats,
   syncRetiredStatusToAllTimeLedger,
 } from './allTimeRecords';
-import { canPlayerPlaySlot } from './tacticsFit';
+import { canPlayerPlaySlot, evaluateTeamPower } from './tacticsFit';
 
 export { advanceMentorships };
 
@@ -216,6 +216,43 @@ function applyPostFastGameRecovery(
 }
 
 /**
+ * 分区排位排序（含同战绩决胜规则）：
+ * 胜场 > 少负场 > 赛季净胜分（pointDiff） > 球队综合实力（evaluateTeamPower.powerRating） > 队名确定性兜底
+ */
+export function sortConferenceStandings(
+  teams: Team[],
+  players: Record<string, Player>,
+  pointDiffByTeam?: Record<string, number>
+): Team[] {
+  const rosterByTeam = new Map<string, Player[]>();
+  for (const p of Object.values(players)) {
+    const arr = rosterByTeam.get(p.teamId) ?? [];
+    arr.push(p);
+    rosterByTeam.set(p.teamId, arr);
+  }
+  const powerCache = new Map<string, number>();
+  const getPower = (t: Team) => {
+    let cached = powerCache.get(t.id);
+    if (cached === undefined) {
+      cached = evaluateTeamPower(t, rosterByTeam.get(t.id) ?? []).powerRating;
+      powerCache.set(t.id, cached);
+    }
+    return cached;
+  };
+  return [...teams].sort((a, b) => {
+    const winDiff = b.wins - a.wins;
+    if (winDiff !== 0) return winDiff;
+    const lossDiff = a.losses - b.losses;
+    if (lossDiff !== 0) return lossDiff;
+    const ptDiff = (pointDiffByTeam?.[b.id] ?? 0) - (pointDiffByTeam?.[a.id] ?? 0);
+    if (ptDiff !== 0) return ptDiff;
+    const powerDiff = getPower(b) - getPower(a);
+    if (Math.abs(powerDiff) > 0.0001) return powerDiff;
+    return a.id.localeCompare(b.id);
+  });
+}
+
+/**
  * 一键模拟常规赛剩余赛程至 82 场结束，自动评定赛季三大奖项并生成东西部前八季后赛对阵树！
  */
 export function simRegularSeasonToPlayoffs(league: LeagueState): LeagueState {
@@ -261,7 +298,7 @@ export function simRegularSeasonToPlayoffs(league: LeagueState): LeagueState {
       wins: away.wins + (homeWon ? 0 : 1),
       losses: away.losses + (homeWon ? 1 : 0),
     };
-    nextPlayers = accumulateBoxScoreToSeasonStats(nextPlayers, sim);
+    nextPlayers = accumulateBoxScoreToSeasonStats(nextPlayers, sim, league.seasonYear);
     accumulateBoxScoreToAllTimeLedgerMutable(nextAllTimeLedger, nextPlayers, sim.finalBoxScore);
     // 同步递减主客两队现有伤病剩余场次并刷新常规赛跨场体能，防止中期轻伤冻结 40+ 场带入季后赛 G1！
     applyPostFastGameRecovery(nextPlayers, hr, ar, sim.finalBoxScore, Boolean(g.isBackToBack));
@@ -295,13 +332,27 @@ export function simRegularSeasonToPlayoffs(league: LeagueState): LeagueState {
   nextTeams[league.userTeamId] = userMent.team;
   nextPlayers = userMent.players;
 
-  // 东西部前十排位 + 自动结算 NBA 附加赛（Play-In：7v8 / 9v10 / 败者组生死战）
-  const eastSorted = Object.values(nextTeams)
-    .filter((t) => t.conference === 'East')
-    .sort((a, b) => b.wins - a.wins || a.losses - b.losses);
-  const westSorted = Object.values(nextTeams)
-    .filter((t) => t.conference === 'West')
-    .sort((a, b) => b.wins - a.wins || a.losses - b.losses);
+  // 汇总赛季净胜分（含已打完赛程 + 补齐的 AI 对打），用于同战绩分区排位决胜（Point Diff -> evaluateTeamPower）
+  const pointDiffByTeam: Record<string, number> = { ...(conserved.pointDiffByTeam ?? {}) };
+  for (const g of nextSchedule) {
+    if (g.status === 'final' && typeof g.homeScore === 'number' && typeof g.awayScore === 'number') {
+      const diff = g.homeScore - g.awayScore;
+      pointDiffByTeam[g.homeTeamId] = (pointDiffByTeam[g.homeTeamId] ?? 0) + diff;
+      pointDiffByTeam[g.awayTeamId] = (pointDiffByTeam[g.awayTeamId] ?? 0) - diff;
+    }
+  }
+
+  // 东西部前十排位（带净胜分 + 战力评估同战绩决胜）+ 自动结算 NBA 附加赛（Play-In：7v8 / 9v10 / 败者组生死战）
+  const eastSorted = sortConferenceStandings(
+    Object.values(nextTeams).filter((t) => t.conference === 'East'),
+    nextPlayers,
+    pointDiffByTeam
+  );
+  const westSorted = sortConferenceStandings(
+    Object.values(nextTeams).filter((t) => t.conference === 'West'),
+    nextPlayers,
+    pointDiffByTeam
+  );
 
   const resolveConfPlayIn = (conf: 'East' | 'West', sorted: Team[]) => {
     const t7 = sorted[6];
@@ -1504,6 +1555,7 @@ export function draftAndStartNextSeason(rawLeague: LeagueState, prospectId?: str
         wins: 0,
         losses: 0,
         hardCappedAtFirstApron: false,
+        hardCappedAtSecondApron: false,
         cashAvailable: nextCapRules.maxCashPerSeason,
         capHoldsTotal: 0,
         deadCapTotal: nextDeadCap,

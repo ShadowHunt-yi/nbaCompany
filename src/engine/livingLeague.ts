@@ -69,9 +69,11 @@ export function simulateConservingAiMatchups(
   teams: Record<string, Team>;
   players: Record<string, Player>;
   allTimeCareerStats?: Record<string, import('@/domain').AllTimePlayerLedgerEntry>;
+  pointDiffByTeam: Record<string, number>;
 } {
   const nextTeams = { ...teams };
   const nextPlayers = { ...players };
+  const pointDiffByTeam: Record<string, number> = {};
   let nextLedgerMutable: Record<string, import('@/domain').AllTimePlayerLedgerEntry> | undefined;
   if (allTimeCareerStats) {
     const base =
@@ -123,6 +125,8 @@ export function simulateConservingAiMatchups(
     gameSeed++;
 
     const homeWon = sim.homeScore > sim.awayScore;
+    pointDiffByTeam[home.id] = (pointDiffByTeam[home.id] ?? 0) + (sim.homeScore - sim.awayScore);
+    pointDiffByTeam[away.id] = (pointDiffByTeam[away.id] ?? 0) + (sim.awayScore - sim.homeScore);
     nextTeams[home.id] = {
       ...home,
       wins: home.wins + (homeWon ? 1 : 0),
@@ -134,22 +138,33 @@ export function simulateConservingAiMatchups(
       losses: away.losses + (homeWon ? 1 : 0),
     };
 
-    accumulateBoxScoreToSeasonStatsMutable(nextPlayers, sim.finalBoxScore);
+    accumulateBoxScoreToSeasonStatsMutable(nextPlayers, sim.finalBoxScore, false, seasonYear);
     if (nextLedgerMutable) {
       accumulateBoxScoreToAllTimeLedgerMutable(nextLedgerMutable, nextPlayers, sim.finalBoxScore);
     }
-    // AI 球队正常打完比赛后，同步递减两队现有伤病剩余场次直至痊愈（解决 AI 伤员永远好不了的 Bug）
+    // AI 球队打完比赛后：递减现有伤病直至痊愈 + 同步轻量级体能与新发伤病
+    const newInjMap = new Map(sim.newInjuries.map((item) => [item.playerId, item.injury]));
     for (const p of [...hRoster, ...aRoster]) {
       const latest = nextPlayers[p.id];
-      if (latest?.injury) {
-        const left = latest.injury.gamesRemaining - 1;
+      if (!latest) continue;
+      let nextInjury = latest.injury;
+      if (nextInjury) {
+        const left = nextInjury.gamesRemaining - 1;
+        nextInjury = left <= 0 ? null : { ...nextInjury, gamesRemaining: left };
+      } else {
+        const freshInj = newInjMap.get(p.id);
+        if (freshInj) nextInjury = freshInj;
+      }
+      const nextFatigue = sim.fatigueUpdates[p.id] ?? latest.fatigue;
+      if (nextInjury !== latest.injury || nextFatigue !== latest.fatigue) {
         nextPlayers[p.id] = {
           ...latest,
-          injury: left <= 0 ? null : { ...latest.injury, gamesRemaining: left },
+          injury: nextInjury,
+          fatigue: nextFatigue,
         };
       }
     }
-    // 同步更新缓存引用以便伤病/数据最新
+    // 同步更新缓存引用以便伤病/体能/数据最新
     rosterByTeam.set(
       home.id,
       hRoster.map((p) => nextPlayers[p.id] ?? p)
@@ -166,7 +181,7 @@ export function simulateConservingAiMatchups(
     onProgress(estimatedTotalGames, estimatedTotalGames);
   }
 
-  return { teams: nextTeams, players: nextPlayers, allTimeCareerStats: nextLedgerMutable };
+  return { teams: nextTeams, players: nextPlayers, allTimeCareerStats: nextLedgerMutable, pointDiffByTeam };
 }
 
 export const DEFAULT_LEAGUE_RECORDS: LeagueRecords = {
@@ -339,22 +354,63 @@ export function simulateAiLeagueTrades(
 
       for (const target of sellerTargets) {
         if (executedDeal) break;
-        const buyerCandidates = Object.values(state.players)
-          .filter(
-            (p) =>
-              p.teamId === buyer.id &&
-              !p.contract.noTradeClause &&
-              !isPlayerUntouchable(p) &&
-              p.ovr < target.ovr
-          )
+        const buyerEligible = Object.values(state.players).filter(
+          (p) =>
+            p.teamId === buyer.id &&
+            !p.contract.noTradeClause &&
+            !isPlayerUntouchable(p) &&
+            p.ovr < target.ovr
+        );
+        const singleCandidates = [...buyerEligible]
           .sort(
             (a, b) =>
               Math.abs(a.contract.currentSalary - target.contract.currentSalary) -
               Math.abs(b.contract.currentSalary - target.contract.currentSalary)
           )
-          .slice(0, 3);
+          .slice(0, 3)
+          .map((p) => [p]);
 
-        for (const matchingPlayer of buyerCandidates) {
+        // 构造 2 换 1 配平组合（用两份中小合同或年轻资产+配平合同打包换取即战力主力，仍严格走 validateTrade 校验！）
+        const pairPool = [...buyerEligible]
+          .sort((a, b) => b.contract.currentSalary - a.contract.currentSalary)
+          .slice(0, 8);
+        const rawPairs: Array<{ pair: Player[]; salGap: number }> = [];
+        for (let aIdx = 0; aIdx < pairPool.length; aIdx++) {
+          for (let bIdx = aIdx + 1; bIdx < pairPool.length; bIdx++) {
+            const pA = pairPool[aIdx];
+            const pB = pairPool[bIdx];
+            const combinedSal = pA.contract.currentSalary + pB.contract.currentSalary;
+            if (
+              combinedSal >= target.contract.currentSalary * 0.72 &&
+              combinedSal <= target.contract.currentSalary * 1.32
+            ) {
+              rawPairs.push({
+                pair: [pA, pB],
+                salGap: Math.abs(combinedSal - target.contract.currentSalary),
+              });
+            }
+          }
+        }
+        const pairCandidates = rawPairs
+          .sort((a, b) => a.salGap - b.salGap)
+          .slice(0, 3)
+          .map((x) => x.pair);
+
+        // 对高阶即战力目标或奇偶轮次优先交错尝试 2-for-1 + 选秀权报价，丰富联盟真实交易形态
+        const preferTwoForOne = target.ovr >= 81 || (i + sIdx) % 2 === 1;
+        const playerPackages: Player[][] = [];
+        const maxLen = Math.max(singleCandidates.length, pairCandidates.length);
+        for (let k = 0; k < maxLen; k++) {
+          if (preferTwoForOne) {
+            if (pairCandidates[k]) playerPackages.push(pairCandidates[k]);
+            if (singleCandidates[k]) playerPackages.push(singleCandidates[k]);
+          } else {
+            if (singleCandidates[k]) playerPackages.push(singleCandidates[k]);
+            if (pairCandidates[k]) playerPackages.push(pairCandidates[k]);
+          }
+        }
+
+        for (const playersOut of playerPackages) {
           if (executedDeal) break;
           const pickPackages = [
             buyerSecond ? [buyerSecond] : [],
@@ -367,7 +423,7 @@ export function simulateAiLeagueTrades(
               teams: [
                 {
                   teamId: buyer.id,
-                  playersOut: [matchingPlayer.id],
+                  playersOut: playersOut.map((p) => p.id),
                   picksOut,
                   cashOut: 0,
                 },
@@ -398,12 +454,13 @@ export function simulateAiLeagueTrades(
             usedTeamIds.add(seller.id);
             executedDeal = true;
 
+            const outNames = playersOut.map((p) => p.name).join(' + ');
             const pickText =
               picksOut.length > 0
                 ? ` + ${picksOut.map((pk) => `${pk.year}${pk.round === 1 ? '首轮' : '次轮'}签`).join(' + ')}`
                 : '';
             const headline = `Shams 突发重磅：${buyer.name} 交易得到 ${target.name}（OVR ${target.ovr}）！`;
-            const detail = `${buyer.city}${buyer.name} 送出 ${matchingPlayer.name}${pickText}，从 ${seller.city}${seller.name} 换回 ${target.name}，全力冲击季后赛！`;
+            const detail = `${buyer.city}${buyer.name} 送出 ${outNames}${pickText}，从 ${seller.city}${seller.name} 换回 ${target.name}，全力冲击季后赛！`;
 
             news.push({
               id: `news-aitrade-${Date.now()}-${completed}`,
@@ -1085,14 +1142,15 @@ export function generateDefaultBuyoutPool(leagueOrYear: LeagueState | number): B
 }
 
 /**
- * 自由市场多队竞价评估 + AI 休赛期抢人推进
+ * 自由市场多队竞价评估 + AI 休赛期抢人推进（覆盖全部签约方式：cap-space / full-mle / taxpayer-mle / room-mle / bae / vet-min）
  */
 export function evaluateFreeAgentCompetition(
   league: LeagueState,
   candidate: FreeAgentCandidate,
-  method: SigningMethod
+  method: SigningMethod,
+  customOfferSalary?: number
 ): { accepted: boolean; reason: string; competitorName?: string } {
-  const cba = evaluateFreeAgentSigning(league, candidate, method);
+  const cba = evaluateFreeAgentSigning(league, candidate, method, customOfferSalary);
   if (!cba.ok) {
     return { accepted: false, reason: cba.reason ?? '不符合 CBA 签约规则' };
   }
@@ -1101,20 +1159,66 @@ export function evaluateFreeAgentCompetition(
   }
 
   const team = league.teams[league.userTeamId];
-  const winPct = team.wins / Math.max(1, team.wins + team.losses);
-  const salaryRatio = cba.effectiveSalary / Math.max(1, candidate.askingSalary);
-  // 吸引力评分 = 薪资诚意 + 争冠前景 + 球队化学反应
-  const appeal = salaryRatio * 55 + winPct * 28 + (team.chemistry / 100) * 17;
+  const gamesPlayed = team.wins + team.losses;
+  const directionBaseWinPct: Record<Team['direction'], number> = {
+    contender: 0.68,
+    playoff: 0.54,
+    retool: 0.42,
+    rebuild: 0.25,
+  };
+  const winPct = gamesPlayed > 0 ? team.wins / gamesPlayed : directionBaseWinPct[team.direction] ?? 0.5;
+
+  // 市场公允身价对比：防止利用压价或低额特例在球队契合度极差时强行低价抄底球星
+  const fairShare = Math.min(0.32, Math.max(0.04, 0.05 + ((candidate.ovr - 74) / 25) * 0.27));
+  const fairMarketSalary = Math.max(
+    getVetMinSalary(league.capRules),
+    Math.round((league.capRules.salaryCap * fairShare) / 10_000) * 10_000
+  );
+  const askRatio = cba.effectiveSalary / Math.max(1, candidate.askingSalary);
+  const marketRatio = cba.effectiveSalary / Math.max(1, fairMarketSalary);
+  const effectiveSalaryRatio = Math.min(askRatio, Math.max(askRatio * 0.9, marketRatio));
+
+  // 阵容位置契合度与争冠方向契合度
+  const teamRoster = Object.values(league.players).filter(
+    (p) => p.teamId === team.id && p.id !== candidate.sourcePlayerId
+  );
+  const betterAtPos = teamRoster.filter(
+    (p) => p.position === candidate.position && p.ovr >= candidate.ovr
+  ).length;
+  const roleFitMod = betterAtPos >= 2 ? -12 : betterAtPos === 0 ? 6 : 0;
+  const directionFitMod =
+    candidate.age >= 31 && candidate.ovr >= 78 && team.direction === 'rebuild'
+      ? -10
+      : team.direction === 'contender'
+        ? 6
+        : 0;
+
+  // 吸引力评分 = 薪资诚意 + 争冠前景 + 球队化学反应 + 位置空间 + 建队方向契合
+  const appeal =
+    Math.min(1.35, effectiveSalaryRatio) * 55 +
+    winPct * 24 +
+    (team.chemistry / 100) * 15 +
+    roleFitMod +
+    directionFitMod;
   const threshold = candidate.ovr >= 82 ? 72 : 62;
 
-  if (appeal < threshold && method === 'vet-min' && candidate.ovr >= 78) {
+  const isLowballOffer = marketRatio < 0.72 || askRatio < 0.85;
+  const shouldEvaluateRejection =
+    method !== 'bird-rights' && (candidate.ovr >= 78 || isLowballOffer);
+
+  if (shouldEvaluateRejection && appeal < threshold) {
     const rival = Object.values(league.teams)
       .filter((t) => t.id !== league.userTeamId && t.direction === 'contender')
       .sort((a, b) => b.wins - a.wins)[0];
+    const reasonDetail = isLowballOffer
+      ? `当前报价远低于其市场公允身价（约 ${formatMoney(fairMarketSalary)}），`
+      : betterAtPos >= 2
+        ? `队内 ${candidate.position} 位置竞争过于拥挤且`
+        : '';
     return {
       accepted: false,
       competitorName: rival?.name,
-      reason: `${candidate.name} 倾向加盟争冠更具优势或开价更高的球队（${rival?.name ?? '争冠对手'} 正在竞价），建议提高特例报价或先提升战绩。`,
+      reason: `${candidate.name} ${reasonDetail}更倾向加盟争冠更具优势或出场定位更清晰的球队（${rival?.name ?? '争冠对手'} 正在竞价），建议提高报价或改善球队契合度。`,
     };
   }
   return { accepted: true, reason: '报价与争冠前景打动球员团队，同意签约！' };

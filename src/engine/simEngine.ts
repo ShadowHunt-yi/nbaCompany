@@ -1315,6 +1315,8 @@ export function simulateFullGame(
                   ? Math.max(injStartX, 52)
                   : Math.min(injStartX, 48);
 
+          ensureBoxEntry(shooter);
+          const injActorBox = box[shooter.id];
           events.push({
             index: eventIdx++,
             quarter,
@@ -1328,6 +1330,20 @@ export function simulateFullGame(
             actorId: shooter.id,
             actorName: shooter.name,
             actorJersey: shooter.jersey,
+            actorBoxSnapshot: injActorBox
+              ? {
+                  pts: injActorBox.pts,
+                  reb: injActorBox.reb,
+                  ast: injActorBox.ast,
+                  stl: injActorBox.stl,
+                  blk: injActorBox.blk,
+                  fgm: injActorBox.fgm,
+                  fga: injActorBox.fga,
+                  tpm: injActorBox.tpm,
+                  tpa: injActorBox.tpa,
+                  pf: injActorBox.pf ?? 0,
+                }
+              : undefined,
             onCourtIds: [...homeFive.map((p) => p.id), ...awayFive.map((p) => p.id)],
             homeOnCourt: toOnCourtList(homeFive),
             awayOnCourt: toOnCourtList(awayFive),
@@ -2617,6 +2633,7 @@ export function simulateFullGame(
         ...buildOt3Subs(homeTeam.id, curHomeFive, homeFiveFinal),
         ...buildOt3Subs(awayTeam.id, curAwayFive, awayFiveFinal),
       ];
+      const heroBox = box[hero.id];
       events.push({
         index: events.length,
         quarter: finalOtQ,
@@ -2644,6 +2661,20 @@ export function simulateFullGame(
         shotZone14: 'mid_center',
         shotDistMeters: 4.5,
         isRimAttempt: false,
+        actorBoxSnapshot: heroBox
+          ? {
+              pts: heroBox.pts,
+              reb: heroBox.reb,
+              ast: heroBox.ast,
+              stl: heroBox.stl,
+              blk: heroBox.blk,
+              fgm: heroBox.fgm,
+              fga: heroBox.fga,
+              tpm: heroBox.tpm,
+              tpa: heroBox.tpa,
+              pf: heroBox.pf ?? 0,
+            }
+          : undefined,
         preHomeScore: preHome3OT,
         preAwayScore: preAway3OT,
         liveSetupText: `三加时最后 4 秒！${hero.name} 接球单挑出手压哨绝杀...`,
@@ -2731,8 +2762,10 @@ export function simulateFullGame(
 export function accumulateBoxScoreToSeasonStatsMutable(
   players: Record<string, Player>,
   boxScoreOrSim: FullGameSimulation['finalBoxScore'] | Pick<FullGameSimulation, 'finalBoxScore'>,
-  _isPlayoff = false
+  _isPlayoff = false,
+  seasonYear = 2027
 ): Record<string, Player> {
+  const eraRulesForFallback = getEraRulesProfile(seasonYear);
   const boxScore: Record<string, PlayerBoxLine> =
     'finalBoxScore' in boxScoreOrSim &&
     boxScoreOrSim.finalBoxScore !== null &&
@@ -2752,7 +2785,16 @@ export function accumulateBoxScoreToSeasonStatsMutable(
     const prevPts = prev.stats.totalPts ?? Math.round(prev.stats.ppg * oldGp);
     const prevFga = prev.stats.totalFga ?? Math.round(oldGp * Math.max(1, prev.stats.ppg * 0.72));
     const prevFgm = prev.stats.totalFgm ?? Math.round(prevFga * (prev.stats.fgPct / 100));
-    const prevTpa = prev.stats.totalTpa ?? Math.round(prevFga * 0.36);
+    // 依据球员真实三分倾向 × 时代三分缩放系数推算历史累计三分出手（告别一刀切 0.36）
+    const fallbackThreeShare = Math.max(
+      0.03,
+      Math.min(
+        0.65,
+        ((prev.tendencies?.threePtPct ?? 55) / 100) * 0.55 * eraRulesForFallback.threePointAttemptScale
+      )
+    );
+    const prevTpa =
+      prev.stats.totalTpa ?? Math.min(prevFga, Math.round(prevFga * fallbackThreeShare));
     const prevTpm = prev.stats.totalTpm ?? Math.round(prevTpa * (prev.stats.tpPct / 100));
     const prevFta = prev.stats.totalFta ?? Math.round(oldGp * Math.max(0.5, prev.stats.ppg * 0.22));
     const prevFtm = prev.stats.totalFtm ?? Math.round(prevFta * (prev.stats.ftPct / 100));
@@ -2804,14 +2846,16 @@ export function accumulateBoxScoreToSeasonStatsMutable(
  */
 export function accumulateBoxScoreToSeasonStats(
   players: Record<string, Player>,
-  sim: Pick<FullGameSimulation, 'finalBoxScore'>
+  sim: Pick<FullGameSimulation, 'finalBoxScore'>,
+  seasonYear = 2027
 ): Record<string, Player> {
-  return accumulateBoxScoreToSeasonStatsMutable({ ...players }, sim.finalBoxScore);
+  return accumulateBoxScoreToSeasonStatsMutable({ ...players }, sim.finalBoxScore, false, seasonYear);
 }
 
 /**
  * 极速全联盟 30 队真实对阵模拟器（单场 < 0.05ms）：
- * 用于 AI 之间常规赛真实交手，确保全联盟总胜场 === 总负场严格守恒，同时为其余 29 队全部球员产出真实 Box Score 与累计命中/罚球！
+ * 与慢模拟对齐攻防体系克制（evaluateMatchupCounter）、时代规则得分/三分修正（eraRules）、
+ * 泊松无封顶抢断/盖帽分布及轻量级体能/伤病结算，同时严格保证 240 分钟守恒与得分 === BoxScore！
  */
 export function simulateFastLeagueGame(
   homeTeam: Team,
@@ -2820,12 +2864,34 @@ export function simulateFastLeagueGame(
   awayRoster: Player[],
   seed: number,
   seasonYear = 2027
-): { homeScore: number; awayScore: number; finalBoxScore: Record<string, PlayerBoxLine> } {
+): {
+  homeScore: number;
+  awayScore: number;
+  finalBoxScore: Record<string, PlayerBoxLine>;
+  fatigueUpdates: Record<string, number>;
+  newInjuries: Array<{
+    playerId: string;
+    playerName: string;
+    teamId: string;
+    injury: PlayerInjury;
+  }>;
+} {
   if (homeRoster.length === 0 || awayRoster.length === 0) {
-    return { homeScore: 0, awayScore: 0, finalBoxScore: {} };
+    return { homeScore: 0, awayScore: 0, finalBoxScore: {}, fatigueUpdates: {}, newInjuries: [] };
   }
   const rand = mulberry32(seed);
   const eraRules = getEraRulesProfile(seasonYear);
+  const samplePoisson = (lambda: number): number => {
+    if (lambda <= 0) return 0;
+    const L = Math.exp(-lambda);
+    let k = 0;
+    let pProb = 1;
+    do {
+      k++;
+      pProb *= rand();
+    } while (pProb > L && k < 12);
+    return k - 1;
+  };
   const pickRotation = (team: Team, roster: Player[]) => {
     const activeHealthy = roster.filter((p) => !p.inGLeague && (!p.injury || p.injury.playable));
     const healthy =
@@ -2879,29 +2945,66 @@ export function simulateFastLeagueGame(
   const homeRot = pickRotation(homeTeam, homeRoster);
   const awayRot = pickRotation(awayTeam, awayRoster);
 
-  // 统一快慢模拟赢球公式：直接复用 evaluateTeamPower（融合 tacticsFit 空间/护框/错位/球权拥堵/新援磨合与教练体系匹配！）
+  // 统一快慢模拟赢球公式：融合 evaluateTeamPower + evaluateMatchupCounter + eraRules 得分/防守/节奏修正！
   const homePower = evaluateTeamPower(homeTeam, homeRoster);
   const awayPower = evaluateTeamPower(awayTeam, awayRoster);
+  const homeOffCounter = evaluateMatchupCounter(homeTeam, awayTeam);
+  const awayOffCounter = evaluateMatchupCounter(awayTeam, homeTeam);
+
+  const counterPtsDelta = (c: ReturnType<typeof evaluateMatchupCounter>) =>
+    (c.threeMod * 0.4 + c.rimMod * 0.38 + c.midMod * 0.22 + c.orbMod * 0.28 - c.tovMod * 0.55) * 95;
+  const homeCounterPts = counterPtsDelta(homeOffCounter);
+  const awayCounterPts = counterPtsDelta(awayOffCounter);
+
   const hStr = homePower.powerRating + 1.8; // 主场微弱优势
   const aStr = awayPower.powerRating;
   const avgPace = Math.max(45, Math.min(98, (homeTeam.tactics.pace + awayTeam.tactics.pace) / 2 + eraRules.eraPaceShift));
   const possBase = 90 + (avgPace - 65) * 0.25;
+  // 时代规则得分修正：手部接触防守拉低得分，短三分线/现代空间略增得分
+  const eraScoringShift =
+    eraRules.threePointAccuracyBonus * 35 - eraRules.handCheckPerimeterDefBonus * 140;
+  const minScoreFloor = eraRules.eraPaceShift < -2 ? 72 : 82;
 
-  const hExpected = 109 + (hStr - aStr) * 0.95 + (possBase - 92) * 0.45 + (rand() - 0.5) * 18;
-  const aExpected = 107.5 + (aStr - hStr) * 0.95 + (possBase - 92) * 0.45 + (rand() - 0.5) * 18;
-  let homeScore = Math.max(84, Math.min(144, Math.round(hExpected)));
-  let awayScore = Math.max(82, Math.min(142, Math.round(aExpected)));
+  const hExpected =
+    109 +
+    eraScoringShift +
+    homeCounterPts +
+    (hStr - aStr) * 0.95 +
+    (possBase - 92) * 0.45 +
+    (rand() - 0.5) * 18;
+  const aExpected =
+    107.5 +
+    eraScoringShift +
+    awayCounterPts +
+    (aStr - hStr) * 0.95 +
+    (possBase - 92) * 0.45 +
+    (rand() - 0.5) * 18;
+  let homeScore = Math.max(minScoreFloor + 2, Math.min(144, Math.round(hExpected)));
+  let awayScore = Math.max(minScoreFloor, Math.min(142, Math.round(aExpected)));
   if (homeScore === awayScore) {
     if (rand() < 0.52) homeScore += 3;
     else awayScore += 3;
   }
 
   const finalBoxScore: Record<string, PlayerBoxLine> = {};
+  const fatigueUpdates: Record<string, number> = {};
+  const newInjuries: Array<{
+    playerId: string;
+    playerName: string;
+    teamId: string;
+    injury: PlayerInjury;
+  }> = [];
+
   const distributeTeamBox = (
-    teamId: string,
+    team: Team,
+    roster: Player[],
     teamPts: number,
-    rot: Array<{ player: Player; min: number }>
+    rot: Array<{ player: Player; min: number }>,
+    offCounter: ReturnType<typeof evaluateMatchupCounter>,
+    oppOffCounter: ReturnType<typeof evaluateMatchupCounter>
   ) => {
+    const teamId = team.id;
+    const drainMult = (offCounter.offStaminaDrainMod + oppOffCounter.defStaminaDrainMod) / 2;
     const weights = rot.map((r) => Math.pow(Math.max(1, r.player.ovr - 62), 1.55) * (r.min / 30));
     const totalW = weights.reduce((s, w) => s + w, 0) || 1;
     const rebWeights = rot.map((r) => Math.pow(Math.max(1, r.player.ratings.rebounding - 45), 1.45) * (r.min / 30));
@@ -2909,7 +3012,7 @@ export function simulateFastLeagueGame(
     const astWeights = rot.map((r) => Math.pow(Math.max(1, r.player.ratings.playmaking - 45), 1.55) * (r.min / 30));
     const totalAstW = astWeights.reduce((s, w) => s + w, 0) || 1;
 
-    const teamReb = Math.round(41 + rand() * 10);
+    const teamReb = Math.round(41 + offCounter.orbMod * 45 + rand() * 10);
     const teamAst = Math.round(22 + rand() * 8);
 
     // 先按权重与随机扰动生成初始得分，再将舍入差额按权重均摊给队内前 3 得分核心（告别把整队余数全砸给第 9 替补的畸变！）
@@ -2939,8 +3042,13 @@ export function simulateFastLeagueGame(
       guard++;
     }
 
+    const rotMinMap = new Map<string, number>();
+    const healthyCount = roster.filter((pl) => !pl.injury || pl.injury.playable).length;
+    let teamHadInjury = false;
+
     rot.forEach((r, idx) => {
       const p = r.player;
+      rotMinMap.set(p.id, r.min);
       const pts = ptsList[idx];
 
       let fta = Math.max(0, Math.round((pts / 5.4) * (0.65 + (p.tendencies.drawFoulPct / 100) * 0.7) * (0.6 + rand() * 0.8)));
@@ -2949,7 +3057,11 @@ export function simulateFastLeagueGame(
       const fgPts = Math.max(0, pts - ftm);
       const threeRatio = Math.max(
         0.04,
-        Math.min(0.58, (p.tendencies.threePtPct / 100) * 0.55 * eraRules.threePointAttemptScale)
+        Math.min(
+          0.6,
+          ((p.tendencies.threePtPct / 100) * 0.55 + offCounter.threeMod * 1.1) *
+            eraRules.threePointAttemptScale
+        )
       );
       const tpm = Math.min(Math.floor(fgPts / 3), Math.round((fgPts * threeRatio) / 3));
       const remAfterThree = Math.max(0, fgPts - tpm * 3);
@@ -2961,8 +3073,28 @@ export function simulateFastLeagueGame(
         fta = Math.max(fta, ftm);
       }
       const fgm = tpm + twoMakes;
-      const effFgRate = Math.max(0.36, Math.min(0.62, 0.435 + (p.ovr - 78) * 0.0045 + (rand() - 0.5) * 0.08));
-      const effTpRate = Math.max(0.24, Math.min(0.48, 0.32 + (p.ratings.shooting - 75) * 0.0045 + (rand() - 0.5) * 0.07));
+      const effFgRate = Math.max(
+        0.35,
+        Math.min(
+          0.64,
+          0.435 +
+            (p.ovr - 78) * 0.0045 +
+            (offCounter.rimMod * 0.5 + offCounter.midMod * 0.35 - eraRules.handCheckPerimeterDefBonus * 0.6) +
+            (rand() - 0.5) * 0.08
+        )
+      );
+      const effTpRate = Math.max(
+        0.22,
+        Math.min(
+          0.5,
+          0.32 +
+            (p.ratings.shooting - 75) * 0.0045 +
+            offCounter.threeMod * 0.8 +
+            eraRules.threePointAccuracyBonus -
+            eraRules.handCheckPerimeterDefBonus * 0.4 +
+            (rand() - 0.5) * 0.07
+        )
+      );
       const rawTpa = Math.max(tpm, Math.round(tpm / effTpRate));
       // 严格保证 2PA = fga - tpa >= twoMakes，杜绝「0 次两分出手命中 2 记两分」的数学悖论！
       const fga = Math.max(fgm, Math.round(fgm / effFgRate), rawTpa + twoMakes);
@@ -2970,11 +3102,37 @@ export function simulateFastLeagueGame(
 
       const reb = Math.max(0, Math.round(teamReb * (rebWeights[idx] / totalRebW)));
       const ast = Math.max(0, Math.round(teamAst * (astWeights[idx] / totalAstW)));
-      const stl = rand() < (p.ratings.defense - 60) * 0.025 ? 1 + (rand() < 0.28 ? 1 : 0) : 0;
-      const blk =
-        rand() < ((p.position === 'C' || p.position === 'PF' ? 0.45 : 0.14) * (p.ratings.defense / 82))
-          ? 1 + (rand() < 0.3 ? 1 : 0)
-          : 0;
+
+      // 真实泊松分布抢断/盖帽（移除硬封顶 2 次限制，顶级防守核心单场可轰出 4-7 断/帽）
+      const minFactor = r.min / 32;
+      const hasLockdown = p.traits.some((t) => t.id === 'lockdown');
+      const posStlMult =
+        p.position === 'PG' || p.position === 'SG' ? 1.15 : p.position === 'SF' ? 1.05 : 0.72;
+      const stlLambda = Math.max(
+        0.05,
+        (0.28 + Math.max(0, p.ratings.defense - 62) * 0.038) *
+          posStlMult *
+          (hasLockdown ? 1.25 : 1.0) *
+          minFactor
+      );
+      const stl = samplePoisson(stlLambda);
+
+      const hasRimProtector = p.traits.some((t) => t.id === 'rim_protector');
+      const posBlkBase =
+        p.position === 'C' ? 0.95 : p.position === 'PF' ? 0.58 : p.position === 'SF' ? 0.28 : 0.14;
+      const blkLambda = Math.max(
+        0.03,
+        posBlkBase *
+          (0.45 + Math.max(0, p.ratings.defense - 60) * 0.034) *
+          (hasRimProtector ? 1.48 : 1.0) *
+          minFactor
+      );
+      const blk = samplePoisson(blkLambda);
+
+      const endStamina = Math.max(
+        42,
+        Math.min(96, Math.round(98 - r.min * 0.65 * drainMult - p.fatigue * 0.15))
+      );
 
       finalBoxScore[p.id] = {
         playerId: p.id,
@@ -2983,7 +3141,7 @@ export function simulateFastLeagueGame(
         position: p.position,
         teamId,
         minutesPlayed: r.min,
-        endStamina: 76,
+        endStamina,
         pts: ftm + tpm * 3 + twoMakes * 2,
         reb,
         ast,
@@ -2996,10 +3154,58 @@ export function simulateFastLeagueGame(
         ftm,
         fta,
       };
+
+      // 轻量级 AI 伤病概率检测（确保队内至少保持 8 名健康球员，避免压垮 AI 轮换）
+      if (!teamHadInjury && !p.injury && r.min >= 18 && healthyCount >= 8) {
+        const docReduction = team.staff?.headDoctor?.injuryReduction ?? 0;
+        const fatigueFactor = p.fatigue >= 72 ? 1.55 : p.fatigue >= 58 ? 1.2 : 1.0;
+        const durFactor = Math.max(0.45, (104 - p.durability) / 22);
+        const injProb = Math.max(0.0008, 0.0028 * durFactor * fatigueFactor * (1 - docReduction));
+        if (rand() < injProb) {
+          teamHadInjury = true;
+          const isMinor = rand() < 0.35;
+          const injury: PlayerInjury = isMinor
+            ? {
+                type: rand() < 0.5 ? '右踝轻度扭伤' : '腿筋轻微拉伤',
+                severity: 'minor',
+                gamesRemaining: 2 + Math.floor(rand() * 4),
+                playable: false,
+                ovrPenalty: 0,
+              }
+            : {
+                type: rand() < 0.5 ? '膝盖酸痛' : '背部紧绷',
+                severity: 'day-to-day',
+                gamesRemaining: 1 + Math.floor(rand() * 2),
+                playable: true,
+                ovrPenalty: 3,
+              };
+          newInjuries.push({
+            playerId: p.id,
+            playerName: p.name,
+            teamId,
+            injury,
+          });
+        }
+      }
     });
+
+    // 轻量级体能更新（覆盖出场主力与未出场轮休恢复）
+    for (const p of roster) {
+      const playedMin = rotMinMap.get(p.id) ?? 0;
+      if (playedMin >= 28) {
+        const rested = Math.max(4, p.fatigue - 11);
+        const gain = Math.round((playedMin - 24) * 0.62 * drainMult + (p.age >= 33 ? 3 : 0));
+        fatigueUpdates[p.id] = Math.max(8, Math.min(82, rested + gain));
+      } else if (playedMin >= 12) {
+        const rested = Math.max(4, p.fatigue - 11);
+        fatigueUpdates[p.id] = Math.max(5, Math.min(72, rested + 2));
+      } else {
+        fatigueUpdates[p.id] = Math.max(4, p.fatigue - 14);
+      }
+    }
   };
 
-  distributeTeamBox(homeTeam.id, homeScore, homeRot);
-  distributeTeamBox(awayTeam.id, awayScore, awayRot);
-  return { homeScore, awayScore, finalBoxScore };
+  distributeTeamBox(homeTeam, homeRoster, homeScore, homeRot, homeOffCounter, awayOffCounter);
+  distributeTeamBox(awayTeam, awayRoster, awayScore, awayRot, awayOffCounter, homeOffCounter);
+  return { homeScore, awayScore, finalBoxScore, fatigueUpdates, newInjuries };
 }

@@ -368,6 +368,8 @@ export interface Team {
   /** 谈判拉黑冷静期截止日期（YYYY-MM-DD） */
   tradeCooldownUntil?: string;
   hardCappedAtFirstApron: boolean;
+  /** 第二土豪线硬帽标记（2023+ 双土豪线 CBA 下动用迷你中产 Taxpayer MLE 触发，休赛期跨季自动清零） */
+  hardCappedAtSecondApron?: boolean;
   cashAvailable: number;        // 本季可用于交易的现金上限（如 $7,500,000）
   capHoldsTotal: number;
   /** 裁员延伸条款形成的不可放弃死钱（跨季按年递减，不可通过 Renounce Cap Hold 清除） */

@@ -700,13 +700,21 @@ export function validateTrade(
 
     // 仅在专业模式下执行完整 CBA 规则校验
     if (mode === 'pro' && hasAnyAsset) {
-      // 1. 硬帽红线校验
+      // 1. 硬帽红线校验（第一土豪线硬帽 + 2023+ 第二土豪线硬帽）
       if (team.hardCappedAtFirstApron && postTradePayroll > league.capRules.firstApron) {
         violations.push({
           ruleId: 'hard-cap',
           teamId: team.id,
           severity: 'blocking',
           message: `${team.name}已触发第一土豪线硬帽，交易后总薪资 ${formatMoney(postTradePayroll)} 超出硬帽 ${formatMoney(postTradePayroll - league.capRules.firstApron)}。`,
+        });
+      }
+      if (hasDoubleApronCba && team.hardCappedAtSecondApron && postTradePayroll > league.capRules.secondApron) {
+        violations.push({
+          ruleId: 'hard-cap',
+          teamId: team.id,
+          severity: 'blocking',
+          message: `${team.name}已触发第二土豪线硬帽，交易后总薪资 ${formatMoney(postTradePayroll)} 超出硬帽 ${formatMoney(postTradePayroll - league.capRules.secondApron)}。`,
         });
       }
 
@@ -875,12 +883,20 @@ export function validateTrade(
             severity: 'blocking',
             message: `${team.name}尝试使用 ${formatMoney(tpeUsed)} 交易特例，但当前未过期最大可用 TPE 仅为 ${formatMoney(availableTpe)}。`,
           });
-        } else if (hasDoubleApronCba && (preTradeTier === 'first-apron' || preTradeTier === 'second-apron')) {
+        } else if (
+          hasDoubleApronCba &&
+          (preTradeTier === 'first-apron' ||
+            preTradeTier === 'second-apron' ||
+            postTradePayroll > league.capRules.firstApron)
+        ) {
           violations.push({
             ruleId: 'traded-player-exception',
             teamId: team.id,
             severity: 'blocking',
-            message: `${team.name}处于第一土豪线以上，无法动用往季留存的交易特例（TPE）。`,
+            message:
+              preTradeTier === 'first-apron' || preTradeTier === 'second-apron'
+                ? `${team.name}处于第一土豪线以上，无法动用往季留存的交易特例（TPE）。`
+                : `${team.name}动用交易特例（TPE）吸收薪资将触发第一土豪线硬帽，交易后总薪资 ${formatMoney(postTradePayroll)} 不可超出第一土豪线（${formatMoney(league.capRules.firstApron)}）。`,
           });
         }
       }
@@ -904,7 +920,10 @@ export function validateTrade(
         }
 
         if (player.contract.noTradeClause) {
-          const agrees = destTeam?.direction === 'contender' && player.morale < 92;
+          // 非争冠队球星无论士气高低均愿放弃否决权加盟争冠豪强；仅在本就效力争冠队且士气极高（>= 92）时才因留恋现状而否决
+          const agrees =
+            destTeam?.direction === 'contender' &&
+            (team.direction !== 'contender' || player.morale < 92);
           if (!agrees) {
             violations.push({
               ruleId: 'no-trade-clause',
@@ -1469,12 +1488,13 @@ export function executeTrade(
     const drop = moved >= 3 ? 12 : moved * 3;
     let nextTpes = [...team.exceptions.tpes];
     let nextCash = team.cashAvailable;
+    let triggeredFirstApronHardCapByTpe = false;
 
     if (mode === 'pro' && summary) {
       if (summary.cashOut > 0) {
         nextCash = Math.max(0, nextCash - summary.cashOut);
       }
-      // 消耗已使用的未过期 TPE（按时代工资帽缩放最小保留门槛）
+      // 消耗已使用的未过期 TPE（按时代工资帽缩放最小保留门槛），2023+ 双土豪线 CBA 下实际消耗 TPE 触发第一土豪线硬帽
       const capScale = Math.max(0.02, league.capRules.salaryCap / MODERN_CAP_BASELINE);
       const minTpeKeep = Math.max(25_000, Math.round(500_000 * capScale));
       const minTpeCreate = Math.max(50_000, Math.round(1_000_000 * capScale));
@@ -1486,7 +1506,10 @@ export function executeTrade(
         const idx = nextTpes.findIndex(
           (t) => t.expiresYear >= league.seasonYear && t.amount >= actualTpeConsumed
         );
-        if (idx >= 0) {
+        if (idx >= 0 && actualTpeConsumed > 0) {
+          if (league.seasonYear >= 2024) {
+            triggeredFirstApronHardCapByTpe = true;
+          }
           const rem = nextTpes[idx].amount - actualTpeConsumed;
           if (rem >= minTpeKeep) {
             nextTpes[idx] = { ...nextTpes[idx], amount: rem };
@@ -1598,6 +1621,7 @@ export function executeTrade(
 
     nextTeams[tid] = {
       ...team,
+      hardCappedAtFirstApron: team.hardCappedAtFirstApron || triggeredFirstApronHardCapByTpe,
       chemistry: moved > 0 ? Math.max(25, team.chemistry - drop) : team.chemistry,
       tradePatience: tid !== league.userTeamId ? Math.min(100, (team.tradePatience ?? 100) + 15) : team.tradePatience,
       cashAvailable: nextCash,
@@ -1933,7 +1957,8 @@ export function findMakeItWorkPackages(
       p.teamId === userTeamId &&
       !p.contract.signedRecently &&
       !p.contract.isOneYearBirdConsent &&
-      (!p.contract.noTradeClause || (partner.direction === 'contender' && p.morale < 92))
+      (!p.contract.noTradeClause ||
+        (partner.direction === 'contender' && (userTeam.direction !== 'contender' || p.morale < 92)))
   );
   const userPicks = league.picks
     .filter((pk) => pk.ownerTeamId === userTeamId && pk.year >= league.seasonYear)

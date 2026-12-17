@@ -333,9 +333,21 @@ export function generateFreeAgentPool(league: LeagueState): FreeAgentCandidate[]
 export function evaluateFreeAgentSigning(
   league: LeagueState,
   candidate: FreeAgentCandidate,
-  method: SigningMethod
-): { ok: boolean; reason?: string; triggersHardCap?: boolean; effectiveSalary: number } {
+  method: SigningMethod,
+  customOfferSalary?: number
+): {
+  ok: boolean;
+  reason?: string;
+  triggersHardCap?: boolean;
+  triggersSecondApronHardCap?: boolean;
+  effectiveSalary: number;
+} {
   const team = league.teams[league.userTeamId];
+  const eraRules = getEraRulesProfile(league.seasonYear);
+  const offerAsk =
+    customOfferSalary !== undefined && Number.isFinite(customOfferSalary)
+      ? Math.max(candidate.askingSalary, Math.round(customOfferSalary))
+      : candidate.askingSalary;
   // 1. 阶段封窗拦截（季后赛/附加赛/冻结期严禁去自由市场签人空降打总决赛！）
   if (
     league.phase === 'PLAY_IN' ||
@@ -376,7 +388,9 @@ export function evaluateFreeAgentSigning(
     };
   }
 
-  // 2.5 他队受限制自由球员（RFA）母队匹配权保护（高水平 RFA 不允许被直接白抢，除非原母队触发第一土豪线硬帽无力匹配！）
+  // 2.5 他队受限制自由球员（RFA）母队匹配权评估：
+  // 正常报价母队默认匹配留人；但若报价构成显著溢价毒药合同（>= 1.25x 市场公允价）、
+  // 或匹配将触发母队硬帽/突破第二土豪线/迫使重建队缴奢侈税，则原母队放弃匹配允许报价方签下！
   if (
     candidate.isRFA &&
     candidate.formerTeamId &&
@@ -390,14 +404,35 @@ export function evaluateFreeAgentSigning(
         candidate.sourcePlayerId && league.players[candidate.sourcePlayerId]?.teamId === formerTeam.id
           ? league.players[candidate.sourcePlayerId].contract.currentSalary
           : 0;
-      const formerCannotMatch =
-        formerTeam.hardCappedAtFirstApron &&
-        formerPayroll - formerExistingSal + candidate.askingSalary > league.capRules.firstApron;
-      if (!formerCannotMatch) {
+      const formerPostMatchPayroll = formerPayroll - formerExistingSal + offerAsk;
+      const fairShare = Math.min(0.32, Math.max(0.04, 0.05 + ((candidate.ovr - 74) / 25) * 0.27));
+      const fairMarketSalary = Math.max(
+        getVetMinSalary(league.capRules),
+        Math.round((league.capRules.salaryCap * fairShare) / 10_000) * 10_000
+      );
+      const hardCappedOut =
+        (formerTeam.hardCappedAtFirstApron && formerPostMatchPayroll > league.capRules.firstApron) ||
+        (eraRules.doubleApronCba &&
+          Boolean(formerTeam.hardCappedAtSecondApron) &&
+          formerPostMatchPayroll > league.capRules.secondApron);
+      const overpayThreshold = candidate.ovr >= 90 ? 1.35 : 1.25;
+      const exceedsOverpayAppetite =
+        method !== 'vet-min' && offerAsk >= fairMarketSalary * overpayThreshold;
+      const breachesApronOrTaxAppetite =
+        method !== 'vet-min' &&
+        ((eraRules.doubleApronCba &&
+          formerPostMatchPayroll > league.capRules.secondApron &&
+          (candidate.ovr < 88 || offerAsk >= fairMarketSalary * 1.15)) ||
+          ((formerTeam.direction === 'rebuild' || formerTeam.direction === 'retool') &&
+            formerPostMatchPayroll > league.capRules.luxuryTax &&
+            offerAsk >= fairMarketSalary * 1.1));
+      const formerDeclinesToMatch =
+        hardCappedOut || exceedsOverpayAppetite || breachesApronOrTaxAppetite;
+      if (!formerDeclinesToMatch) {
         return {
           ok: false,
-          reason: `${candidate.name} 为 ${formerTeam.city}${formerTeam.name} 的核心受限制自由球员（RFA），对方已行使优先匹配权留人！`,
-          effectiveSalary: candidate.askingSalary,
+          reason: `${candidate.name} 为 ${formerTeam.city}${formerTeam.name} 的核心受限制自由球员（RFA），对方已行使优先匹配权留人（需开出 ≥1.25× 市场溢价报价单或迫使其越线才可能放人）！`,
+          effectiveSalary: offerAsk,
         };
       }
     }
@@ -427,7 +462,7 @@ export function evaluateFreeAgentSigning(
     : 0;
   const payroll = Math.max(0, rawPayroll - existingPlayerOldSalary);
   const tier = getCapTier(payroll, league.capRules);
-  const ask = candidate.askingSalary;
+  const ask = offerAsk;
 
   const vetMin = getVetMinSalary(league.capRules);
   const vetMinMaxAsk = Math.round(league.capRules.salaryCap * 0.042);
@@ -447,6 +482,13 @@ export function evaluateFreeAgentSigning(
         effectiveSalary: vetMin,
       };
     }
+    if (eraRules.doubleApronCba && team.hardCappedAtSecondApron && payroll + vetMin > league.capRules.secondApron) {
+      return {
+        ok: false,
+        reason: `球队已被第二土豪线硬帽锁死，签约老将底薪将突破第二土豪线！`,
+        effectiveSalary: vetMin,
+      };
+    }
     return { ok: true, effectiveSalary: vetMin };
   }
 
@@ -463,7 +505,6 @@ export function evaluateFreeAgentSigning(
   }
 
   if (method === 'bird-rights') {
-    const eraRules = getEraRulesProfile(league.seasonYear);
     if (candidate.formerTeamId !== team.id) {
       return {
         ok: false,
@@ -478,11 +519,17 @@ export function evaluateFreeAgentSigning(
         effectiveSalary: ask,
       };
     }
+    if (eraRules.doubleApronCba && team.hardCappedAtSecondApron && payroll + ask > league.capRules.secondApron) {
+      return {
+        ok: false,
+        reason: `球队触发第二土豪线硬帽，帽上续约将突破第二土豪线硬帽！`,
+        effectiveSalary: ask,
+      };
+    }
     return { ok: true, effectiveSalary: ask };
   }
 
   if (method === 'full-mle') {
-    const eraRules = getEraRulesProfile(league.seasonYear);
     if (team.exceptions.fullMleRemaining < ask) {
       return {
         ok: false,
@@ -507,7 +554,6 @@ export function evaluateFreeAgentSigning(
   }
 
   if (method === 'taxpayer-mle') {
-    const eraRules = getEraRulesProfile(league.seasonYear);
     if (eraRules.doubleApronCba && team.hardCappedAtFirstApron && payroll + ask > league.capRules.firstApron) {
       return {
         ok: false,
@@ -529,15 +575,25 @@ export function evaluateFreeAgentSigning(
         effectiveSalary: ask,
       };
     }
-    return { ok: true, effectiveSalary: ask };
+    return {
+      ok: true,
+      triggersSecondApronHardCap: eraRules.doubleApronCba,
+      effectiveSalary: ask,
+    };
   }
 
   if (method === 'room-mle') {
-    const eraRules = getEraRulesProfile(league.seasonYear);
     if (eraRules.doubleApronCba && team.hardCappedAtFirstApron && payroll + ask > league.capRules.firstApron) {
       return {
         ok: false,
         reason: `球队处于第一土豪线硬帽下，使用空间中产将突破硬帽线。`,
+        effectiveSalary: ask,
+      };
+    }
+    if (eraRules.doubleApronCba && team.hardCappedAtSecondApron && payroll + ask > league.capRules.secondApron) {
+      return {
+        ok: false,
+        reason: `球队处于第二土豪线硬帽下，使用空间中产将突破第二土豪线。`,
         effectiveSalary: ask,
       };
     }
@@ -562,7 +618,6 @@ export function evaluateFreeAgentSigning(
   }
 
   if (method === 'bae') {
-    const eraRules = getEraRulesProfile(league.seasonYear);
     if (!team.exceptions.baeAvailable) {
       return { ok: false, reason: `双年特例本赛季不可用（已使用或处于硬帽受限态）。`, effectiveSalary: ask };
     }
@@ -589,12 +644,13 @@ export function evaluateFreeAgentSigning(
 export function executeFreeAgentSigning(
   league: LeagueState,
   candidateId: string,
-  method: SigningMethod
+  method: SigningMethod,
+  customOfferSalary?: number
 ): { ok: boolean; league: LeagueState; message: string } {
   const candidate = league.freeAgents.find((f) => f.id === candidateId);
   if (!candidate) return { ok: false, league, message: '未找到该自由球员' };
 
-  const check = evaluateFreeAgentSigning(league, candidate, method);
+  const check = evaluateFreeAgentSigning(league, candidate, method, customOfferSalary);
   if (!check.ok) {
     return { ok: false, league, message: check.reason ?? '签约不符合 CBA 规则' };
   }
@@ -764,6 +820,8 @@ export function executeFreeAgentSigning(
     [team.id]: {
       ...team,
       hardCappedAtFirstApron: team.hardCappedAtFirstApron || Boolean(check.triggersHardCap),
+      hardCappedAtSecondApron:
+        Boolean(team.hardCappedAtSecondApron) || Boolean(check.triggersSecondApronHardCap),
       exceptions: nextExceptions,
     },
   };
@@ -776,6 +834,12 @@ export function executeFreeAgentSigning(
   }
   nextTeams[team.id] = repairTeamRosterReferences(nextTeams[team.id], nextPlayers);
 
+  const hardCapNote = check.triggersHardCap
+    ? '（已触发第一土豪线硬帽）'
+    : check.triggersSecondApronHardCap
+      ? '（已触发第二土豪线硬帽）'
+      : '';
+
   return {
     ok: true,
     league: {
@@ -787,9 +851,7 @@ export function executeFreeAgentSigning(
         (o) => o.playerId !== signedPlayerId && o.playerId !== sourcePid
       ),
     },
-    message: `签约达成！通过「${SIGNING_METHOD_META[method].label}」以 ${years} 年 ${formatMoney(salary)}/年签下 ${candidate.name}${
-      check.triggersHardCap ? '（已触发第一土豪线硬帽）' : ''
-    }！`,
+    message: `签约达成！通过「${SIGNING_METHOD_META[method].label}」以 ${years} 年 ${formatMoney(salary)}/年签下 ${candidate.name}${hardCapNote}！`,
   };
 }
 

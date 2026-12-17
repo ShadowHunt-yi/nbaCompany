@@ -566,8 +566,231 @@ export function evaluateTeamPower(team: Team, roster: Player[]): TeamPowerReport
   };
 }
 
+interface MatchupMatrixCell {
+  threeMod?: number;
+  rimMod?: number;
+  midMod?: number;
+  tovMod?: number;
+  orbMod?: number;
+  offDrainAdd?: number;
+  defDrainAdd?: number;
+  summary: string;
+}
+
 /**
- * NBA 2K27 攻防体系与专注策略克制矩阵
+ * 完整 6 进攻体系 × 5 防守体系（30 组对抗）精细克制矩阵：
+ * 每组对抗均具备独特的攻防空间/效率/失误/前场板博弈与独立的攻防体能消耗归属（零友军误伤）。
+ */
+const MATCHUP_COUNTER_MATRIX: Record<OffenseScheme, Record<DefenseScheme, MatchupMatrixCell>> = {
+  'pace-and-space': {
+    'drop-coverage': {
+      threeMod: 0.04,
+      rimMod: -0.012,
+      summary: '空间魔球精准克制沉退护框，外线获得大量空位三分良机！',
+    },
+    'pack-paint': {
+      threeMod: 0.042,
+      rimMod: -0.02,
+      midMod: 0.01,
+      summary: '五外空间撕裂收缩禁区，外线雨点般三分惩罚沉缩防线！',
+    },
+    'switch-everything': {
+      threeMod: -0.022,
+      rimMod: 0.014,
+      tovMod: 0.008,
+      defDrainAdd: 0.06,
+      summary: '无限换防有效掐断无球三分空间，但外线错位仍有突破窗口。',
+    },
+    'blitz-pnr': {
+      threeMod: 0.028,
+      tovMod: 0.026,
+      defDrainAdd: 0.14,
+      summary: '夹击持球人推高失误，但五外射手群在弱侧底角频频惩罚轮转！',
+    },
+    'zone-2-3': {
+      threeMod: 0.032,
+      rimMod: -0.018,
+      orbMod: 0.012,
+      summary: '空间魔球四十五度与底角多点开花，持续拉扯 2-3 联防外围。',
+    },
+  },
+  motion: {
+    'drop-coverage': {
+      midMod: 0.025,
+      threeMod: 0.018,
+      rimMod: -0.008,
+      offDrainAdd: 0.04,
+      summary: '动态传切借掩护中距离与借位三分多点开花，令沉退中锋疲于奔命。',
+    },
+    'pack-paint': {
+      threeMod: 0.032,
+      midMod: 0.022,
+      rimMod: -0.015,
+      offDrainAdd: 0.04,
+      summary: '动态传切不断撕扯收缩防线，创造大量空切与接球投篮机会。',
+    },
+    'switch-everything': {
+      tovMod: 0.016,
+      threeMod: -0.015,
+      midMod: -0.012,
+      offDrainAdd: 0.05,
+      defDrainAdd: 0.06,
+      summary: '无限换防化解无球交叉掩护，传切线路遭到贴身切断。',
+    },
+    'blitz-pnr': {
+      threeMod: 0.024,
+      rimMod: 0.018,
+      tovMod: 0.022,
+      offDrainAdd: 0.04,
+      defDrainAdd: 0.14,
+      summary: '动态传球迅速化解夹击，空切顺下与弱侧接球三分双线开花。',
+    },
+    'zone-2-3': {
+      midMod: 0.028,
+      threeMod: 0.016,
+      tovMod: -0.008,
+      offDrainAdd: 0.04,
+      summary: '高低位策应与底线溜底精准拆解 2-3 联防肋部空当。',
+    },
+  },
+  'pick-and-roll': {
+    'drop-coverage': {
+      midMod: 0.03,
+      threeMod: 0.016,
+      rimMod: -0.012,
+      summary: '挡拆持球手借掩护惩罚沉退护框，急停中投与持球三分火力全开！',
+    },
+    'pack-paint': {
+      threeMod: 0.028,
+      midMod: 0.026,
+      rimMod: -0.014,
+      summary: '收缩禁区封锁顺下吃饼路线，但挡拆持球手与外弹射手获得大量空位中远投！',
+    },
+    'switch-everything': {
+      threeMod: -0.025,
+      rimMod: -0.025,
+      tovMod: 0.015,
+      defDrainAdd: 0.06,
+      summary: '无限换防拆解挡拆配合，迫使持球人陷入高难度单打。',
+    },
+    'blitz-pnr': {
+      tovMod: 0.032,
+      threeMod: 0.026,
+      rimMod: -0.01,
+      defDrainAdd: 0.15,
+      summary: '夹击挡拆持球人大幅推高失误，但四打三短顺下外弹三分隐患放大。',
+    },
+    'zone-2-3': {
+      threeMod: 0.014,
+      midMod: 0.018,
+      rimMod: -0.014,
+      tovMod: 0.006,
+      summary: '2-3 联防压缩挡拆突破通道，但罚球线短顺下策应仍具威胁。',
+    },
+  },
+  'post-centric': {
+    'drop-coverage': {
+      rimMod: -0.022,
+      midMod: 0.014,
+      orbMod: 0.018,
+      summary: '沉退护框大中锋严防禁区背身，内线强攻效率受限但二次篮板拼抢激烈。',
+    },
+    'pack-paint': {
+      rimMod: -0.034,
+      tovMod: 0.018,
+      threeMod: 0.022,
+      summary: '收缩禁区层层包夹低位单打，迫使内线核心分球寻找外线支援。',
+    },
+    'switch-everything': {
+      rimMod: 0.045,
+      orbMod: 0.032,
+      defDrainAdd: 0.05,
+      summary: '内外结合专打无限换防错位！内线强吃小个子并狂摘前场篮板。',
+    },
+    'blitz-pnr': {
+      rimMod: 0.025,
+      orbMod: 0.02,
+      tovMod: 0.018,
+      defDrainAdd: 0.13,
+      summary: '过度外扩夹击令禁区兵力空虚，低位背身强吃与冲抢前场板占优。',
+    },
+    'zone-2-3': {
+      rimMod: -0.018,
+      midMod: 0.026,
+      orbMod: 0.024,
+      summary: '2-3 联防限制低位硬凿，但罚球线高位策应与前场篮板持续施压。',
+    },
+  },
+  'seven-seconds': {
+    'drop-coverage': {
+      rimMod: 0.028,
+      threeMod: 0.022,
+      offDrainAdd: 0.12,
+      summary: '七秒快打拖垮沉退大中锋回防速度，早攻追身三分与转换冲击频频得手！',
+    },
+    'pack-paint': {
+      threeMod: 0.026,
+      rimMod: -0.016,
+      offDrainAdd: 0.11,
+      summary: '收缩禁区拖慢篮下终结，但快攻追身三分仍有充足出手空间。',
+    },
+    'switch-everything': {
+      rimMod: 0.012,
+      tovMod: 0.014,
+      offDrainAdd: 0.13,
+      defDrainAdd: 0.08,
+      summary: '高速转换与无限换防上演窒息体能拉锯，双方转换与贴防消耗陡增。',
+    },
+    'blitz-pnr': {
+      rimMod: 0.024,
+      threeMod: 0.02,
+      tovMod: 0.026,
+      offDrainAdd: 0.12,
+      defDrainAdd: 0.16,
+      summary: '高速推进直面夹击施压，失误与快攻反击齐飞，攻防体能双线燃烧！',
+    },
+    'zone-2-3': {
+      rimMod: 0.035,
+      orbMod: 0.015,
+      offDrainAdd: 0.18,
+      summary: '七秒快打推起疯狂转换，在 2-3 联防落位前屡屡打穿禁区。',
+    },
+  },
+  balanced: {
+    'drop-coverage': {
+      midMod: 0.012,
+      rimMod: -0.008,
+      summary: '均衡进攻稳健应对沉退护框，以中距离与有序传导耐心寻找机会。',
+    },
+    'pack-paint': {
+      threeMod: 0.018,
+      rimMod: -0.018,
+      summary: '均衡体系面对收缩禁区主动调增外线出手，以投射拉开篮下空间。',
+    },
+    'switch-everything': {
+      rimMod: -0.01,
+      midMod: 0.01,
+      tovMod: 0.008,
+      defDrainAdd: 0.05,
+      summary: '无限换防增加均衡体系单打比重，双方阵地战进入细节博弈。',
+    },
+    'blitz-pnr': {
+      tovMod: 0.024,
+      threeMod: 0.022,
+      defDrainAdd: 0.14,
+      summary: '夹击持球人制造失误压力，均衡体系依托多点传导惩戒弱侧空位。',
+    },
+    'zone-2-3': {
+      midMod: 0.016,
+      threeMod: 0.014,
+      rimMod: -0.012,
+      summary: '均衡体系通过弧顶与底角轮转试探 2-3 联防，中远投效率小幅占优。',
+    },
+  },
+};
+
+/**
+ * NBA 2K27 攻防体系与专注策略克制矩阵（完整 6×5 = 30 组对抗）
  */
 export function evaluateMatchupCounter(offTeam: Team, defTeam: Team): MatchupCounterEffect {
   const off = offTeam.tactics.offenseScheme;
@@ -575,48 +798,15 @@ export function evaluateMatchupCounter(offTeam: Team, defTeam: Team): MatchupCou
   const offFocus: OffenseFocus = offTeam.tactics.offenseFocus ?? 'balanced';
   const defFocus: DefenseFocus = defTeam.tactics.defenseFocus ?? 'balanced';
 
-  let threeMod = 0;
-  let rimMod = 0;
-  let midMod = 0;
-  let tovMod = 0;
-  let orbMod = 0;
-  let offStaminaDrainMod = 1.0;
-  let defStaminaDrainMod = 1.0;
-  let summary = '双方攻防体系势均力敌，胜负取决于球星临场徽章发挥。';
-
-  // 七秒快打高速推进基础体能消耗归属进攻方
-  if (off === 'seven-seconds') {
-    offStaminaDrainMod += 0.09;
-  }
-
-  // 攻防体系克制
-  if (off === 'pace-and-space' && (def === 'drop-coverage' || def === 'pack-paint')) {
-    threeMod += 0.04;
-    rimMod -= 0.01;
-    summary = '空间魔球精准克制沉退/收缩禁区，外线获得大量空位三分良机！';
-  } else if (off === 'pick-and-roll' && def === 'switch-everything') {
-    threeMod -= 0.025;
-    rimMod -= 0.025;
-    tovMod += 0.015;
-    summary = '无限换防拆解挡拆配合，迫使持球人陷入高难度单打。';
-  } else if (off === 'post-centric' && def === 'switch-everything') {
-    rimMod += 0.045;
-    orbMod += 0.03;
-    summary = '内外结合专打无限换防错位！内线强吃小个子并狂摘前场篮板。';
-  } else if (off === 'seven-seconds' && def === 'zone-2-3') {
-    rimMod += 0.035;
-    offStaminaDrainMod += 0.09; // 叠加基础七秒快打 0.09，总计 1.18（仅作用于推转换的进攻方）
-    summary = '七秒快打推起疯狂转换，在 2-3 联防落位前屡屡打穿禁区。';
-  } else if (def === 'blitz-pnr') {
-    tovMod += 0.028;
-    threeMod += 0.026; // 夹击持球人带来失误，但放空弱侧底角三分
-    defStaminaDrainMod += 0.14; // 夹击与弱侧轮转仅额外消耗防守方体能
-    summary = '夹击持球人大幅推高对手失误，但弱侧外线空位三分隐患放大。';
-  } else if (off === 'motion' && def === 'pack-paint') {
-    threeMod += 0.03;
-    midMod += 0.02;
-    summary = '动态传切不断撕扯收缩防线，创造大量空切与接球投篮机会。';
-  }
+  const cell = MATCHUP_COUNTER_MATRIX[off]?.[def];
+  let threeMod = cell?.threeMod ?? 0;
+  let rimMod = cell?.rimMod ?? 0;
+  let midMod = cell?.midMod ?? 0;
+  let tovMod = cell?.tovMod ?? 0;
+  let orbMod = cell?.orbMod ?? 0;
+  let offStaminaDrainMod = 1.0 + (cell?.offDrainAdd ?? 0);
+  let defStaminaDrainMod = 1.0 + (cell?.defDrainAdd ?? 0);
+  const summary = cell?.summary ?? '双方攻防体系势均力敌，胜负取决于球星临场徽章发挥。';
 
   // 进攻/防守专注微调
   if (offFocus === 'shoot-threes') {

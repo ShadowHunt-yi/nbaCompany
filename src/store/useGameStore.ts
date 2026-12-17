@@ -92,6 +92,7 @@ import {
 import { soundEngine } from '@/audio/soundEngine';
 import {
   resetSimWorker,
+  runAdvanceToDateInWorker,
   runPlayoffRoundInWorker,
   runSimToPlayoffsInWorker,
 } from '@/worker/workerClient';
@@ -2254,13 +2255,43 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       set({ lastNotice: `本赛季交易截止日（${state.league.tradeDeadlineDate}）已过。` });
       return;
     }
-    const res = advanceLeagueByTargetDate(state.league, state.league.tradeDeadlineDate, state.mode);
-    set({
-      league: res.league,
-      tradeDraft: sanitizeTradeDraft(state.tradeDraft, res.league),
-      lastNotice: `已快进至交易截止日：${res.summary}`,
-    });
-    get().triggerAutoSave();
+    if (typeof Worker === 'undefined') {
+      const res = advanceLeagueByTargetDate(state.league, state.league.tradeDeadlineDate, state.mode);
+      set({
+        league: res.league,
+        tradeDraft: sanitizeTradeDraft(state.tradeDraft, res.league),
+        lastNotice: `已快进至交易截止日：${res.summary}`,
+      });
+      get().triggerAutoSave();
+      return;
+    }
+    const epoch = state.sessionEpoch;
+    set({ simProgress: { pct: 5, label: '正在启动 Web Worker 快进至交易截止日...' } });
+    void runAdvanceToDateInWorker(
+      state.league,
+      state.league.tradeDeadlineDate,
+      state.mode,
+      (pct, label) => {
+        if (get().sessionEpoch === epoch) set({ simProgress: { pct, label } });
+      }
+    )
+      .then((res) => {
+        if (get().sessionEpoch !== epoch) return;
+        set((s) => ({
+          league: res.league,
+          tradeDraft: sanitizeTradeDraft(s.tradeDraft, res.league),
+          simProgress: null,
+          lastNotice: `已快进至交易截止日：${res.summary}`,
+        }));
+        get().triggerAutoSave();
+      })
+      .catch((err) => {
+        if (get().sessionEpoch !== epoch) return;
+        set({
+          simProgress: null,
+          lastNotice: `快进至交易截止日中断：${err instanceof Error ? err.message : '请重试'}`,
+        });
+      });
   },
 
   simToAllStar: () => {
@@ -2279,13 +2310,43 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       set({ lastNotice: `本赛季全明星周末（${allStarDate}）已过。` });
       return;
     }
-    const res = advanceLeagueByTargetDate(state.league, allStarDate, state.mode);
-    set({
-      league: res.league,
-      tradeDraft: sanitizeTradeDraft(state.tradeDraft, res.league),
-      lastNotice: `已快进至全明星周末：${res.summary}`,
-    });
-    get().triggerAutoSave();
+    if (typeof Worker === 'undefined') {
+      const res = advanceLeagueByTargetDate(state.league, allStarDate, state.mode);
+      set({
+        league: res.league,
+        tradeDraft: sanitizeTradeDraft(state.tradeDraft, res.league),
+        lastNotice: `已快进至全明星周末：${res.summary}`,
+      });
+      get().triggerAutoSave();
+      return;
+    }
+    const epoch = state.sessionEpoch;
+    set({ simProgress: { pct: 5, label: '正在启动 Web Worker 快进至全明星周末...' } });
+    void runAdvanceToDateInWorker(
+      state.league,
+      allStarDate,
+      state.mode,
+      (pct, label) => {
+        if (get().sessionEpoch === epoch) set({ simProgress: { pct, label } });
+      }
+    )
+      .then((res) => {
+        if (get().sessionEpoch !== epoch) return;
+        set((s) => ({
+          league: res.league,
+          tradeDraft: sanitizeTradeDraft(s.tradeDraft, res.league),
+          simProgress: null,
+          lastNotice: `已快进至全明星周末：${res.summary}`,
+        }));
+        get().triggerAutoSave();
+      })
+      .catch((err) => {
+        if (get().sessionEpoch !== epoch) return;
+        set({
+          simProgress: null,
+          lastNotice: `快进至全明星周末中断：${err instanceof Error ? err.message : '请重试'}`,
+        });
+      });
   },
 
   triggerAiTradePulse: () => {

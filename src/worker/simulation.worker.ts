@@ -1,4 +1,5 @@
-import type { LeagueState } from '@/domain';
+import type { GameMode, LeagueState } from '@/domain';
+import { advanceLeagueByTargetDate } from '@/engine/livingLeague';
 import {
   simRegularSeasonToPlayoffs,
   simulatePlayoffRound,
@@ -7,7 +8,14 @@ import type { FullGameSimulation } from '@/engine/simEngine';
 
 export type WorkerRequest =
   | { id: string; type: 'SIM_TO_PLAYOFFS'; league: LeagueState }
-  | { id: string; type: 'SIM_PLAYOFF_ROUND'; league: LeagueState; seedBase: number };
+  | { id: string; type: 'SIM_PLAYOFF_ROUND'; league: LeagueState; seedBase: number }
+  | {
+      id: string;
+      type: 'ADVANCE_TO_DATE';
+      league: LeagueState;
+      targetDateStr: string;
+      mode: GameMode;
+    };
 
 export type WorkerResponse =
   | { id: string; type: 'PROGRESS'; pct: number; label: string }
@@ -17,6 +25,13 @@ export type WorkerResponse =
       type: 'SIM_PLAYOFF_ROUND_DONE';
       league: LeagueState;
       lastUserSim: FullGameSimulation | null;
+    }
+  | {
+      id: string;
+      type: 'ADVANCE_TO_DATE_DONE';
+      league: LeagueState;
+      gamesSimulated: number;
+      summary: string;
     }
   | { id: string; type: 'ERROR'; error: string };
 
@@ -59,6 +74,28 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
         type: 'SIM_PLAYOFF_ROUND_DONE',
         league: result.league,
         lastUserSim: result.lastUserSim,
+      } satisfies WorkerResponse);
+    } else if (req.type === 'ADVANCE_TO_DATE') {
+      const result = advanceLeagueByTargetDate(
+        req.league,
+        req.targetDateStr,
+        req.mode,
+        (pct, label) => {
+          self.postMessage({
+            id: req.id,
+            type: 'PROGRESS',
+            pct,
+            label,
+          } satisfies WorkerResponse);
+        }
+      );
+
+      self.postMessage({
+        id: req.id,
+        type: 'ADVANCE_TO_DATE_DONE',
+        league: result.league,
+        gamesSimulated: result.gamesSimulated,
+        summary: result.summary,
       } satisfies WorkerResponse);
     }
   } catch (err) {

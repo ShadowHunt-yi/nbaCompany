@@ -994,13 +994,19 @@ function findEnt(pool: SimEntity[], id: string | undefined, fallbackIdx: number)
   return pool[clamp(fallbackIdx, 0, pool.length - 1)];
 }
 
+export interface CompileSpatialMatchOptions {
+  /** 为 true 时跳过逐回合 parsePossessionMotionGrammar 审计，仅在需要回放语法诊断时按需开启 */
+  skipGrammarAudit?: boolean;
+}
+
 /**
  * 编译并物理推演整场比赛的 20Hz 权威空间时间轴（FM 行业标准唯一空间真相源）
  */
 export function compileSpatialMatch(
   sim: FullGameSimulation,
   homeTeamId: string = sim.homeTeamId,
-  profileResolver: SpatialProfileResolver = defaultSpatialProfileResolver
+  profileResolver: SpatialProfileResolver = defaultSpatialProfileResolver,
+  options?: CompileSpatialMatchOptions
 ): SpatialMatchTimeline {
   const tStartMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const rapierMod = getRapierSync();
@@ -1085,6 +1091,13 @@ export function compileSpatialMatch(
   const syncedEvents: SimPossessionEvent[] = new Array(sim.events.length);
   let totalFrames = 0;
 
+  // 预分配每帧复用的 10 人 TypedArray 缓冲区，彻底消除单场编译 ~90,000 次短命数组分配与 GC 压力
+  const entityCount = allEntities.length;
+  const preX = new Float64Array(entityCount);
+  const preZ = new Float64Array(entityCount);
+  const preSpd = new Float64Array(entityCount);
+  const plantedCorrBudget = new Float64Array(entityCount);
+
   // 步进 20Hz 物理 Steering + 真实身体对抗（沉肩突破 / 掩护撞墙）
   const stepPhysicsTick = (
     actor: SimEntity,
@@ -1099,9 +1112,12 @@ export function compileSpatialMatch(
       contactCooldownRef.val = Math.max(0, contactCooldownRef.val - SPATIAL_DT);
     }
 
-    const preX = allEntities.map((e) => e.x);
-    const preZ = allEntities.map((e) => e.z);
-    const preSpd = allEntities.map((e) => Math.hypot(e.vx, e.vz));
+    for (let i = 0; i < entityCount; i++) {
+      const e = allEntities[i];
+      preX[i] = e.x;
+      preZ[i] = e.z;
+      preSpd[i] = Math.hypot(e.vx, e.vz);
+    }
     for (let i = 0; i < allEntities.length; i++) {
       const ent = allEntities[i];
       if (ent.contactTimer > 0) {
@@ -1299,7 +1315,7 @@ export function compileSpatialMatch(
         teamSide: ent.teamSide,
       }));
       const contacts = rapierCourt.detectAndSolveCapsuleContacts(rInputs);
-      const plantedCorrBudget = [0.016, 0.016, 0.016, 0.016, 0.016, 0.016, 0.016, 0.016, 0.016, 0.016];
+      plantedCorrBudget.fill(0.016);
       for (const ct of contacts) {
         const entA = allEntities[ct.idxA];
         const entB = allEntities[ct.idxB];
@@ -5139,7 +5155,9 @@ export function compileSpatialMatch(
       tacticalFlowId: tacticalFlow.flowId,
       tacticalFlowLabelZh: tacticalFlow.labelZh,
     };
-    compiledPos.grammarAudit = parsePossessionMotionGrammar(compiledPos);
+    if (!options?.skipGrammarAudit) {
+      compiledPos.grammarAudit = parsePossessionMotionGrammar(compiledPos);
+    }
     possessions[evIdx] = compiledPos;
 
     totalFrames += frames.length;

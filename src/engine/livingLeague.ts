@@ -25,7 +25,7 @@ import {
 import { createBadge, resolveCanonicalBadgeId } from '@/data/cbaConstants';
 import { getEraRulesProfile } from './eraRules';
 import {
-  accumulateBoxScoreToSeasonStats,
+  accumulateBoxScoreToSeasonStatsMutable,
   simulateFastLeagueGame,
   simulateFullGame,
   type FullGameSimulation,
@@ -63,14 +63,15 @@ export function simulateConservingAiMatchups(
   targetGamesPerTeam: number,
   seedBase: number,
   seasonYear = 2027,
-  allTimeCareerStats?: Record<string, import('@/domain').AllTimePlayerLedgerEntry>
+  allTimeCareerStats?: Record<string, import('@/domain').AllTimePlayerLedgerEntry>,
+  onProgress?: (completedGames: number, estimatedTotalGames: number) => void
 ): {
   teams: Record<string, Team>;
   players: Record<string, Player>;
   allTimeCareerStats?: Record<string, import('@/domain').AllTimePlayerLedgerEntry>;
 } {
   const nextTeams = { ...teams };
-  let nextPlayers = { ...players };
+  const nextPlayers = { ...players };
   let nextLedgerMutable: Record<string, import('@/domain').AllTimePlayerLedgerEntry> | undefined;
   if (allTimeCareerStats) {
     const base =
@@ -89,6 +90,17 @@ export function simulateConservingAiMatchups(
     const arr = rosterByTeam.get(p.teamId) ?? [];
     arr.push(p);
     rosterByTeam.set(p.teamId, arr);
+  }
+
+  let estimatedTotalGames = 0;
+  if (onProgress) {
+    let deficitSum = 0;
+    for (const t of Object.values(nextTeams)) {
+      if (t.id !== excludeTeamId) {
+        deficitSum += Math.max(0, targetGamesPerTeam - (t.wins + t.losses));
+      }
+    }
+    estimatedTotalGames = Math.floor(deficitSum / 2);
   }
 
   let gameSeed = seedBase;
@@ -122,7 +134,7 @@ export function simulateConservingAiMatchups(
       losses: away.losses + (homeWon ? 1 : 0),
     };
 
-    nextPlayers = accumulateBoxScoreToSeasonStats(nextPlayers, sim);
+    accumulateBoxScoreToSeasonStatsMutable(nextPlayers, sim.finalBoxScore);
     if (nextLedgerMutable) {
       accumulateBoxScoreToAllTimeLedgerMutable(nextLedgerMutable, nextPlayers, sim.finalBoxScore);
     }
@@ -146,6 +158,12 @@ export function simulateConservingAiMatchups(
       away.id,
       aRoster.map((p) => nextPlayers[p.id] ?? p)
     );
+    if (onProgress && guard % 30 === 0) {
+      onProgress(guard, estimatedTotalGames);
+    }
+  }
+  if (onProgress && estimatedTotalGames > 0) {
+    onProgress(estimatedTotalGames, estimatedTotalGames);
   }
 
   return { teams: nextTeams, players: nextPlayers, allTimeCareerStats: nextLedgerMutable };
@@ -622,7 +640,8 @@ export function selectAllNbaTeams(league: LeagueState): {
 export function advanceLeagueByTargetDate(
   league: LeagueState,
   targetDateStr: string,
-  mode: GameMode
+  mode: GameMode,
+  onProgress?: (pct: number, label: string) => void
 ): { league: LeagueState; gamesSimulated: number; summary: string } {
   if (league.phase !== 'REGULAR_SEASON') {
     return { league, gamesSimulated: 0, summary: '当前不在常规赛阶段。' };
@@ -651,6 +670,15 @@ export function advanceLeagueByTargetDate(
   const upcomingInRange = state.schedule.filter(
     (g) => g.status === 'upcoming' && g.date <= effectiveTargetDate
   );
+
+  if (onProgress) {
+    onProgress(
+      8,
+      upcomingInRange.length > 0
+        ? `准备推进至 ${effectiveTargetDate}（共 ${upcomingInRange.length} 场主队赛程）...`
+        : `正在推进赛程日期至 ${effectiveTargetDate}...`
+    );
+  }
 
   let nextPlayers = { ...state.players };
   const nextTeams = { ...state.teams };
@@ -700,7 +728,8 @@ export function advanceLeagueByTargetDate(
       awayRoster,
       (state.seasonYear * 997 + gamesSimulated * 131 + g.id.length * 17) % 100000,
       undefined,
-      state.seasonYear
+      state.seasonYear,
+      { skipEvents: true }
     );
 
     const homeWon = sim.homeScore > sim.awayScore;
@@ -723,7 +752,7 @@ export function advanceLeagueByTargetDate(
     if (userWon) userWins++;
     else userLosses++;
 
-    nextPlayers = accumulateBoxScoreToSeasonStats(nextPlayers, sim);
+    accumulateBoxScoreToSeasonStatsMutable(nextPlayers, sim.finalBoxScore);
     const newInjuryMap = new Map(sim.newInjuries.map((item) => [item.playerId, item.injury]));
     // 1) 将本场新伤病真正落地到球员对象；2) 递减主客两队现有伤病剩余场次直至康复；3) 写入疲劳
     for (const [pid, player] of Object.entries(nextPlayers)) {
@@ -779,6 +808,10 @@ export function advanceLeagueByTargetDate(
       note: `MVP: ${sim.mvp.name} (${sim.mvp.pts}分${sim.mvp.reb}板${sim.mvp.ast}助)`,
     });
     gamesSimulated++;
+    if (onProgress && upcomingInRange.length > 0) {
+      const pct = Math.min(65, 10 + Math.round((gamesSimulated / upcomingInRange.length) * 55));
+      onProgress(pct, `正在推进常规赛（${gamesSimulated}/${upcomingInRange.length} 场 · ${g.date}）...`);
+    }
   }
 
   // 同步其他 29 支 AI 球队在相同日期跨度内真实两两对打（全联盟总胜负严格守恒 + 真实 AI Box Score！）
@@ -786,6 +819,7 @@ export function advanceLeagueByTargetDate(
   if (gamesSimulated > 0) {
     const userTeam = syncedTeams[state.userTeamId];
     const targetGp = Math.min(82, userTeam.wins + userTeam.losses);
+    onProgress?.(68, '正在同步全联盟 29 支 AI 球队战绩与数据...');
     const aiSync = simulateConservingAiMatchups(
       syncedTeams,
       nextPlayers,
@@ -793,7 +827,14 @@ export function advanceLeagueByTargetDate(
       targetGp,
       state.seasonYear * 1009 + targetGp * 37,
       state.seasonYear,
-      nextAllTimeLedger
+      nextAllTimeLedger,
+      onProgress
+        ? (done, total) => {
+            const ratio = total > 0 ? Math.min(1, done / total) : 1;
+            const pct = 70 + Math.round(ratio * 22);
+            onProgress(pct, `正在同步全联盟 AI 对阵（${Math.min(done, total)}/${total} 场）...`);
+          }
+        : undefined
     );
     syncedTeams = aiSync.teams;
     nextPlayers = aiSync.players;
@@ -801,6 +842,7 @@ export function advanceLeagueByTargetDate(
       nextAllTimeLedger = aiSync.allTimeCareerStats;
     }
   }
+  onProgress?.(95, '正在结算全明星、AI 交易与买断市场...');
 
   const nextSchedule = state.schedule.map((g) => simulatedGameMap.get(g.id) ?? g);
   const newDate = effectiveTargetDate > state.currentDate ? effectiveTargetDate : state.currentDate;

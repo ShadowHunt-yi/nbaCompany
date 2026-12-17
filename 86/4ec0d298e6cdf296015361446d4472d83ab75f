@@ -1,0 +1,26 @@
+.github/workflows/deploy-pages.yml
+  h_6984196a933a03 8-10,22-24,45,51-65,68,71-74,78,89,95,102,105-107
+scripts/build_era_snapshots.py
+  h_6984196a933a03 34,41-42,44
+scripts/compile_rokoko_fbx.mjs
+  h_6984196a933a03 22,24,850-856,863-867
+scripts/compile_skillmimic_mocap.py
+  h_6984196a933a03 22,26-29,675-687,690-698
+scripts/visual_regression_audit.mjs
+  h_6984196a933a03 393
+vite.config.ts
+  h_6984196a933a03 59-61,70-79
+vitest.config.ts
+  h_6984196a933a03 12
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "864ec0d298e6cdf296015361446d4472d83ab75f",
+  "prompts": {},
+  "humans": {
+    "h_6984196a933a03": {
+      "author": "qiyi <1724747604@qq.com>"
+    }
+  }
+}

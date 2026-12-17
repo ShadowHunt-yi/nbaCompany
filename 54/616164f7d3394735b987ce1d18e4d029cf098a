@@ -1,0 +1,18 @@
+scripts/build_hero_skinned_glb.mjs
+  h_6984196a933a03 1-1340
+src/features/simcast/__tests__/heroSkinnedRig.test.ts
+  h_6984196a933a03 1-458
+src/features/simcast/heroSkinnedRig.ts
+  h_6984196a933a03 1-985
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "54616164f7d3394735b987ce1d18e4d029cf098a",
+  "prompts": {},
+  "humans": {
+    "h_6984196a933a03": {
+      "author": "qiyi <1724747604@qq.com>"
+    }
+  }
+}

@@ -1,0 +1,20 @@
+src/features/simcast/SimCastCourt3D.tsx
+  h_6984196a933a03 68,72-73,75,78-79,84-104,137-141,788-789,795-1016,1113-1119,1124,1885-1890,1994-1996,2209-2211,2266-2317,2997-3112,3217-3219,3280-3282,3352-3370,3381-3386
+src/features/simcast/__tests__/heroDualLod.test.ts
+  h_6984196a933a03 1-703
+src/features/simcast/heroLodManager.ts
+  h_6984196a933a03 1-605
+src/features/simcast/visualAudit.ts
+  h_6984196a933a03 47-49
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "f2d6c1749d8dd83ce04eeb55257114745fc874e6",
+  "prompts": {},
+  "humans": {
+    "h_6984196a933a03": {
+      "author": "qiyi <1724747604@qq.com>"
+    }
+  }
+}

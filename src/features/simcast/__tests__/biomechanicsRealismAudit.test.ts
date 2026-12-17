@@ -678,7 +678,7 @@ describe('Biomechanics & Kinematics Realism Audit (Foot Lock, Surface Hand IK, S
     expect(getActionMocapProvenance('dribble-crossover')).toBe('native-mocap');
     expect(getActionMocapProvenance('dunk-windmill')).toBe('procedural-plus-residual');
     expect(getActionMocapProvenance('post-backdown')).toBe('procedural-plus-residual');
-    expect(getActionMocapProvenance('foul-call')).toBe('procedural-only');
+    expect(getActionMocapProvenance('foul-call')).toBe('procedural-plus-residual');
 
     clearMocapRegistryForTest();
     expect(getMocapRuntimeStatus()).toBe('loading');

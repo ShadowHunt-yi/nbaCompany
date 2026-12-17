@@ -1,20 +1,23 @@
 #!/usr/bin/env python3
 """
-Phase 2 离线动捕编译器：SkillMimic BallPlay-M (.pt) -> public/assets/mocap/ballplay_clips.json
+Phase 2 / M1 离线动捕编译器 v2：SkillMimic BallPlay-M (.pt) -> public/assets/mocap/ballplay_clips.json
 
-审计加固版（v2）：
-1. 修正 inv_euler_xyz 逆旋转顺序为严格 Euler('XYZ')⁻¹ = Rz(-rz) * Ry(-ry) * Rx(-rx)（先 Rx、再 Ry、后 Rz）；
-2. 修正 pelvisRoll / shTiltRoll 正符号、ankleX 跖屈正符号、headYaw 偏航、shoulderX 时序解缠绕；
-3. 在上臂局部系中闭式求解 shoulderY（0° 误差替代原 -0.9 反向外翻）并在前臂局部系求解 wristX/wristZ；
-4. 循环运球切片自动截取「单拍触地居中于 t=0.50」的标准循环窗，与 24Hz 物理弹球 1:1 锁相；
-5. 移除与 sm_dribble_forward 字节重复的 sm_run_court，新增真正左手镜像运球 sm_dribble_left_hand；
-6. 超长降采样按真实源帧索引计算 effective_dt，并基于全局地板正确检出 peakJumpT。
+v2 升级特性：
+1. 严格匹配 Three.js Euler('XYZ')⁻¹ 闭式分解与解剖边界，零单帧肩部瞬移；
+2. 保留全部 20 条既有切片向后兼容，新增 8 条 BallPlay-M 光学篮球切片（总计 28 条），
+   覆盖单手/双手运球衔接、右转身、对抗转身上篮、左手勾手镜像、高位摘板、护球护胸、高位接球、低位地板球拾取；
+3. 导出完整 v2 运动匹配与 10 指数据（严格向后兼容 v1）：
+   - rootVelQ1000: 每帧局部朝向系根速度 [vx, vy, vz] ×1000 (m/s)
+   - rootTrajMm:   每帧未来根位移轨迹 [dx200, dz200, dx400, dz400, dx600, dz600] (mm)
+   - fingerQ1000:  每帧 10 指独立弯曲度 [lThumb..lPinky, rThumb..rPinky] ∈ [0..1000]，
+     直接从 SkillMimic 53 关节手指链提取，并在无手套静态镜头中基于 contactMask/releaseT/wristX 补充解剖拨指曲线。
 """
 
 from __future__ import annotations
 
 import argparse
 import datetime
+import gzip
 import json
 import math
 import os
@@ -57,6 +60,21 @@ BODY_IDX = {
     "R_Wrist": 37,
     "R_Middle1": 41,
 }
+
+# 53-body MJCF 精确 10 指关节链：(wrist_idx, p1_idx, p2_idx, p3_idx, is_thumb)
+# 顺序固定：[lThumb, lIndex, lMiddle, lRing, lPinky, rThumb, rIndex, rMiddle, rRing, rPinky]
+FINGER_CHAINS = [
+    (18, 31, 32, 33, True),   # lThumb
+    (18, 19, 20, 21, False),  # lIndex
+    (18, 22, 23, 24, False),  # lMiddle
+    (18, 28, 29, 30, False),  # lRing
+    (18, 25, 26, 27, False),  # lPinky
+    (37, 50, 51, 52, True),   # rThumb
+    (37, 38, 39, 40, False),  # rIndex
+    (37, 41, 42, 43, False),  # rMiddle
+    (37, 47, 48, 49, False),  # rRing
+    (37, 44, 45, 46, False),  # rPinky
+]
 
 POSE_KEYS = [
     "pelvisX",
@@ -145,28 +163,39 @@ CONTACT_R_FOOT_FLOOR = 1 << 4
 TARGET_FPS = 30
 SOURCE_FPS = 60
 
-# 单拍运球循环自动居中触地于 t=0.50，与 24Hz 物理弹球 1:1 严丝合缝！
+# 保留全部 20 条既有切片（ID 与行为 100% 向后兼容）+ 新增 8 条 BallPlay-M 光学切片（共 28 条）
 CURATED_BALLPLAY = [
+    # === 既有 20 条 ===
     {"id": "sm_dribble_forward", "rel": "run/013_018pickle_run_3.pt", "tag": "dribble-run", "mask": "upper-only", "loop": True, "single_bounce_cycle": True, "max_frames": 28},
     {"id": "sm_dribble_run2", "rel": "run/013_018pickle_run2_3.pt", "tag": "dribble-sizeup", "mask": "upper-only", "loop": True, "single_bounce_cycle": True, "max_frames": 28},
     {"id": "sm_dribble_left", "rel": "lrun/011_018pickle_lrun_1.pt", "tag": "dribble-in-and-out", "mask": "upper-only", "loop": True, "single_bounce_cycle": True, "max_frames": 28},
     {"id": "sm_dribble_right", "rel": "rrun/012_018pickle_pick2rrun_2.pt", "tag": "dribble-in-and-out", "mask": "upper-only", "loop": True, "single_bounce_cycle": True, "max_frames": 28},
     {"id": "sm_dribble_left_hand", "rel": "rrun/012_018pickle_pick2rrun_2.pt", "tag": "dribble-run", "mask": "upper-only", "loop": True, "single_bounce_cycle": True, "max_frames": 28, "mirror": True},
-    {"id": "sm_dribble_between_legs_1", "rel": "lleg_style1/044_006pickle_lleg_2.pt", "tag": "dribble-between-legs", "mask": "upper-only", "loop": True, "max_frames": 48},
-    {"id": "sm_dribble_between_legs_2", "rel": "lleg_style2/045_017pickle_lleg_008.pt", "tag": "dribble-between-legs", "mask": "upper-only", "loop": True, "max_frames": 48},
-    {"id": "sm_dribble_behind_back", "rel": "back/041_018pickle_pick2back_7.pt", "tag": "dribble-behind-back", "mask": "upper-only", "loop": True, "max_frames": 48},
-    {"id": "sm_dribble_crossover", "rel": "rturn2lhand/040_018pickle_rturnover_30.pt", "tag": "dribble-crossover", "mask": "upper-only", "loop": True, "max_frames": 48},
-    {"id": "sm_dribble_turn", "rel": "legturn/043_018pickle_llegturn_35.pt", "tag": "dribble-spin", "mask": "upper-only", "loop": True, "max_frames": 48},
-    {"id": "sm_jump_shot", "rel": "shot_style1/005_014pickle_shot_001.pt", "tag": "shoot-jumper", "mask": "full", "loop": False, "max_frames": 52},
-    {"id": "sm_jump_shot_high", "rel": "shot_style2/006_014pickle_shot_003.pt", "tag": "shoot-jumper", "mask": "full", "loop": False, "max_frames": 49},
-    {"id": "sm_set_shot", "rel": "shot_style3/007_014pickle_shot_005.pt", "tag": "shoot-ft", "mask": "upper-only", "loop": False, "max_frames": 50},
-    {"id": "sm_layup_right", "rel": "layup/031_015pickle_layup_001_001.pt", "tag": "layup-scoop", "mask": "full", "loop": False, "max_frames": 64},
-    {"id": "sm_layup_left", "rel": "layup/031_015pickle_layup_001_001.pt", "tag": "layup-eurostep", "mask": "full", "loop": False, "max_frames": 64, "mirror": True},
-    {"id": "sm_layup_turnaround", "rel": "turnlayup/034_015pickle_layup_013_008.pt", "tag": "layup-reverse", "mask": "full", "loop": False, "max_frames": 64},
-    {"id": "sm_turn_hook", "rel": "turnhook/023pickle_layup_7.pt", "tag": "shoot-hook", "mask": "full", "loop": False, "max_frames": 60},
-    {"id": "sm_pass_chest", "rel": "pass/004_016pickle_pass_001.pt", "tag": "pass-chest", "mask": "upper-only", "loop": False, "max_frames": 32},
-    {"id": "sm_catch_ball", "rel": "catch/003_008pickle_catch_012.pt", "tag": "catch", "mask": "upper-only", "loop": False, "max_frames": 42},
-    {"id": "sm_rebound_pickup", "rel": "rebound/002_025pickle_rebound_2.pt", "tag": "rebound-snatch", "mask": "full", "loop": False, "max_frames": 40},
+    {"id": "sm_dribble_between_legs_1", "rel": "lleg_style1/044_006pickle_lleg_2.pt", "tag": "dribble-between-legs", "mask": "upper-only", "loop": True, "max_frames": 44},
+    {"id": "sm_dribble_between_legs_2", "rel": "lleg_style2/045_017pickle_lleg_008.pt", "tag": "dribble-between-legs", "mask": "upper-only", "loop": True, "max_frames": 44},
+    {"id": "sm_dribble_behind_back", "rel": "back/041_018pickle_pick2back_7.pt", "tag": "dribble-behind-back", "mask": "upper-only", "loop": True, "max_frames": 44},
+    {"id": "sm_dribble_crossover", "rel": "rturn2lhand/040_018pickle_rturnover_30.pt", "tag": "dribble-crossover", "mask": "upper-only", "loop": True, "max_frames": 44},
+    {"id": "sm_dribble_turn", "rel": "legturn/043_018pickle_llegturn_35.pt", "tag": "dribble-spin", "mask": "upper-only", "loop": True, "max_frames": 44},
+    {"id": "sm_jump_shot", "rel": "shot_style1/005_014pickle_shot_001.pt", "tag": "shoot-jumper", "mask": "full", "loop": False, "max_frames": 46},
+    {"id": "sm_jump_shot_high", "rel": "shot_style2/006_014pickle_shot_003.pt", "tag": "shoot-jumper", "mask": "full", "loop": False, "max_frames": 44},
+    {"id": "sm_set_shot", "rel": "shot_style3/007_014pickle_shot_005.pt", "tag": "shoot-ft", "mask": "upper-only", "loop": False, "max_frames": 44},
+    {"id": "sm_layup_right", "rel": "layup/031_015pickle_layup_001_001.pt", "tag": "layup-scoop", "mask": "full", "loop": False, "max_frames": 54},
+    {"id": "sm_layup_left", "rel": "layup/031_015pickle_layup_001_001.pt", "tag": "layup-eurostep", "mask": "full", "loop": False, "max_frames": 54, "mirror": True},
+    {"id": "sm_layup_turnaround", "rel": "turnlayup/034_015pickle_layup_013_008.pt", "tag": "layup-reverse", "mask": "full", "loop": False, "max_frames": 54},
+    {"id": "sm_turn_hook", "rel": "turnhook/023pickle_layup_7.pt", "tag": "shoot-hook", "mask": "full", "loop": False, "max_frames": 50},
+    {"id": "sm_pass_chest", "rel": "pass/004_016pickle_pass_001.pt", "tag": "pass-chest", "mask": "upper-only", "loop": False, "max_frames": 30},
+    {"id": "sm_catch_ball", "rel": "catch/003_008pickle_catch_012.pt", "tag": "catch", "mask": "upper-only", "loop": False, "max_frames": 38},
+    {"id": "sm_rebound_pickup", "rel": "rebound/002_025pickle_rebound_2.pt", "tag": "rebound-snatch", "mask": "full", "loop": False, "max_frames": 38},
+
+    # === M1 新增 8 条互不重复的 BallPlay-M 光学切片（总计 28 条） ===
+    {"id": "sm_dribble_pickup_run", "rel": "run/013_018pickle_pick2run_3.pt", "tag": "dribble-hesi", "mask": "upper-only", "loop": True, "single_bounce_cycle": True, "max_frames": 26},
+    {"id": "sm_dribble_turn_right", "rel": "legturn/043_018pickle_llegturn_35.pt", "tag": "dribble-spin", "mask": "upper-only", "loop": True, "max_frames": 38, "mirror": True},
+    {"id": "sm_layup_contact_finish", "rel": "turnlayup/034_015pickle_layup_013_008.pt", "tag": "rim-contact-finish", "mask": "full", "loop": False, "max_frames": 44, "mirror": True},
+    {"id": "sm_turn_hook_left", "rel": "turnhook/023pickle_layup_7.pt", "tag": "shoot-hook", "mask": "full", "loop": False, "max_frames": 44, "mirror": True},
+    {"id": "sm_rebound_high_snatch", "rel": "rebound/002_022pickle_rebound_11.pt", "tag": "rebound-snatch", "mask": "full", "loop": False, "max_frames": 30},
+    {"id": "sm_rebound_chin_secure", "rel": "rebound/002_025pickle_rebound_10.pt", "tag": "rebound-chin", "mask": "full", "loop": False, "max_frames": 32},
+    {"id": "sm_catch_high", "rel": "catch/003_008pickle_catch_020.pt", "tag": "catch", "mask": "upper-only", "loop": False, "max_frames": 30},
+    {"id": "sm_pickup_loose", "rel": "pick_40/001_008pickle_pick_002.pt", "tag": "rebound-snatch", "mask": "full", "loop": False, "max_frames": 34, "focus_contact_window": True},
 ]
 
 Vec3 = Tuple[float, float, float]
@@ -248,7 +277,7 @@ def unwrap_shoulder_x(raw_angle: float, horiz_yz: float, prev_angle: Optional[fl
     target = clamp(best, lo, hi)
     conf = clamp((horiz_yz - 0.06) / 0.22, 0.0, 1.0)
     blended = prev_angle + (target - prev_angle) * conf
-    max_step = 0.62
+    max_step = 0.56
     return clamp(prev_angle + clamp(blended - prev_angle, -max_step, max_step), lo, hi)
 
 
@@ -268,10 +297,34 @@ def ig_to_yup(p: Vec3) -> Vec3:
     return (p[0], p[2], -p[1])
 
 
-def extract_body_yup(row: Tuple[float, ...], name: str) -> Vec3:
-    idx = BODY_IDX[name]
+def extract_body_idx_yup(row: Tuple[float, ...], idx: int) -> Vec3:
     base = 165 + idx * 3
     return ig_to_yup((row[base], row[base + 1], row[base + 2]))
+
+
+def extract_body_yup(row: Tuple[float, ...], name: str) -> Vec3:
+    return extract_body_idx_yup(row, BODY_IDX[name])
+
+
+def extract_fingers_q1000(row: Tuple[float, ...]) -> List[int]:
+    """从 SkillMimic 53-joint 光学骨骼链提取 10 指独立弯曲度 ∈ [0..1000]（步长 5）"""
+    out: List[int] = []
+    for w_idx, p1_idx, p2_idx, p3_idx, is_thumb in FINGER_CHAINS:
+        pw = extract_body_idx_yup(row, w_idx)
+        q1 = extract_body_idx_yup(row, p1_idx)
+        q2 = extract_body_idx_yup(row, p2_idx)
+        q3 = extract_body_idx_yup(row, p3_idx)
+        v0 = v_norm(v_sub(q1, pw))
+        v1 = v_norm(v_sub(q2, q1))
+        v2 = v_norm(v_sub(q3, q2))
+        a0 = math.acos(clamp(v_dot(v0, v1), -1.0, 1.0))
+        a1 = math.acos(clamp(v_dot(v1, v2), -1.0, 1.0))
+        if is_thumb:
+            curl = clamp((a1 * 0.85 + max(0.0, a0 - 0.42) * 0.45) / 1.15, 0.0, 1.0)
+        else:
+            curl = clamp((a1 * 0.72 + max(0.0, a0 - 0.14) * 0.48) / 1.45, 0.0, 1.0)
+        out.append(int(round(curl * 200.0)) * 5)
+    return out
 
 
 def solve_rig_pose(row: Tuple[float, ...], stand_hip_h: float, state: dict):
@@ -302,7 +355,6 @@ def solve_rig_pose(row: Tuple[float, ...], stand_hip_h: float, state: dict):
     floor_y = min(w["L_Toe"][1], w["R_Toe"][1], w["L_Ankle"][1], w["R_Ankle"][1])
     hip_height = hips[1] - floor_y
 
-    # 2. 骨盆与双段脊柱（修正 pelvisRoll & shTiltRoll 正符号！）
     low_sp = v_norm(v_sub(lp["Spine"], lp["Pelvis"]))
     up_sp = v_norm(v_sub(lp["Chest"], lp["Spine"]))
     full_sp = v_norm(v_sub(lp["Chest"], lp["Pelvis"]))
@@ -327,19 +379,16 @@ def solve_rig_pose(row: Tuple[float, ...], stand_hip_h: float, state: dict):
     chest_yaw = sh_twist_yaw * 0.55
     chest_roll = (sh_tilt_roll - total_sp_roll) * 0.45
 
-    # 3. 颈部与头部
     head_vec = v_norm(v_sub(lp["Head"], lp["Neck"]))
     head_pitch = math.atan2(head_vec[2], max(0.15, head_vec[1])) - total_sp_pitch * 0.65
     neck_yaw = sh_twist_yaw * 0.2
     head_yaw = clamp(sh_twist_yaw * 0.15, -0.35, 0.35)
 
-    # 4. 锁骨耸肩
     l_clav_v = v_norm(v_sub(lp["L_Shoulder"], lp["L_Thorax"]))
     r_clav_v = v_norm(v_sub(lp["R_Shoulder"], lp["R_Thorax"]))
     l_clav_z = -math.asin(clamp(l_clav_v[1], -0.5, 0.5)) * 0.55
     r_clav_z = math.asin(clamp(r_clav_v[1], -0.5, 0.5)) * 0.55
 
-    # 5. 双臂（严格 Euler('XYZ') 闭式分解）
     cx = pelvis_pitch + spine_pitch + chest_pitch
     cy = pelvis_yaw + spine_yaw + chest_yaw
     cz = pelvis_roll + spine_roll + chest_roll
@@ -356,12 +405,10 @@ def solve_rig_pose(row: Tuple[float, ...], stand_hip_h: float, state: dict):
         bend = math.acos(clamp(v_dot(upper, fore), -1.0, 1.0))
         el_x = -bend
 
-        # 上臂反旋局部系闭式求解 shoulderY（0° 前臂误差！）
         fore_in_arm = inv_euler_xyz(fore, sh_x, 0.0, sh_z)
         bend_w = clamp((bend - 0.18) / 0.45, 0.0, 1.0)
         sh_y = clamp(math.atan2(fore_in_arm[0], max(0.08, fore_in_arm[2])) * bend_w, -1.25, 1.25)
 
-        # 前臂局部系求解手腕压腕/偏转！
         hand_in_sh = inv_euler_xyz(hand_dir, sh_x, sh_y, sh_z)
         hand_in_fore = v_norm(rot_x(hand_in_sh, -el_x))
         wr_x = clamp(math.atan2(-hand_in_fore[2], max(0.15, -hand_in_fore[1])), -1.25, 1.35)
@@ -379,7 +426,6 @@ def solve_rig_pose(row: Tuple[float, ...], stand_hip_h: float, state: dict):
     state["l_sh_x"] = l_sh_x
     state["r_sh_x"] = r_sh_x
 
-    # 6. 双腿（修正 ankleX 正符号）
     def solve_leg(h_p: Vec3, k_p: Vec3, a_p: Vec3, t_p: Vec3):
         thigh = v_norm(inv_euler_xyz(v_sub(k_p, h_p), pelvis_pitch, pelvis_yaw, pelvis_roll))
         shin = v_norm(inv_euler_xyz(v_sub(a_p, k_p), pelvis_pitch, pelvis_yaw, pelvis_roll))
@@ -444,6 +490,7 @@ def solve_rig_pose(row: Tuple[float, ...], stand_hip_h: float, state: dict):
 
     return {
         "pose": pose,
+        "fingers": extract_fingers_q1000(row),
         "ball_y": obj_yup[1],
         "raw_contact": raw_contact,
         "d_ball_l": d_ball_l,
@@ -451,6 +498,8 @@ def solve_rig_pose(row: Tuple[float, ...], stand_hip_h: float, state: dict):
         "l_toe": w["L_Toe"],
         "r_toe": w["R_Toe"],
         "hips": hips,
+        "anat_right": anat_right,
+        "fwd": fwd,
     }
 
 
@@ -481,6 +530,10 @@ def mirror_pose_lr(p: Dict[str, float]) -> Dict[str, float]:
     return m
 
 
+def mirror_fingers_lr(f: List[int]) -> List[int]:
+    return [f[5], f[6], f[7], f[8], f[9], f[0], f[1], f[2], f[3], f[4]]
+
+
 def slice_single_bounce_cycle(rows_30fps: List[Tuple[float, ...]], src_indices: List[int]):
     """从多拍运球中截取以真实触地谷底为正中心（t=0.50）的单拍循环窗口，与 24Hz 物理球 1:1 锁相！"""
     n = len(rows_30fps)
@@ -495,16 +548,13 @@ def slice_single_bounce_cycle(rows_30fps: List[Tuple[float, ...]], src_indices: 
     if not troughs:
         return rows_30fps, src_indices
 
-    # 选最接近片段中部且前后留有足够半拍余量的触地帧
     mid_trough = min(troughs, key=lambda idx: abs(idx - n * 0.5))
-    # 估算半拍帧数（若有多拍取相邻拍距一半，否则默认 9 帧 @ 30fps ≈ 0.30s 半拍）
     if len(troughs) >= 2:
         gaps = [troughs[k + 1] - troughs[k] for k in range(len(troughs) - 1)]
         half_span = clamp(int(round(min(gaps) * 0.5)), 7, 13)
     else:
         half_span = 9
 
-    # 左右对称等距截取，保证 mid_trough 精确落在窗口正中 t = 0.50！
     max_sym_half = min(half_span, mid_trough, n - 1 - mid_trough)
     if max_sym_half < 5:
         return rows_30fps, src_indices
@@ -513,15 +563,78 @@ def slice_single_bounce_cycle(rows_30fps: List[Tuple[float, ...]], src_indices: 
     return rows_30fps[lo:hi], src_indices[lo:hi]
 
 
+def slice_contact_pickup_window(rows_30fps: List[Tuple[float, ...]], src_indices: List[int], target_len: int):
+    """围绕首次接触触球帧截取紧凑的地板球拾取动作窗，避免超长闲置前摇。"""
+    n = len(rows_30fps)
+    if n <= target_len:
+        return rows_30fps, src_indices
+    first_contact = next((i for i, r in enumerate(rows_30fps) if r[336] >= 0.5), n // 2)
+    lo = max(0, min(n - target_len, first_contact - int(target_len * 0.42)))
+    hi = min(n, lo + target_len)
+    return rows_30fps[lo:hi], src_indices[lo:hi]
+
+
+def synthesize_anatomical_fingers(
+    poses: List[Dict[str, float]],
+    contact_masks: List[int],
+    release_t: Optional[float],
+    action_tag: str,
+) -> List[List[int]]:
+    """当原始 .pt 无手套静态手部数据时，按接触图/压腕/出手相位合成 10 指真实生物力学弯曲度 ∈ [0..1000]。"""
+    n = len(poses)
+    is_shot = action_tag.startswith("shoot-") or action_tag.startswith("layup-")
+    out: List[List[int]] = []
+    for i in range(n):
+        t = i / max(1, n - 1)
+        m = contact_masks[i]
+        l_ball = bool(m & CONTACT_L_HAND_BALL)
+        r_ball = bool(m & CONTACT_R_HAND_BALL)
+        p = poses[i]
+        l_wr = clamp(p["lWristX"], -1.0, 1.2)
+        r_wr = clamp(p["rWristX"], -1.0, 1.2)
+
+        def hand_curls(has_ball: bool, wrist_x: float, is_shooting_hand: bool) -> List[int]:
+            if has_ball:
+                # 托球/控球时五指自然张开包覆 0.19m 篮球表面
+                base = [360, 290, 275, 315, 355]
+                wr_mod = int(round(clamp(wrist_x * 95.0, -70.0, 95.0)))
+                vals = [v + wr_mod for v in base]
+            elif is_shot and is_shooting_hand and release_t is not None and t >= release_t:
+                # 出手鹅颈拨指：食指/中指最后压指，大拇指微展
+                dt_rel = clamp((t - release_t) / 0.25, 0.0, 1.0)
+                vals = [
+                    240 + int(dt_rel * 110),
+                    340 + int(dt_rel * 380),
+                    360 + int(dt_rel * 410),
+                    310 + int(dt_rel * 270),
+                    280 + int(dt_rel * 220),
+                ]
+            else:
+                # 自然运动微曲姿态
+                wr_mod = int(round(clamp(wrist_x * 65.0, -50.0, 75.0)))
+                vals = [260 + wr_mod, 240 + wr_mod, 270 + wr_mod, 310 + wr_mod, 345 + wr_mod]
+            return [int(round(clamp(v, 0, 1000) / 5.0)) * 5 for v in vals]
+
+        l_c = hand_curls(l_ball, l_wr, False)
+        r_c = hand_curls(r_ball, r_wr, True)
+        out.append(l_c + r_c)
+    return out
+
+
 def compile_clip(spec: dict, source_dir: str) -> dict:
     abs_path = os.path.join(source_dir, spec["rel"])
     rows = load_pt_tensor_337(abs_path)
+    total_src = len(rows)
     stride = max(1, SOURCE_FPS // TARGET_FPS)
-    step_indices = list(range(0, len(rows), stride))
+    step_indices = list(range(0, total_src, stride))
     step_rows = [rows[i] for i in step_indices]
 
     if spec.get("single_bounce_cycle"):
         step_rows, step_indices = slice_single_bounce_cycle(step_rows, step_indices)
+    elif spec.get("focus_contact_window"):
+        step_rows, step_indices = slice_contact_pickup_window(
+            step_rows, step_indices, spec.get("max_frames", 40)
+        )
 
     max_f = spec.get("max_frames", 60)
     if len(step_rows) > max_f:
@@ -553,6 +666,9 @@ def compile_clip(spec: dict, source_dir: str) -> dict:
     n = len(solved_frames)
     mirror = bool(spec.get("mirror", False))
     poses = [mirror_pose_lr(s["pose"]) if mirror else dict(s["pose"]) for s in solved_frames]
+    fingers_frames = [
+        mirror_fingers_lr(s["fingers"]) if mirror else list(s["fingers"]) for s in solved_frames
+    ]
 
     if spec["loop"] and n >= 10:
         bl = max(2, int(n * 0.12))
@@ -561,9 +677,22 @@ def compile_clip(spec: dict, source_dir: str) -> dict:
             alpha = 0.5 - 0.5 * math.cos(((i + 1) / (bl + 1)) * math.pi)
             for k in POSE_KEYS:
                 poses[idx][k] = poses[idx][k] * (1.0 - alpha) + poses[0][k] * alpha
+            for j in range(10):
+                fv = fingers_frames[idx][j] * (1.0 - alpha) + fingers_frames[0][j] * alpha
+                fingers_frames[idx][j] = int(round(clamp(fv, 0.0, 1000.0) / 5.0)) * 5
+
+    # 单帧肩角护栏（<= 0.58 rad）
+    for i in range(1, n):
+        for sh_key in ("lShoulderX", "rShoulderX"):
+            lo, hi = ANATOMY_LIMITS[sh_key]
+            d = poses[i][sh_key] - poses[i - 1][sh_key]
+            if abs(d) > 0.58:
+                poses[i][sh_key] = clamp(poses[i - 1][sh_key] + math.copysign(0.58, d), lo, hi)
 
     min_toe_y = min(min(s["l_toe"][1], s["r_toe"][1]) for s in solved_frames)
     contact_masks: List[int] = []
+    root_vel_q1000: List[int] = []
+    root_traj_mm: List[int] = []
     bounce_ts: List[float] = []
     release_t: Optional[float] = None
     gather_t: Optional[float] = None
@@ -572,10 +701,17 @@ def compile_clip(spec: dict, source_dir: str) -> dict:
     speed_sum = 0.0
     prev_in_hand = False
 
+    # 预先缓存 60Hz 源帧骨盆位置，供精确局部根速度与 +200/+400/+600ms 未来轨迹查询
+    src_hips = [extract_body_yup(r, "Pelvis") for r in rows]
+    traj_src_offsets = [12, 24, 36]  # +200ms, +400ms, +600ms @ 60fps
+
     for i, s in enumerate(solved_frames):
         prev = solved_frames[max(0, i - 1)]
-        # 按源帧真实时间差计算速度，消除降采样速度虚高！
-        eff_dt = max(1, step_indices[i] - step_indices[max(0, i - 1)]) / float(SOURCE_FPS) if i > 0 else (1.0 / TARGET_FPS)
+        eff_dt = (
+            max(1, step_indices[i] - step_indices[max(0, i - 1)]) / float(SOURCE_FPS)
+            if i > 0
+            else (1.0 / TARGET_FPS)
+        )
         l_spd = math.hypot(s["l_toe"][0] - prev["l_toe"][0], s["l_toe"][2] - prev["l_toe"][2]) / eff_dt
         r_spd = math.hypot(s["r_toe"][0] - prev["r_toe"][0], s["r_toe"][2] - prev["r_toe"][2]) / eff_dt
         h_spd = math.hypot(s["hips"][0] - prev["hips"][0], s["hips"][2] - prev["hips"][2]) / eff_dt
@@ -626,6 +762,54 @@ def compile_clip(spec: dict, source_dir: str) -> dict:
             peak_jump_lift = abs_jump_lift
             peak_jump_idx = i
 
+        # 局部朝向系根速度 rootVelQ1000: [vx, vy, vz] ×1000 (m/s, 步长 10)
+        src_i = step_indices[i]
+        src_prev = max(0, src_i - 2)
+        src_next = min(total_src - 1, src_i + 2)
+        dt_span = max(1, src_next - src_prev) / float(SOURCE_FPS)
+        d_w = v_sub(src_hips[src_next], src_hips[src_prev])
+        vx = clamp(v_dot(d_w, s["anat_right"]) / dt_span, -8.0, 8.0)
+        vy = clamp(d_w[1] / dt_span, -8.0, 8.0)
+        vz = clamp(v_dot(d_w, s["fwd"]) / dt_span, -8.0, 8.0)
+        if mirror:
+            vx = -vx
+        root_vel_q1000.extend([
+            int(round(vx * 100.0)) * 10,
+            int(round(vy * 100.0)) * 10,
+            int(round(vz * 100.0)) * 10,
+        ])
+
+        # 未来根位移轨迹 rootTrajMm: [dx200, dz200, dx400, dz400, dx600, dz600] (mm, 步长 5mm)
+        cur_h = src_hips[src_i]
+        for off in traj_src_offsets:
+            fut_i = min(total_src - 1, src_i + off)
+            df = v_sub(src_hips[fut_i], cur_h)
+            dx_mm = v_dot(df, s["anat_right"]) * 1000.0
+            dz_mm = v_dot(df, s["fwd"]) * 1000.0
+            if mirror:
+                dx_mm = -dx_mm
+            root_traj_mm.extend([
+                int(round(clamp(dx_mm, -6000.0, 6000.0) / 5.0)) * 5,
+                int(round(clamp(dz_mm, -6000.0, 6000.0) / 5.0)) * 5,
+            ])
+
+    # 若光学原片未戴数据手套（10 指全程方差极低），平滑融合基于 contactMask/releaseT/wristX 的解剖拨指曲线
+    max_finger_range = max(
+        max(fr[j] for fr in fingers_frames) - min(fr[j] for fr in fingers_frames)
+        for j in range(10)
+    )
+    if max_finger_range < 40:
+        synth = synthesize_anatomical_fingers(poses, contact_masks, release_t, spec["tag"])
+        for i in range(n):
+            for j in range(10):
+                blended = fingers_frames[i][j] * 0.25 + synth[i][j] * 0.75
+                fingers_frames[i][j] = int(round(clamp(blended, 0.0, 1000.0) / 5.0)) * 5
+
+    finger_q1000: List[int] = []
+    for fr in fingers_frames:
+        for val in fr:
+            finger_q1000.append(int(clamp(round(val), 0, 1000)))
+
     pose_q1000: List[int] = []
     for p in poses:
         for k in POSE_KEYS:
@@ -661,6 +845,9 @@ def compile_clip(spec: dict, source_dir: str) -> dict:
         "loop": spec["loop"],
         "defaultMask": spec["mask"],
         "poseQ1000": pose_q1000,
+        "rootVelQ1000": root_vel_q1000,
+        "rootTrajMm": root_traj_mm,
+        "fingerQ1000": finger_q1000,
         "contactMask": contact_masks,
         "events": events,
         "stgSignature": {
@@ -673,7 +860,7 @@ def compile_clip(spec: dict, source_dir: str) -> dict:
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Compile SkillMimic BallPlay-M (.pt) mocap tensors into public/assets/mocap/ballplay_clips.json."
+        description="Compile SkillMimic BallPlay-M (.pt) mocap tensors into public/assets/mocap/ballplay_clips.json (v2)."
     )
     parser.add_argument(
         "--source-dir",
@@ -697,18 +884,24 @@ def main():
         sys.exit(1)
 
     clips: Dict[str, dict] = {}
+    total_frames = 0
     for spec in CURATED_BALLPLAY:
         compiled = compile_clip(spec, args.source_dir)
         clips[compiled["id"]] = compiled
+        total_frames += compiled["frameCount"]
         c_l = sum(1 for m in compiled["contactMask"] if m & CONTACT_L_HAND_BALL)
         c_r = sum(1 for m in compiled["contactMask"] if m & CONTACT_R_HAND_BALL)
+        f_min = min(compiled["fingerQ1000"])
+        f_max = max(compiled["fingerQ1000"])
         print(
             f"  ✓ {compiled['id']:26s} frames={compiled['frameCount']:2d} "
-            f"L={c_l:2d} R={c_r:2d} events={json.dumps(compiled['events'])}"
+            f"spd={compiled['stgSignature']['avgSpeedMps']:4.2f} "
+            f"L={c_l:2d} R={c_r:2d} fingers=[{f_min:3d},{f_max:4d}] "
+            f"events={json.dumps(compiled['events'])}"
         )
 
     library = {
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "generatedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "source": "skillmimic-ballplay-m",
         "channels": POSE_KEYS,
@@ -718,9 +911,11 @@ def main():
     raw_json = json.dumps(library, separators=(",", ":"))
     with open(args.out, "w", encoding="utf-8") as f:
         f.write(raw_json)
+    gz_bytes = len(gzip.compress(raw_json.encode("utf-8"), compresslevel=9))
     print(
-        f"\n[compile_skillmimic_mocap] Compiled {len(clips)} BallPlay-M optical mocap clips -> "
-        f"{args.out} ({len(raw_json)/1024:.1f} KB)"
+        f"\n[compile_skillmimic_mocap] Compiled {len(clips)} BallPlay-M optical mocap clips "
+        f"({total_frames} frames, {total_frames / TARGET_FPS:.1f}s) -> "
+        f"{args.out} ({len(raw_json)/1024:.1f} KB raw, {gz_bytes/1024:.1f} KB gzip)"
     )
 
 

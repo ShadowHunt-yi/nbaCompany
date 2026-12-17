@@ -66,6 +66,12 @@ export interface CompiledMocapClip {
   readonly poseQ1000: readonly number[];
   /** 可选篮球相对骨盆 3D 偏移（兼容旧版，v2 编译器默认省略减重） */
   readonly ballLocalMm?: readonly number[];
+  /** v2 可选：每帧局部朝向系根速度 [vx, vy, vz] ×1000 (m/s，长度 = frameCount * 3) */
+  readonly rootVelQ1000?: readonly number[];
+  /** v2 可选：每帧未来根位移轨迹 [dx200, dz200, dx400, dz400, dx600, dz600] (mm，长度 = frameCount * 6) */
+  readonly rootTrajMm?: readonly number[];
+  /** v2 可选：每帧 10 指独立弯曲度 [lThumb..lPinky, rThumb..rPinky] ∈ [0..1000]（长度 = frameCount * 10） */
+  readonly fingerQ1000?: readonly number[];
   /** 每帧 6-bit 接触图位掩码（长度 = frameCount） */
   readonly contactMask: readonly number[];
   readonly events: CompiledMocapClipEvents;
@@ -73,7 +79,7 @@ export interface CompiledMocapClip {
 }
 
 export interface CompiledMocapLibrary {
-  readonly schemaVersion: 1;
+  readonly schemaVersion: 1 | 2;
   readonly generatedAt: string;
   readonly source: MocapSourceTag;
   readonly channels: readonly string[];
@@ -172,19 +178,26 @@ interface ActionMocapBinding {
 }
 
 const ACTION_MOCAP_BINDINGS: Partial<Record<BasketballAction, ActionMocapBinding>> = {
-  // === SkillMimic BallPlay-M 核心篮球人球同步动捕（20 条真实光学动捕切片） ===
+  // === SkillMimic BallPlay-M 核心篮球人球同步动捕（28 条真实光学动捕切片） ===
   'dribble-run': {
-    clipIds: ['sm_dribble_forward', 'sm_dribble_run2', 'sm_dribble_right'],
+    clipIds: ['sm_dribble_forward', 'sm_dribble_run2', 'sm_dribble_right', 'sm_dribble_pickup_run'],
     blendWeight: 0.72,
     maskOverride: 'upper-only',
   },
   'dribble-sizeup': {
-    clipIds: ['sm_dribble_run2', 'sm_dribble_forward', 'sm_dribble_left', 'rk_step_jab'],
+    clipIds: [
+      'sm_dribble_run2',
+      'sm_dribble_forward',
+      'sm_dribble_left',
+      'sm_dribble_pickup_run',
+      'rk_step_jab',
+      'rk_step_first_burst',
+    ],
     blendWeight: 0.7,
     maskOverride: 'upper-only',
   },
   'dribble-crossover': {
-    clipIds: ['sm_dribble_crossover', 'sm_dribble_left', 'sm_dribble_right'],
+    clipIds: ['sm_dribble_crossover', 'sm_dribble_left', 'sm_dribble_right', 'rk_turn_sharp_cut'],
     blendWeight: 0.76,
     maskOverride: 'upper-only',
   },
@@ -199,22 +212,22 @@ const ACTION_MOCAP_BINDINGS: Partial<Record<BasketballAction, ActionMocapBinding
     maskOverride: 'upper-only',
   },
   'dribble-hesi': {
-    clipIds: ['sm_dribble_run2', 'sm_dribble_forward'],
+    clipIds: ['sm_dribble_pickup_run', 'sm_dribble_run2', 'sm_dribble_forward', 'rk_step_first_burst'],
     blendWeight: 0.66,
     maskOverride: 'upper-only',
   },
   'dribble-spin': {
-    clipIds: ['sm_dribble_turn', 'rk_turn_pivot'],
+    clipIds: ['sm_dribble_turn', 'sm_dribble_turn_right', 'rk_turn_pivot'],
     blendWeight: 0.74,
     maskOverride: 'upper-only',
   },
   'dribble-stepback-escape': {
-    clipIds: ['sm_dribble_left', 'sm_dribble_crossover', 'rk_lateral_cut'],
+    clipIds: ['sm_dribble_left', 'sm_dribble_crossover', 'rk_tennis_stepback', 'rk_lateral_cut'],
     blendWeight: 0.64,
     maskOverride: 'upper-only',
   },
   'dribble-in-and-out': {
-    clipIds: ['sm_dribble_right', 'sm_dribble_crossover'],
+    clipIds: ['sm_dribble_right', 'sm_dribble_crossover', 'sm_dribble_left'],
     blendWeight: 0.68,
     maskOverride: 'upper-only',
   },
@@ -242,7 +255,7 @@ const ACTION_MOCAP_BINDINGS: Partial<Record<BasketballAction, ActionMocapBinding
     provenance: 'procedural-plus-residual',
   },
   'shoot-hook': {
-    clipIds: ['sm_turn_hook', 'sm_layup_turnaround'],
+    clipIds: ['sm_turn_hook', 'sm_turn_hook_left', 'sm_layup_turnaround'],
     blendWeight: 0.74,
     maskOverride: 'full',
   },
@@ -263,26 +276,31 @@ const ACTION_MOCAP_BINDINGS: Partial<Record<BasketballAction, ActionMocapBinding
     maskOverride: 'additive-upper',
   },
   'layup-reverse': {
-    clipIds: ['sm_layup_turnaround', 'sm_layup_left'],
+    clipIds: ['sm_layup_turnaround', 'sm_layup_contact_finish', 'sm_layup_left'],
     blendWeight: 0.42,
     maskOverride: 'additive-upper',
   },
   'rebound-boxout': {
-    clipIds: ['rk_contact_screen_01', 'rk_idle_ready'],
-    blendWeight: 0.28,
+    clipIds: ['rk_wall_brace_boxout', 'rk_contact_screen_01', 'rk_def_stance_post', 'rk_idle_ready'],
+    blendWeight: 0.32,
     maskOverride: 'additive-upper',
     provenance: 'procedural-plus-residual',
   },
   'rebound-snatch': {
-    clipIds: ['sm_rebound_pickup', 'rk_jump_vertical'],
+    clipIds: [
+      'sm_rebound_pickup',
+      'sm_rebound_high_snatch',
+      'sm_pickup_loose',
+      'rk_rebound_tip_juggle',
+      'rk_jump_vertical',
+    ],
     blendWeight: 0.64,
     maskOverride: 'full',
   },
   'rebound-chin': {
-    clipIds: ['sm_rebound_pickup', 'rk_idle_athletic'],
-    blendWeight: 0.24,
+    clipIds: ['sm_rebound_chin_secure', 'sm_rebound_pickup', 'rk_rebound_chin_fast', 'rk_idle_athletic'],
+    blendWeight: 0.42,
     maskOverride: 'additive-upper',
-    provenance: 'procedural-plus-residual',
   },
   'dunk-tomahawk': {
     clipIds: ['rk_jump_vertical', 'sm_layup_right'],
@@ -303,39 +321,38 @@ const ACTION_MOCAP_BINDINGS: Partial<Record<BasketballAction, ActionMocapBinding
     provenance: 'procedural-plus-residual',
   },
   'post-backdown': {
-    clipIds: ['rk_contact_screen_01', 'rk_turn_pivot'],
-    blendWeight: 0.26,
+    clipIds: ['rk_post_power_bump', 'rk_turn_post_seal', 'rk_contact_screen_01', 'rk_turn_pivot'],
+    blendWeight: 0.3,
     maskOverride: 'additive-upper',
     provenance: 'procedural-plus-residual',
   },
   'post-defend': {
-    clipIds: ['rk_contact_screen_02', 'rk_idle_ready'],
-    blendWeight: 0.28,
+    clipIds: ['rk_def_stance_post', 'rk_contact_screen_02', 'rk_idle_ready'],
+    blendWeight: 0.32,
     maskOverride: 'additive-upper',
     provenance: 'procedural-plus-residual',
   },
   'rim-contact-finish': {
-    clipIds: ['sm_layup_right', 'rk_contact_screen_02'],
-    blendWeight: 0.24,
+    clipIds: ['sm_layup_contact_finish', 'sm_layup_right', 'rk_contact_screen_02'],
+    blendWeight: 0.34,
     maskOverride: 'additive-upper',
-    provenance: 'procedural-plus-residual',
   },
   'contact-bump-off': {
-    clipIds: ['rk_contact_screen_01', 'rk_lateral_cut'],
-    blendWeight: 0.26,
+    clipIds: ['rk_wall_hit_recoil', 'rk_contact_screen_01', 'rk_lateral_cut'],
+    blendWeight: 0.3,
     maskOverride: 'additive-upper',
     provenance: 'procedural-plus-residual',
   },
   'screen-set': {
-    clipIds: ['rk_idle_ready', 'rk_contact_screen_02'],
-    blendWeight: 0.22,
+    clipIds: ['rk_step_screen_plant', 'rk_screen_point_call', 'rk_idle_ready', 'rk_contact_screen_02'],
+    blendWeight: 0.28,
     maskOverride: 'additive-upper',
     provenance: 'procedural-plus-residual',
   },
 
-  // === Rokoko FBX 精选通用运动 / 对抗 / 长传 / 庆祝动捕 ===
+  // === Rokoko FBX 深度多窗口切片：通用运动 / 防守滑步 / 对抗 / 长传 / 犯规 / 庆祝 ===
   idle: {
-    clipIds: ['rk_idle_athletic', 'rk_idle_ready'],
+    clipIds: ['rk_idle_athletic', 'rk_idle_court_scan', 'rk_idle_ready', 'rk_rise_recover_03'],
     blendWeight: 0.48,
     maskOverride: 'full',
   },
@@ -346,22 +363,30 @@ const ACTION_MOCAP_BINDINGS: Partial<Record<BasketballAction, ActionMocapBinding
     maskOverride: 'additive-upper',
   },
   'defense-slide': {
-    clipIds: ['rk_idle_ready', 'rk_lateral_cut'],
-    blendWeight: 0.34,
+    clipIds: [
+      'rk_idle_ready',
+      'rk_def_stance_low',
+      'rk_def_stance_shift',
+      'rk_def_shuffle_lat',
+      'rk_def_closeout_react',
+      'rk_lateral_cut',
+      'rk_tennis_closeout',
+    ],
+    blendWeight: 0.38,
     maskOverride: 'additive-upper',
   },
   'contact-screen-hit': {
-    clipIds: ['rk_contact_screen_01', 'rk_contact_screen_02'],
+    clipIds: ['rk_contact_screen_01', 'rk_contact_heavy_absorb', 'rk_contact_screen_02'],
     blendWeight: 0.72,
     maskOverride: 'full',
   },
   'contact-bump-def': {
-    clipIds: ['rk_contact_screen_02', 'rk_contact_screen_01'],
+    clipIds: ['rk_contact_screen_02', 'rk_contact_heavy_absorb', 'rk_contact_screen_01'],
     blendWeight: 0.56,
     maskOverride: 'upper-only',
   },
   stumble: {
-    clipIds: ['rk_stumble_fall', 'rk_contact_screen_01'],
+    clipIds: ['rk_stumble_fall', 'rk_loose_dive_reach', 'rk_rise_recover_01', 'rk_contact_screen_01'],
     blendWeight: 0.64,
     maskOverride: 'full',
   },
@@ -371,13 +396,13 @@ const ACTION_MOCAP_BINDINGS: Partial<Record<BasketballAction, ActionMocapBinding
     maskOverride: 'upper-only',
   },
   'pass-chest': {
-    clipIds: ['sm_pass_chest', 'rk_pickup_throw'],
+    clipIds: ['sm_pass_chest', 'sm_catch_high', 'rk_pickup_throw'],
     blendWeight: 0.52,
     maskOverride: 'upper-only',
   },
   'block-load': {
-    clipIds: ['rk_idle_ready', 'rk_jump_vertical'],
-    blendWeight: 0.26,
+    clipIds: ['rk_def_contest_hand', 'rk_idle_ready', 'rk_jump_vertical'],
+    blendWeight: 0.3,
     maskOverride: 'additive-upper',
     provenance: 'procedural-plus-residual',
   },
@@ -387,15 +412,27 @@ const ACTION_MOCAP_BINDINGS: Partial<Record<BasketballAction, ActionMocapBinding
     maskOverride: 'lower-only',
   },
   'block-land': {
-    clipIds: ['rk_jump_vertical', 'rk_idle_athletic'],
-    blendWeight: 0.30,
+    clipIds: ['rk_rise_recover_02', 'rk_jump_vertical', 'rk_idle_athletic'],
+    blendWeight: 0.32,
     maskOverride: 'additive-upper',
     provenance: 'procedural-plus-residual',
   },
   celebrate: {
-    clipIds: ['rk_celebrate_score', 'rk_celebrate_jump'],
+    clipIds: [
+      'rk_celebrate_score',
+      'rk_celebrate_jump',
+      'rk_celebrate_fistpump',
+      'rk_celebrate_shimmy',
+      'rk_celebrate_fan_roar',
+    ],
     blendWeight: 0.82,
     maskOverride: 'full',
+  },
+  'foul-call': {
+    clipIds: ['rk_foul_shrug', 'rk_foul_clap_react'],
+    blendWeight: 0.68,
+    maskOverride: 'full',
+    provenance: 'procedural-plus-residual',
   },
 };
 
@@ -478,7 +515,7 @@ export function subscribeMocapRuntimeStatus(
 }
 
 export function registerMocapLibrary(lib: CompiledMocapLibrary): number {
-  if (!lib || lib.schemaVersion !== 1 || !lib.clips) return 0;
+  if (!lib || (lib.schemaVersion !== 1 && lib.schemaVersion !== 2) || !lib.clips) return 0;
   let added = 0;
   for (const [id, clip] of Object.entries(lib.clips)) {
     if (
@@ -868,55 +905,505 @@ export function blendMocapOntoRigPose(
   }
 }
 
-const STG_INDICES: readonly number[] = [
-  MOCAP_CHANNEL_KEYS.indexOf('pelvisY'),
-  MOCAP_CHANNEL_KEYS.indexOf('spinePitch'),
-  MOCAP_CHANNEL_KEYS.indexOf('rShoulderX'),
-  MOCAP_CHANNEL_KEYS.indexOf('rElbowX'),
-  MOCAP_CHANNEL_KEYS.indexOf('lHipX'),
-  MOCAP_CHANNEL_KEYS.indexOf('rHipX'),
-];
-const STG_WEIGHTS: readonly number[] = [2.2, 1.4, 1.3, 1.1, 1.0, 1.0];
-const STG_CUR6 = new Float64Array(6);
+// ===================== 零 GC 10 指采样 + Motion Matching 2.0 引擎 =====================
+
+/** 10 指零 GC 复用缓冲：[lThumb, lIndex, lMiddle, lRing, lPinky, rThumb, rIndex, rMiddle, rRing, rPinky] ∈ [0..1] */
+export const SHARED_MOCAP_FINGER_BUF = new Float32Array(10);
 
 /**
- * 借鉴 SkillMimic-V2 STG（Stitched Trajectory Graph）切招选帧（零 GC）：
- * 在目标动作切入窗口 `[0, maxEntryWindow]` 内搜索与当前骨骼姿态欧氏距离最小的切入相位 `tNorm`。
+ * 零 GC 采样 10 指独立弯曲度 ∈ [0..1]：
+ * - v2 切片（含 fingerQ1000）直接做无缝闭环 smoothstep 插值；
+ * - v1 切片（无 fingerQ1000）按 contactMask + events.releaseT + actionTag 优雅回退至解剖手型默认曲线。
+ */
+export function sampleClipFingers(
+  clip: CompiledMocapClip,
+  phase: number,
+  out10: Float32Array = SHARED_MOCAP_FINGER_BUF
+): Float32Array {
+  const n = clip.frameCount;
+  if (n <= 0) {
+    for (let i = 0; i < 10; i++) out10[i] = 0.25;
+    return out10;
+  }
+
+  const safeT = Number.isFinite(phase) ? phase : 0;
+  const tNorm = clip.loop ? ((safeT % 1) + 1) % 1 : clamp(safeT, 0, 1);
+  const fPos = clip.loop ? tNorm * n : tNorm * Math.max(0, n - 1);
+  const f0 = Math.min(n - 1, Math.floor(fPos));
+  const f1 = clip.loop ? (f0 + 1) % n : Math.min(n - 1, f0 + 1);
+  const alpha = fPos - Math.floor(fPos);
+  const u = alpha * alpha * (3 - 2 * alpha);
+
+  const fq = clip.fingerQ1000;
+  if (fq && fq.length === n * 10) {
+    const b0 = f0 * 10;
+    const b1 = f1 * 10;
+    for (let i = 0; i < 10; i++) {
+      const v0 = fq[b0 + i];
+      const v1 = fq[b1 + i];
+      const val = (v0 + (v1 - v0) * u) * 0.001;
+      out10[i] = Number.isFinite(val) ? clamp(val, 0, 1) : 0.25;
+    }
+    return out10;
+  }
+
+  // 优雅降级：基于接触图与动作语义提供解剖默认 10 指弯曲
+  const cMask = clip.contactMask[u < 0.5 ? f0 : f1] ?? 0;
+  const lBall = (cMask & CONTACT_BIT.L_HAND_BALL) !== 0;
+  const rBall = (cMask & CONTACT_BIT.R_HAND_BALL) !== 0;
+  const tag = clip.actionTag;
+  const isShot = tag.startsWith('shoot-') || tag.startsWith('layup-');
+  const isPostRelease =
+    isShot && clip.events.releaseT !== undefined && tNorm >= clip.events.releaseT;
+  const isFist = tag === 'celebrate' || tag.startsWith('contact-') || tag.startsWith('post-');
+
+  // Left hand [0..4]
+  if (lBall) {
+    out10[0] = 0.38;
+    out10[1] = 0.30;
+    out10[2] = 0.28;
+    out10[3] = 0.32;
+    out10[4] = 0.36;
+  } else if (isFist) {
+    out10[0] = 0.56;
+    out10[1] = 0.64;
+    out10[2] = 0.68;
+    out10[3] = 0.72;
+    out10[4] = 0.74;
+  } else {
+    out10[0] = 0.28;
+    out10[1] = 0.24;
+    out10[2] = 0.27;
+    out10[3] = 0.31;
+    out10[4] = 0.35;
+  }
+
+  // Right hand [5..9]
+  if (rBall) {
+    out10[5] = 0.38;
+    out10[6] = 0.30;
+    out10[7] = 0.28;
+    out10[8] = 0.32;
+    out10[9] = 0.36;
+  } else if (isPostRelease) {
+    // 鹅颈拨指：食指/中指深压随挥
+    const dtRel = clamp((tNorm - (clip.events.releaseT ?? 0.5)) / 0.25, 0, 1);
+    out10[5] = 0.26 + dtRel * 0.10;
+    out10[6] = 0.36 + dtRel * 0.36;
+    out10[7] = 0.38 + dtRel * 0.38;
+    out10[8] = 0.32 + dtRel * 0.24;
+    out10[9] = 0.28 + dtRel * 0.20;
+  } else if (isFist) {
+    out10[5] = 0.56;
+    out10[6] = 0.64;
+    out10[7] = 0.68;
+    out10[8] = 0.72;
+    out10[9] = 0.74;
+  } else {
+    out10[5] = 0.28;
+    out10[6] = 0.24;
+    out10[7] = 0.27;
+    out10[8] = 0.31;
+    out10[9] = 0.35;
+  }
+
+  return out10;
+}
+
+/** 16 通道全身姿态匹配特征（覆盖骨盆、脊柱、双肩、双肘、手腕、双髋、双膝） */
+const MM_POSE16_KEYS: ReadonlyArray<keyof RigPose> = [
+  'pelvisY',
+  'pelvisPitch',
+  'pelvisRoll',
+  'spinePitch',
+  'spineYaw',
+  'lShoulderX',
+  'lShoulderZ',
+  'rShoulderX',
+  'rShoulderZ',
+  'lElbowX',
+  'rElbowX',
+  'rWristX',
+  'lHipX',
+  'rHipX',
+  'lKneeX',
+  'rKneeX',
+];
+const MM_POSE16_INDICES: readonly number[] = MM_POSE16_KEYS.map((k) =>
+  MOCAP_CHANNEL_KEYS.indexOf(k)
+);
+const MM_POSE16_WEIGHTS: readonly number[] = [
+  2.2, 1.2, 0.9, 1.5, 0.9,
+  1.1, 0.8, 1.3, 0.9,
+  0.85, 0.95, 0.75,
+  1.15, 1.15, 1.0, 1.0,
+];
+const MM_CUR_POSE16 = new Float64Array(16);
+
+const MM_ANGVEL6_KEYS: ReadonlyArray<keyof RigPose> = [
+  'spinePitch',
+  'lShoulderX',
+  'rShoulderX',
+  'rElbowX',
+  'lHipX',
+  'rHipX',
+];
+const MM_ANGVEL6_INDICES: readonly number[] = MM_ANGVEL6_KEYS.map((k) =>
+  MOCAP_CHANNEL_KEYS.indexOf(k)
+);
+const MM_CUR_ANGVEL6 = new Float64Array(6);
+const MM_DESIRED_TRAJ6 = new Float64Array(6);
+
+export interface MotionMatchingEntryOpts {
+  /** 期望局部根速度 (m/s)：+X 右侧移，+Y 垂直，+Z 前进 */
+  readonly desiredVelLocalX?: number;
+  readonly desiredVelLocalY?: number;
+  readonly desiredVelLocalZ?: number;
+  /** 期望未来根轨迹位移 (m)：[dx200, dz200, dx400, dz400, dx600, dz600] */
+  readonly desiredTrajM?: readonly number[];
+  /** 当前 6 核心关节角速度（rad/s，零分配传入或由外部弹簧态提供） */
+  readonly currentAngVel?: Partial<Record<keyof RigPose, number>>;
+  /** 期望接触图掩码（CONTACT_BIT 组合） */
+  readonly desiredContactMask?: number;
+}
+
+export interface MotionMatchingQuery extends MotionMatchingEntryOpts {
+  readonly currentPose: RigPose;
+  /** 切入搜索窗口上限 [0..1]，默认 0.30 */
+  readonly maxEntryWindow?: number;
+  /** 当前正在播放的切片 ID（用于防抖滞回） */
+  readonly currentClipId?: string;
+  /** 切换滞回代价，默认 0.16 */
+  readonly switchHysteresis?: number;
+}
+
+export interface MotionMatchingResult {
+  clip: CompiledMocapClip | null;
+  entryPhase: number;
+  entryFrame: number;
+  totalCost: number;
+  poseCost: number;
+  trajectoryCost: number;
+  contactCost: number;
+  angVelCost: number;
+}
+
+export function createMotionMatchingResult(): MotionMatchingResult {
+  return {
+    clip: null,
+    entryPhase: 0,
+    entryFrame: 0,
+    totalCost: Number.POSITIVE_INFINITY,
+    poseCost: 0,
+    trajectoryCost: 0,
+    contactCost: 0,
+    angVelCost: 0,
+  };
+}
+
+export const SHARED_MOTION_MATCH_RESULT: MotionMatchingResult = createMotionMatchingResult();
+
+interface InternalFrameCostScratch {
+  total: number;
+  pose: number;
+  traj: number;
+  contact: number;
+  angVel: number;
+}
+
+const FRAME_COST_SCRATCH: InternalFrameCostScratch = {
+  total: 0,
+  pose: 0,
+  traj: 0,
+  contact: 0,
+  angVel: 0,
+};
+
+function loadCurrentPose16(pose: RigPose): void {
+  for (let i = 0; i < 16; i++) {
+    MM_CUR_POSE16[i] = pose[MM_POSE16_KEYS[i]];
+  }
+}
+
+function loadCurrentAngVel6(angVel?: Partial<Record<keyof RigPose, number>>): boolean {
+  if (!angVel) return false;
+  let any = false;
+  for (let i = 0; i < 6; i++) {
+    const v = angVel[MM_ANGVEL6_KEYS[i]];
+    if (v !== undefined && Number.isFinite(v)) {
+      MM_CUR_ANGVEL6[i] = v;
+      any = true;
+    } else {
+      MM_CUR_ANGVEL6[i] = 0;
+    }
+  }
+  return any;
+}
+
+function loadDesiredTraj6(opts?: MotionMatchingEntryOpts): {
+  hasVel: boolean;
+  hasTraj: boolean;
+  vx: number;
+  vy: number;
+  vz: number;
+} {
+  if (!opts) {
+    return { hasVel: false, hasTraj: false, vx: 0, vy: 0, vz: 0 };
+  }
+  const hasVel =
+    opts.desiredVelLocalX !== undefined ||
+    opts.desiredVelLocalY !== undefined ||
+    opts.desiredVelLocalZ !== undefined;
+  const vx = Number.isFinite(opts.desiredVelLocalX) ? (opts.desiredVelLocalX as number) : 0;
+  const vy = Number.isFinite(opts.desiredVelLocalY) ? (opts.desiredVelLocalY as number) : 0;
+  const vz = Number.isFinite(opts.desiredVelLocalZ) ? (opts.desiredVelLocalZ as number) : 0;
+
+  if (opts.desiredTrajM && opts.desiredTrajM.length >= 6) {
+    for (let i = 0; i < 6; i++) {
+      const v = opts.desiredTrajM[i];
+      MM_DESIRED_TRAJ6[i] = Number.isFinite(v) ? v : 0;
+    }
+    return { hasVel, hasTraj: true, vx, vy, vz };
+  }
+  if (hasVel) {
+    // 无显式轨迹时由局部速度线性前推 +200ms / +400ms / +600ms 轨迹用于对齐
+    MM_DESIRED_TRAJ6[0] = vx * 0.2;
+    MM_DESIRED_TRAJ6[1] = vz * 0.2;
+    MM_DESIRED_TRAJ6[2] = vx * 0.4;
+    MM_DESIRED_TRAJ6[3] = vz * 0.4;
+    MM_DESIRED_TRAJ6[4] = vx * 0.6;
+    MM_DESIRED_TRAJ6[5] = vz * 0.6;
+    return { hasVel: true, hasTraj: true, vx, vy, vz };
+  }
+  return { hasVel: false, hasTraj: false, vx: 0, vy: 0, vz: 0 };
+}
+
+function evaluateClipFrameCost(
+  clip: CompiledMocapClip,
+  f: number,
+  hasAngVel: boolean,
+  hasVel: boolean,
+  hasTraj: boolean,
+  desVx: number,
+  desVy: number,
+  desVz: number,
+  desiredContactMask: number | undefined,
+  out: InternalFrameCostScratch
+): void {
+  const n = clip.frameCount;
+  const q = clip.poseQ1000;
+  const base = f * CHANNEL_COUNT;
+
+  // 1. 16 通道全身姿态误差
+  let poseErrSq = 0;
+  for (let j = 0; j < 16; j++) {
+    const diff = q[base + MM_POSE16_INDICES[j]] * 0.001 - MM_CUR_POSE16[j];
+    poseErrSq += diff * diff * MM_POSE16_WEIGHTS[j];
+  }
+  const poseCost = Math.sqrt(poseErrSq / 16) * 0.65;
+
+  // 2. 6 通道核心关节角速度连续性误差
+  let angVelCost = 0;
+  if (hasAngVel && n >= 2) {
+    const fPrev = f > 0 ? f - 1 : 0;
+    const fNext = f + 1 < n ? f + 1 : n - 1;
+    const invDt = clip.fps / Math.max(1, fNext - fPrev);
+    const bPrev = fPrev * CHANNEL_COUNT;
+    const bNext = fNext * CHANNEL_COUNT;
+    let avErrSq = 0;
+    for (let j = 0; j < 6; j++) {
+      const ch = MM_ANGVEL6_INDICES[j];
+      const clipVel = (q[bNext + ch] - q[bPrev + ch]) * 0.001 * invDt;
+      const d = clipVel - MM_CUR_ANGVEL6[j];
+      avErrSq += d * d;
+    }
+    angVelCost = Math.sqrt(avErrSq / 6) * 0.085;
+  }
+
+  // 3. v2 根速度 + 200/400/600ms 未来轨迹对齐代价（v1 切片优雅降级至 avgSpeedMps）
+  let trajCost = 0;
+  if (hasVel || hasTraj) {
+    const rv = clip.rootVelQ1000;
+    const rt = clip.rootTrajMm;
+    if (hasVel && rv && rv.length === n * 3) {
+      const rb = f * 3;
+      const dvx = rv[rb] * 0.001 - desVx;
+      const dvy = rv[rb + 1] * 0.001 - desVy;
+      const dvz = rv[rb + 2] * 0.001 - desVz;
+      trajCost += Math.sqrt(dvx * dvx * 1.25 + dvy * dvy * 0.45 + dvz * dvz * 1.25) * 0.32;
+    } else if (hasVel) {
+      const desSpeed = Math.hypot(desVx, desVz);
+      const clipSpd = clip.stgSignature?.avgSpeedMps ?? 0;
+      trajCost += Math.abs(desSpeed - clipSpd) * 0.22;
+    }
+    if (hasTraj && rt && rt.length === n * 6) {
+      const tb = f * 6;
+      const dx2 = rt[tb] * 0.001 - MM_DESIRED_TRAJ6[0];
+      const dz2 = rt[tb + 1] * 0.001 - MM_DESIRED_TRAJ6[1];
+      const dx4 = rt[tb + 2] * 0.001 - MM_DESIRED_TRAJ6[2];
+      const dz4 = rt[tb + 3] * 0.001 - MM_DESIRED_TRAJ6[3];
+      const dx6 = rt[tb + 4] * 0.001 - MM_DESIRED_TRAJ6[4];
+      const dz6 = rt[tb + 5] * 0.001 - MM_DESIRED_TRAJ6[5];
+      const trajRms = Math.sqrt(
+        (dx2 * dx2 + dz2 * dz2) * 1.4 +
+          (dx4 * dx4 + dz4 * dz4) * 1.0 +
+          (dx6 * dx6 + dz6 * dz6) * 0.7
+      );
+      trajCost += trajRms * 0.42;
+    }
+  }
+
+  // 4. 接触图兼容性代价（当前帧 + 3 帧前瞻 ~100ms）
+  let contactCost = 0;
+  if (desiredContactMask !== undefined) {
+    const cNow = clip.contactMask[f] ?? 0;
+    const cSoon = clip.contactMask[Math.min(n - 1, f + 3)] ?? cNow;
+    const footBits = CONTACT_BIT.L_FOOT_FLOOR | CONTACT_BIT.R_FOOT_FLOOR;
+    const handBits = CONTACT_BIT.L_HAND_BALL | CONTACT_BIT.R_HAND_BALL;
+
+    const wantFoot = (desiredContactMask & footBits) !== 0;
+    const clipFootNow = (cNow & footBits) !== 0;
+    const clipFootSoon = (cSoon & footBits) !== 0;
+    if (wantFoot !== clipFootNow) contactCost += 0.16;
+    if (wantFoot !== clipFootSoon) contactCost += 0.08;
+
+    const wantLHand = (desiredContactMask & CONTACT_BIT.L_HAND_BALL) !== 0;
+    const wantRHand = (desiredContactMask & CONTACT_BIT.R_HAND_BALL) !== 0;
+    if ((desiredContactMask & handBits) !== 0) {
+      if (wantLHand !== ((cNow & CONTACT_BIT.L_HAND_BALL) !== 0)) contactCost += 0.14;
+      if (wantRHand !== ((cNow & CONTACT_BIT.R_HAND_BALL) !== 0)) contactCost += 0.14;
+    }
+  }
+
+  out.pose = poseCost;
+  out.angVel = angVelCost;
+  out.traj = trajCost;
+  out.contact = contactCost;
+  out.total = poseCost + angVelCost + trajCost + contactCost;
+}
+
+/**
+ * Motion Matching 2.0 / STG 切招选帧（零 GC，100% 向后兼容 2/3 参数旧调用）：
+ * 在目标动作切入窗口 `[0, maxEntryWindow]` 内综合评估 16 通道姿态 + 角速度 + 局部根速度/未来轨迹 + 接触图兼容性，
+ * 返回最优切入相位 `tNorm ∈ [0, maxEntryWindow]`。
  */
 export function computeStgBestEntryPhase(
   currentPose: RigPose,
   targetClip: CompiledMocapClip,
-  maxEntryWindow = 0.25
+  maxEntryWindow = 0.25,
+  opts?: MotionMatchingEntryOpts
 ): number {
   const n = targetClip.frameCount;
   if (n <= 2) return 0;
-  const maxFrame = Math.max(1, Math.min(n - 1, Math.floor((n - 1) * maxEntryWindow)));
-  STG_CUR6[0] = currentPose.pelvisY;
-  STG_CUR6[1] = currentPose.spinePitch;
-  STG_CUR6[2] = currentPose.rShoulderX;
-  STG_CUR6[3] = currentPose.rElbowX;
-  STG_CUR6[4] = currentPose.lHipX;
-  STG_CUR6[5] = currentPose.rHipX;
+  const maxFrame = Math.max(
+    1,
+    Math.min(n - 1, Math.floor((n - 1) * clamp(maxEntryWindow, 0, 1)))
+  );
+  loadCurrentPose16(currentPose);
+  const hasAngVel = loadCurrentAngVel6(opts?.currentAngVel);
+  const trajSpec = loadDesiredTraj6(opts);
 
   let bestFrame = 0;
-  let bestDistSq = Number.POSITIVE_INFINITY;
-  const q = targetClip.poseQ1000;
-
+  let bestCost = Number.POSITIVE_INFINITY;
   for (let f = 0; f <= maxFrame; f++) {
-    const base = f * CHANNEL_COUNT;
-    let dSq = 0;
-    for (let j = 0; j < 6; j++) {
-      const targetVal = q[base + STG_INDICES[j]] * 0.001;
-      const diff = targetVal - STG_CUR6[j];
-      dSq += diff * diff * STG_WEIGHTS[j];
-    }
-    if (dSq < bestDistSq) {
-      bestDistSq = dSq;
+    evaluateClipFrameCost(
+      targetClip,
+      f,
+      hasAngVel,
+      trajSpec.hasVel,
+      trajSpec.hasTraj,
+      trajSpec.vx,
+      trajSpec.vy,
+      trajSpec.vz,
+      opts?.desiredContactMask,
+      FRAME_COST_SCRATCH
+    );
+    if (FRAME_COST_SCRATCH.total < bestCost) {
+      bestCost = FRAME_COST_SCRATCH.total;
       bestFrame = f;
     }
   }
 
   return bestFrame / Math.max(1, n - 1);
+}
+
+/**
+ * Motion Matching 2.0 候选切片检索（零 GC）：
+ * 在候选切片列表（支持 `CompiledMocapClip[]` 或 `ResolvedMocapBinding[]`）上联合评分
+ * 16 通道全身姿态 + 6 通道角速度 + v2 根速度/200-600ms 未来轨迹对齐 + 接触图兼容性 + 切招滞回，
+ * 写入复用 `out` 对象并返回。
+ */
+export function selectMotionMatchedClip(
+  candidates: readonly (CompiledMocapClip | ResolvedMocapBinding)[],
+  query: MotionMatchingQuery,
+  out: MotionMatchingResult = SHARED_MOTION_MATCH_RESULT
+): MotionMatchingResult {
+  out.clip = null;
+  out.entryPhase = 0;
+  out.entryFrame = 0;
+  out.totalCost = Number.POSITIVE_INFINITY;
+  out.poseCost = 0;
+  out.trajectoryCost = 0;
+  out.contactCost = 0;
+  out.angVelCost = 0;
+
+  if (!candidates || candidates.length === 0) return out;
+
+  const maxWin = clamp(query.maxEntryWindow ?? 0.3, 0, 1);
+  const hysteresis = query.switchHysteresis ?? 0.16;
+  loadCurrentPose16(query.currentPose);
+  const hasAngVel = loadCurrentAngVel6(query.currentAngVel);
+  const trajSpec = loadDesiredTraj6(query);
+
+  for (let c = 0; c < candidates.length; c++) {
+    const raw = candidates[c];
+    const clip = 'clip' in raw ? raw.clip : raw;
+    if (!clip || clip.frameCount <= 0) continue;
+
+    const n = clip.frameCount;
+    const maxFrame =
+      n <= 1 ? 0 : Math.max(0, Math.min(n - 1, Math.floor((n - 1) * maxWin)));
+    const switchPenalty =
+      query.currentClipId && clip.id !== query.currentClipId ? hysteresis : 0;
+
+    for (let f = 0; f <= maxFrame; f++) {
+      evaluateClipFrameCost(
+        clip,
+        f,
+        hasAngVel,
+        trajSpec.hasVel,
+        trajSpec.hasTraj,
+        trajSpec.vx,
+        trajSpec.vy,
+        trajSpec.vz,
+        query.desiredContactMask,
+        FRAME_COST_SCRATCH
+      );
+      const total = FRAME_COST_SCRATCH.total + switchPenalty;
+      if (total < out.totalCost) {
+        out.clip = clip;
+        out.entryFrame = f;
+        out.entryPhase = n <= 1 ? 0 : f / (n - 1);
+        out.totalCost = total;
+        out.poseCost = FRAME_COST_SCRATCH.pose;
+        out.trajectoryCost = FRAME_COST_SCRATCH.traj;
+        out.contactCost = FRAME_COST_SCRATCH.contact;
+        out.angVelCost = FRAME_COST_SCRATCH.angVel;
+      }
+    }
+  }
+
+  return out;
+}
+
+/** 便捷入口：直接对指定篮球动作的全部已注册候选切片运行零 GC Motion Matching 2.0 */
+export function selectMotionMatchedClipForAction(
+  action: BasketballAction,
+  query: MotionMatchingQuery,
+  out: MotionMatchingResult = SHARED_MOTION_MATCH_RESULT
+): MotionMatchingResult {
+  const candidates = getMocapBindingsForAction(action);
+  return selectMotionMatchedClip(candidates, query, out);
 }
 
 // 预分配复用缓冲供 proceduralAnimEngine.ts 热路径直接借用（零 GC）

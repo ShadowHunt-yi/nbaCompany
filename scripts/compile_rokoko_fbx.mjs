@@ -1,20 +1,21 @@
 #!/usr/bin/env node
 /**
- * Phase 1 离线动捕编译器：Rokoko_Free_Mocap_FBX_263 -> public/assets/mocap/rokoko_clips.json
+ * Phase 1 / M1 离线动捕编译器 v2：Rokoko_Free_Mocap_FBX_263 -> public/assets/mocap/rokoko_clips.json
  *
- * 审计加固版（v2）：
- * 1. 严格匹配 Three.js Euler('XYZ') 局部轴向：
- *    - pelvisRoll / shTiltRoll 使用正确右手符号 +atan2(line.y, |line.x|)；
- *    - shoulderX 采用时序解缠绕（Temporal Unwrap），彻底杜绝 +275° 单帧手臂瞬移；
- *    - shoulderY 在反旋上臂局部系中闭式求解 atan2(foreInArm.x, foreInArm.z)，彻底修正前臂外翻；
- *    - wristX / wristZ 在前臂局部系求解；
- *    - ankleX 采用正确跖屈/背屈符号 +asin(foot·shin) - 0.36；
- *    - peakJumpT 基于全局地板高度计算。
- * 2. 能量窗口切片器支持 uprightOnly 约束，避免撞击/失衡切片误选躺地尾段或起身段。
+ * v2 升级特性：
+ * 1. 严格匹配 Three.js Euler('XYZ') 局部轴向与解剖边界，零单帧肩部瞬移；
+ * 2. 支持单文件多窗口语义切片（Multi-Window Semantic Slicing）与去重叠追踪，
+ *    从长镜头（FightingIdle / ShadowBoxing / Tennis / Turns / StepForward / Juggling /
+ *    KnockOut / KnockedintoWall / Dive / Rise / Celebrations）深度榨取 40+ 条篮球可用切片；
+ * 3. 保留完整 v2 运动匹配与精细手部数据（严格向后兼容 v1）：
+ *    - rootVelQ1000: 每帧局部朝向系根速度 [vx, vy, vz] ×1000 (m/s)
+ *    - rootTrajMm:   每帧未来根位移轨迹 [dx200, dz200, dx400, dz400, dx600, dz600] (mm)
+ *    - fingerQ1000:  每帧 10 指独立弯曲度 [lThumb..lPinky, rThumb..rPinky] ∈ [0..1000]
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import * as THREE from 'three';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 
@@ -63,6 +64,19 @@ const POSE_KEYS = [
   'rAnkleX',
 ];
 
+const UPPER_KEYS_FOR_ENERGY = [
+  'spinePitch',
+  'spineYaw',
+  'chestPitch',
+  'chestYaw',
+  'lShoulderX',
+  'lShoulderZ',
+  'lElbowX',
+  'rShoulderX',
+  'rShoulderZ',
+  'rElbowX',
+];
+
 const ANATOMY_LIMITS = {
   pelvisX: [-0.45, 0.45],
   pelvisY: [-0.46, 0.32],
@@ -105,15 +119,29 @@ const ANATOMY_LIMITS = {
 const CONTACT_L_FOOT = 1 << 3;
 const CONTACT_R_FOOT = 1 << 4;
 
+const FINGER_SPECS = [
+  ['Left', 'Thumb', true],
+  ['Left', 'Index', false],
+  ['Left', 'Middle', false],
+  ['Left', 'Ring', false],
+  ['Left', 'Pinky', false],
+  ['Right', 'Thumb', true],
+  ['Right', 'Index', false],
+  ['Right', 'Middle', false],
+  ['Right', 'Ring', false],
+  ['Right', 'Pinky', false],
+];
+
 const CURATED_CLIPS = [
+  // ==================== 既有 15 条核心切片（100% 向后兼容） ====================
   {
     id: 'rk_idle_athletic',
     relPath: 'Rokoko Studio (Mocap)/IdlesMocapPack_noFACE/Regular_Light_mixamo.fbx',
     actionTag: 'idle',
     loop: true,
     defaultMask: 'full',
-    windowSec: 2.2,
-    preferPeak: false,
+    windowSec: 1.35,
+    selectorMode: 'loop-best',
     uprightOnly: true,
   },
   {
@@ -122,8 +150,8 @@ const CURATED_CLIPS = [
     actionTag: 'defense-slide',
     loop: true,
     defaultMask: 'additive-upper',
-    windowSec: 1.8,
-    preferPeak: false,
+    windowSec: 1.25,
+    selectorMode: 'loop-best',
     uprightOnly: true,
   },
   {
@@ -132,8 +160,9 @@ const CURATED_CLIPS = [
     actionTag: 'dribble-sizeup',
     loop: false,
     defaultMask: 'upper-only',
-    windowSec: 1.2,
-    preferPeak: true,
+    windowSec: 1.1,
+    selectorMode: 'peak-energy',
+    regionRange: [0.05, 0.45],
     uprightOnly: true,
   },
   {
@@ -142,8 +171,9 @@ const CURATED_CLIPS = [
     actionTag: 'dribble-spin',
     loop: false,
     defaultMask: 'upper-only',
-    windowSec: 1.4,
-    preferPeak: true,
+    windowSec: 1.2,
+    selectorMode: 'peak-energy',
+    regionRange: [0.05, 0.40],
     uprightOnly: true,
   },
   {
@@ -153,7 +183,7 @@ const CURATED_CLIPS = [
     loop: true,
     defaultMask: 'additive-upper',
     windowSec: 1.1,
-    preferPeak: false,
+    selectorMode: 'loop-best',
     uprightOnly: true,
   },
   {
@@ -163,7 +193,7 @@ const CURATED_CLIPS = [
     loop: true,
     defaultMask: 'additive-upper',
     windowSec: 1.1,
-    preferPeak: false,
+    selectorMode: 'loop-best',
     uprightOnly: true,
   },
   {
@@ -172,8 +202,8 @@ const CURATED_CLIPS = [
     actionTag: 'block-swat',
     loop: false,
     defaultMask: 'lower-only',
-    windowSec: 1.3,
-    preferPeak: true,
+    windowSec: 1.2,
+    selectorMode: 'peak-energy',
     uprightOnly: true,
   },
   {
@@ -182,8 +212,9 @@ const CURATED_CLIPS = [
     actionTag: 'contact-screen-hit',
     loop: false,
     defaultMask: 'full',
-    windowSec: 1.2,
-    preferPeak: true,
+    windowSec: 1.1,
+    selectorMode: 'peak-energy',
+    regionRange: [0.05, 0.52],
     uprightOnly: true,
   },
   {
@@ -192,8 +223,9 @@ const CURATED_CLIPS = [
     actionTag: 'contact-bump-def',
     loop: false,
     defaultMask: 'upper-only',
-    windowSec: 1.2,
-    preferPeak: true,
+    windowSec: 1.1,
+    selectorMode: 'peak-energy',
+    regionRange: [0.50, 0.95],
     uprightOnly: true,
   },
   {
@@ -202,9 +234,9 @@ const CURATED_CLIPS = [
     actionTag: 'stumble',
     loop: false,
     defaultMask: 'full',
-    windowSec: 1.3,
-    preferPeak: true,
-    preferDrop: true,
+    windowSec: 1.15,
+    selectorMode: 'drop-stumble',
+    uprightOnly: false,
   },
   {
     id: 'rk_pass_outlet',
@@ -212,8 +244,8 @@ const CURATED_CLIPS = [
     actionTag: 'pass-lob',
     loop: false,
     defaultMask: 'upper-only',
-    windowSec: 1.3,
-    preferPeak: true,
+    windowSec: 1.15,
+    selectorMode: 'peak-energy',
     uprightOnly: true,
   },
   {
@@ -222,8 +254,8 @@ const CURATED_CLIPS = [
     actionTag: 'pass-chest',
     loop: false,
     defaultMask: 'upper-only',
-    windowSec: 1.4,
-    preferPeak: true,
+    windowSec: 1.2,
+    selectorMode: 'peak-energy',
     uprightOnly: true,
   },
   {
@@ -232,8 +264,9 @@ const CURATED_CLIPS = [
     actionTag: 'defense-slide',
     loop: false,
     defaultMask: 'upper-only',
-    windowSec: 1.3,
-    preferPeak: true,
+    windowSec: 1.1,
+    selectorMode: 'peak-energy',
+    regionRange: [0.35, 0.72],
     uprightOnly: true,
   },
   {
@@ -242,8 +275,8 @@ const CURATED_CLIPS = [
     actionTag: 'celebrate',
     loop: false,
     defaultMask: 'full',
-    windowSec: 1.8,
-    preferPeak: true,
+    windowSec: 1.2,
+    selectorMode: 'peak-energy',
     uprightOnly: true,
   },
   {
@@ -252,8 +285,327 @@ const CURATED_CLIPS = [
     actionTag: 'celebrate',
     loop: false,
     defaultMask: 'full',
-    windowSec: 1.6,
-    preferPeak: true,
+    windowSec: 1.15,
+    selectorMode: 'peak-energy',
+    uprightOnly: true,
+  },
+
+  // ==================== M1 深度多窗口切片扩展（+29 条 -> 总计 44 条） ====================
+  // 1. FightingIdle 多阶段防守站姿与重心微调（3 个互不重叠窗口）
+  {
+    id: 'rk_def_stance_low',
+    relPath: 'Rokoko Studio (Mocap)/IdlesMocapPack_noFACE/FightingIdle_mixamo.fbx',
+    actionTag: 'defense-slide',
+    loop: true,
+    defaultMask: 'additive-upper',
+    windowSec: 1.15,
+    selectorMode: 'loop-best',
+    regionRange: [0.05, 0.34],
+    uprightOnly: true,
+  },
+  {
+    id: 'rk_def_stance_shift',
+    relPath: 'Rokoko Studio (Mocap)/IdlesMocapPack_noFACE/FightingIdle_mixamo.fbx',
+    actionTag: 'defense-slide',
+    loop: true,
+    defaultMask: 'additive-upper',
+    windowSec: 1.15,
+    selectorMode: 'loop-best',
+    regionRange: [0.36, 0.66],
+    uprightOnly: true,
+  },
+  {
+    id: 'rk_def_stance_post',
+    relPath: 'Rokoko Studio (Mocap)/IdlesMocapPack_noFACE/FightingIdle_mixamo.fbx',
+    actionTag: 'post-defend',
+    loop: true,
+    defaultMask: 'additive-upper',
+    windowSec: 1.1,
+    selectorMode: 'loop-best',
+    regionRange: [0.68, 0.95],
+    uprightOnly: true,
+  },
+
+  // 2. ShadowBoxing 侧移防守滑步、举手封盖干扰与扑防反应（3 个互不重叠窗口）
+  {
+    id: 'rk_def_shuffle_lat',
+    relPath: 'Rokoko Studio (Mocap)/Sports/ShadowBoxing_mixamo.fbx',
+    actionTag: 'defense-slide',
+    loop: false,
+    defaultMask: 'upper-only',
+    windowSec: 1.0,
+    selectorMode: 'lateral-burst',
+    regionRange: [0.05, 0.38],
+    uprightOnly: true,
+  },
+  {
+    id: 'rk_def_contest_hand',
+    relPath: 'Rokoko Studio (Mocap)/Sports/ShadowBoxing_mixamo.fbx',
+    actionTag: 'block-load',
+    loop: false,
+    defaultMask: 'additive-upper',
+    windowSec: 0.95,
+    selectorMode: 'upper-active',
+    regionRange: [0.40, 0.72],
+    uprightOnly: true,
+  },
+  {
+    id: 'rk_def_closeout_react',
+    relPath: 'Rokoko Studio (Mocap)/Sports/ShadowBoxing_mixamo.fbx',
+    actionTag: 'defense-slide',
+    loop: false,
+    defaultMask: 'upper-only',
+    windowSec: 0.95,
+    selectorMode: 'peak-energy',
+    regionRange: [0.74, 0.96],
+    uprightOnly: true,
+  },
+
+  // 3. Tennis / Turns / StepForward 多窗口步法（6 条）
+  {
+    id: 'rk_tennis_stepback',
+    relPath: 'Rokoko Studio (Mocap)/Sports/Tennis_mixamo.fbx',
+    actionTag: 'dribble-stepback-escape',
+    loop: false,
+    defaultMask: 'upper-only',
+    windowSec: 1.0,
+    selectorMode: 'lateral-burst',
+    regionRange: [0.05, 0.34],
+    uprightOnly: true,
+  },
+  {
+    id: 'rk_tennis_closeout',
+    relPath: 'Rokoko Studio (Mocap)/Sports/Tennis_mixamo.fbx',
+    actionTag: 'defense-slide',
+    loop: false,
+    defaultMask: 'upper-only',
+    windowSec: 1.0,
+    selectorMode: 'lateral-burst',
+    regionRange: [0.73, 0.96],
+    uprightOnly: true,
+  },
+  {
+    id: 'rk_turn_sharp_cut',
+    relPath: 'Rokoko Studio (Mocap)/IdlesMocapPack_noFACE/Turns_mixamo.fbx',
+    actionTag: 'dribble-crossover',
+    loop: false,
+    defaultMask: 'upper-only',
+    windowSec: 1.0,
+    selectorMode: 'yaw-turn',
+    regionRange: [0.42, 0.69],
+    uprightOnly: true,
+  },
+  {
+    id: 'rk_turn_post_seal',
+    relPath: 'Rokoko Studio (Mocap)/IdlesMocapPack_noFACE/Turns_mixamo.fbx',
+    actionTag: 'post-backdown',
+    loop: false,
+    defaultMask: 'additive-upper',
+    windowSec: 1.0,
+    selectorMode: 'yaw-turn',
+    regionRange: [0.71, 0.96],
+    uprightOnly: true,
+  },
+  {
+    id: 'rk_step_first_burst',
+    relPath: 'Rokoko Studio (Mocap)/IdlesMocapPack_noFACE/StepForward_mixamo.fbx',
+    actionTag: 'dribble-hesi',
+    loop: false,
+    defaultMask: 'upper-only',
+    windowSec: 0.95,
+    selectorMode: 'lateral-burst',
+    uprightOnly: true,
+  },
+  {
+    id: 'rk_step_screen_plant',
+    relPath: 'Rokoko Studio (Mocap)/IdlesMocapPack_noFACE/StepForward_mixamo.fbx',
+    actionTag: 'screen-set',
+    loop: false,
+    defaultMask: 'additive-upper',
+    windowSec: 0.95,
+    selectorMode: 'upper-active',
+    uprightOnly: true,
+  },
+
+  // 4. 地板球飞扑与起身恢复（Dive + Rise_01/04/05）
+  {
+    id: 'rk_loose_dive_reach',
+    relPath: 'Rokoko Studio Legacy Mocap (older)/Movement/Dive_HUMANIK_TF1.fbx',
+    actionTag: 'stumble',
+    loop: false,
+    defaultMask: 'full',
+    windowSec: 1.05,
+    selectorMode: 'drop-stumble',
+    uprightOnly: false,
+  },
+  {
+    id: 'rk_rise_recover_01',
+    relPath: 'Rokoko Studio (Mocap)/IdlesMocapPack_noFACE/Rise_01_mixamo.fbx',
+    actionTag: 'stumble',
+    loop: false,
+    defaultMask: 'full',
+    windowSec: 1.05,
+    selectorMode: 'low-recovery',
+    uprightOnly: false,
+  },
+  {
+    id: 'rk_rise_recover_02',
+    relPath: 'Rokoko Studio (Mocap)/IdlesMocapPack_noFACE/Rise_04_Smooth_mixamo.fbx',
+    actionTag: 'block-land',
+    loop: false,
+    defaultMask: 'additive-upper',
+    windowSec: 1.0,
+    selectorMode: 'low-recovery',
+    uprightOnly: false,
+  },
+  {
+    id: 'rk_rise_recover_03',
+    relPath: 'Rokoko Studio (Mocap)/IdlesMocapPack_noFACE/Rise_05_Smooth2_mixamo.fbx',
+    actionTag: 'idle',
+    loop: false,
+    defaultMask: 'full',
+    windowSec: 1.0,
+    selectorMode: 'low-recovery',
+    uprightOnly: false,
+  },
+
+  // 5. 高强度身体对抗、背打发力、撞掩护与卡位顶人（KnockOut / KnockedintoWall）
+  {
+    id: 'rk_post_power_bump',
+    relPath: 'Rokoko Studio (Mocap)/Combat/KnockOut_Winner_mixamo.fbx',
+    actionTag: 'post-backdown',
+    loop: false,
+    defaultMask: 'additive-upper',
+    windowSec: 0.95,
+    selectorMode: 'peak-energy',
+    uprightOnly: true,
+  },
+  {
+    id: 'rk_contact_heavy_absorb',
+    relPath: 'Rokoko Studio (Mocap)/Combat/KnockOut_Loser_mixamo.fbx',
+    actionTag: 'contact-screen-hit',
+    loop: false,
+    defaultMask: 'full',
+    windowSec: 0.95,
+    selectorMode: 'peak-energy',
+    uprightOnly: true,
+  },
+  {
+    id: 'rk_wall_hit_recoil',
+    relPath: 'Rokoko Studio Legacy Mocap (older)/Movement/KnockedintoWall01_HUMANIK_TF1.fbx',
+    actionTag: 'contact-bump-off',
+    loop: false,
+    defaultMask: 'additive-upper',
+    windowSec: 0.95,
+    selectorMode: 'upper-active',
+    regionRange: [0.54, 0.95],
+    uprightOnly: true,
+  },
+  {
+    id: 'rk_wall_brace_boxout',
+    relPath: 'Rokoko Studio Legacy Mocap (older)/Movement/KnockedintoWall02_HUMANIK_TF1.fbx',
+    actionTag: 'rebound-boxout',
+    loop: false,
+    defaultMask: 'additive-upper',
+    windowSec: 1.0,
+    selectorMode: 'upper-active',
+    regionRange: [0.05, 0.48],
+    uprightOnly: true,
+  },
+
+  // 6. Juggling 双手快拨补篮 / 篮板连点护球（2 个互不重叠窗口）
+  {
+    id: 'rk_rebound_tip_juggle',
+    relPath: 'Rokoko Studio (Mocap)/RokokoTVContest_MocapAssets/Circus/Mixamo/Juggling_mixamo.fbx',
+    actionTag: 'rebound-snatch',
+    loop: false,
+    defaultMask: 'upper-only',
+    windowSec: 1.0,
+    selectorMode: 'upper-active',
+    regionRange: [0.08, 0.48],
+    uprightOnly: true,
+  },
+  {
+    id: 'rk_rebound_chin_fast',
+    relPath: 'Rokoko Studio (Mocap)/RokokoTVContest_MocapAssets/Circus/Mixamo/Juggling_mixamo.fbx',
+    actionTag: 'rebound-chin',
+    loop: false,
+    defaultMask: 'additive-upper',
+    windowSec: 0.95,
+    selectorMode: 'upper-active',
+    regionRange: [0.52, 0.92],
+    uprightOnly: true,
+  },
+
+  // 7. 庆祝、犯规摊手/鼓掌反应、无球观察与指挥战术（7 条）
+  {
+    id: 'rk_celebrate_fistpump',
+    relPath: 'Rokoko Studio (Mocap)/RokokoTVContest_MocapAssets/ClassicTV_Shots/Mixamo/FistPumps_mixamo.fbx',
+    actionTag: 'celebrate',
+    loop: false,
+    defaultMask: 'full',
+    windowSec: 1.1,
+    selectorMode: 'upper-active',
+    uprightOnly: true,
+  },
+  {
+    id: 'rk_celebrate_shimmy',
+    relPath: 'Rokoko Studio (Mocap)/RokokoTVContest_MocapAssets/ClassicTV_Shots/Mixamo/ShoulderShimmy_mixamo.fbx',
+    actionTag: 'celebrate',
+    loop: false,
+    defaultMask: 'full',
+    windowSec: 1.1,
+    selectorMode: 'upper-active',
+    uprightOnly: true,
+  },
+  {
+    id: 'rk_celebrate_fan_roar',
+    relPath: 'Rokoko Studio Legacy Mocap (older)/Sports/SportsFan_Celebrating_HUMANIK_769.fbx',
+    actionTag: 'celebrate',
+    loop: false,
+    defaultMask: 'full',
+    windowSec: 1.1,
+    selectorMode: 'peak-energy',
+    uprightOnly: true,
+  },
+  {
+    id: 'rk_foul_shrug',
+    relPath: 'Rokoko Studio (Mocap)/RokokoTVContest_MocapAssets/ClassicTV_Shots/Mixamo/Shrugging_mixamo.fbx',
+    actionTag: 'foul-call',
+    loop: false,
+    defaultMask: 'full',
+    windowSec: 1.05,
+    selectorMode: 'upper-active',
+    uprightOnly: true,
+  },
+  {
+    id: 'rk_foul_clap_react',
+    relPath: 'Rokoko Studio (Mocap)/RokokoTVContest_MocapAssets/ClassicTV_Shots/Mixamo/Clap_SarcasticClap_mixamo.fbx',
+    actionTag: 'foul-call',
+    loop: false,
+    defaultMask: 'full',
+    windowSec: 1.05,
+    selectorMode: 'upper-active',
+    uprightOnly: true,
+  },
+  {
+    id: 'rk_idle_court_scan',
+    relPath: 'Rokoko Studio Legacy Mocap (older)/Movement/Idle_LookingAround_HUMANIK_769.fbx',
+    actionTag: 'idle',
+    loop: true,
+    defaultMask: 'full',
+    windowSec: 1.2,
+    selectorMode: 'loop-best',
+    uprightOnly: true,
+  },
+  {
+    id: 'rk_screen_point_call',
+    relPath: 'Rokoko Studio Legacy Mocap (older)/Movement/Idle_Pointing_HUMANIK_769.fbx',
+    actionTag: 'screen-set',
+    loop: false,
+    defaultMask: 'upper-only',
+    windowSec: 1.0,
+    selectorMode: 'upper-active',
     uprightOnly: true,
   },
 ];
@@ -285,6 +637,18 @@ function resolveStandardJoints(boneMap) {
     }
     return null;
   };
+
+  const fingers = FINGER_SPECS.map(([side, finger, isThumb]) => ({
+    side,
+    finger,
+    isThumb,
+    hand: pick(`mixamorig${side}Hand`, `Character1_${side}Hand`, `${side}Hand`),
+    b1: pick(`mixamorig${side}Hand${finger}1`, `Character1_${side}Hand${finger}1`, `${side}Hand${finger}1`),
+    b2: pick(`mixamorig${side}Hand${finger}2`, `Character1_${side}Hand${finger}2`, `${side}Hand${finger}2`),
+    b3: pick(`mixamorig${side}Hand${finger}3`, `Character1_${side}Hand${finger}3`, `${side}Hand${finger}3`),
+    b4: pick(`mixamorig${side}Hand${finger}4`, `Character1_${side}Hand${finger}4`, `${side}Hand${finger}4`),
+  }));
+
   return {
     hips: pick('mixamorigHips', 'Character1_Hips', 'Hips'),
     spine: pick('mixamorigSpine', 'Character1_Spine', 'Spine'),
@@ -310,14 +674,69 @@ function resolveStandardJoints(boneMap) {
     rLeg: pick('mixamorigRightLeg', 'Character1_RightLeg', 'RightLeg'),
     rFoot: pick('mixamorigRightFoot', 'Character1_RightFoot', 'RightFoot'),
     rToe: pick('mixamorigRightToeBase', 'Character1_RightToeBase', 'RightToeBase'),
+    fingers,
   };
 }
 
-/** 时序解缠绕肩部俯仰角（未截断周期分支 + 越界惩罚评分，绝不锁死在限位墙，同时根治侧平举万向节翻转） */
+/** 从 Mixamo / HumanIK 手指骨骼链闭式计算 10 指独立弯曲度 ∈ [0..1000]（步长 5 利于压缩） */
+const _fA = new THREE.Vector3();
+const _fB = new THREE.Vector3();
+const _fC = new THREE.Vector3();
+const _fD = new THREE.Vector3();
+const _fE = new THREE.Vector3();
+const _s0 = new THREE.Vector3();
+const _s1 = new THREE.Vector3();
+const _s2 = new THREE.Vector3();
+const _s3 = new THREE.Vector3();
+
+function extractFingerCurlsQ1000(fingerJoints) {
+  const out = new Array(10);
+  for (let i = 0; i < 10; i++) {
+    const fj = fingerJoints[i];
+    if (!fj || !fj.hand || !fj.b1 || !fj.b2 || !fj.b3) {
+      out[i] = fj?.isThumb ? 280 : 220;
+      continue;
+    }
+    fj.hand.getWorldPosition(_fA);
+    fj.b1.getWorldPosition(_fB);
+    fj.b2.getWorldPosition(_fC);
+    fj.b3.getWorldPosition(_fD);
+
+    _s0.subVectors(_fB, _fA);
+    _s1.subVectors(_fC, _fB);
+    _s2.subVectors(_fD, _fC);
+    if (_s0.lengthSq() < 1e-8 || _s1.lengthSq() < 1e-8 || _s2.lengthSq() < 1e-8) {
+      out[i] = fj.isThumb ? 280 : 220;
+      continue;
+    }
+    _s0.normalize();
+    _s1.normalize();
+    _s2.normalize();
+
+    const a0 = Math.acos(clamp(_s0.dot(_s1), -1, 1));
+    const a1 = Math.acos(clamp(_s1.dot(_s2), -1, 1));
+    let a2 = 0;
+    if (fj.b4) {
+      fj.b4.getWorldPosition(_fE);
+      _s3.subVectors(_fE, _fD);
+      if (_s3.lengthSq() > 1e-8) {
+        _s3.normalize();
+        a2 = Math.acos(clamp(_s2.dot(_s3), -1, 1));
+      }
+    }
+    const rawCurl = fj.isThumb
+      ? (a1 * 0.78 + a2 * 0.25 + Math.max(0, a0 - 0.42) * 0.42) / 1.15
+      : (a1 * 0.68 + a2 * 0.24 + Math.max(0, a0 - 0.14) * 0.45) / 1.45;
+    const clamped = Number.isFinite(rawCurl) ? clamp(rawCurl, 0, 1) : 0.22;
+    out[i] = Math.round(clamped * 200) * 5;
+  }
+  return out;
+}
+
+/** 时序解缠绕肩部俯仰角 */
 function unwrapShoulderX(rawAngle, horizYZ, prevAngle, lo, hi) {
   const rawCands = [rawAngle - Math.PI * 2, rawAngle, rawAngle + Math.PI * 2];
   if (prevAngle === null || prevAngle === undefined) {
-    // 起始帧处于 T-Pose 侧平举奇异区（horizYZ 极小）时默认垂臂 0，避免噪声初值偏置
     if (horizYZ < 0.14) return 0;
     if (rawAngle > 1.35 && rawAngle - Math.PI * 2 >= lo - 0.35) {
       return clamp(rawAngle - Math.PI * 2, lo, hi);
@@ -337,17 +756,21 @@ function unwrapShoulderX(rawAngle, horizYZ, prevAngle, lo, hi) {
   const target = clamp(best, lo, hi);
   const conf = clamp((horizYZ - 0.06) / 0.22, 0, 1);
   const blended = prevAngle + (target - prevAngle) * conf;
-  const maxStep = 0.62;
+  const maxStep = 0.56;
   return clamp(prevAngle + clamp(blended - prevAngle, -maxStep, maxStep), lo, hi);
 }
 
 /**
- * 将角色 3D 世界坐标（Y-up，单位米）闭式反求为 36 通道 RigPose（100% 校验 Three.js Euler('XYZ') 符号）
+ * 将角色 3D 世界坐标（Y-up，单位米）闭式反求为 36 通道 RigPose + 局部朝向基底
  */
 function solveRigPoseFromWorldJoints(w, standHipHeight, state) {
   const hipR2L = new THREE.Vector3().subVectors(w.lUpLeg, w.rUpLeg);
   const shR2L = new THREE.Vector3().subVectors(w.lArm, w.rArm);
-  const anatLeftXZ = new THREE.Vector3(hipR2L.x * 0.65 + shR2L.x * 0.35, 0, hipR2L.z * 0.65 + shR2L.z * 0.35);
+  const anatLeftXZ = new THREE.Vector3(
+    hipR2L.x * 0.65 + shR2L.x * 0.35,
+    0,
+    hipR2L.z * 0.65 + shR2L.z * 0.35
+  );
   if (anatLeftXZ.lengthSq() < 1e-6) {
     anatLeftXZ.set(Math.cos(state.heading), 0, Math.sin(state.heading));
   } else {
@@ -390,7 +813,6 @@ function solveRigPoseFromWorldJoints(w, standHipHeight, state) {
   const floorY = Math.min(w.lFoot.y, w.rFoot.y, w.lToe.y, w.rToe.y);
   const hipHeight = w.hips.y - floorY;
 
-  // 2. 骨盆与双段脊柱（修正 pelvisRoll & shTiltRoll 右手正符号！）
   const lowSpineVec = new THREE.Vector3().subVectors(lp.spine, lp.hips).normalize();
   const upSpineVec = new THREE.Vector3().subVectors(lp.chest, lp.spine).normalize();
   const fullSpineVec = new THREE.Vector3().subVectors(lp.chest, lp.hips).normalize();
@@ -399,7 +821,6 @@ function solveRigPoseFromWorldJoints(w, standHipHeight, state) {
   const shLine = new THREE.Vector3().subVectors(lp.rArm, lp.lArm);
 
   const pelvisPitch = Math.atan2(lowSpineVec.z, Math.max(0.15, lowSpineVec.y)) * 0.35;
-  // Rz(roll) * (+1, 0, 0) = (cos, +sin, 0) => 正号！
   const pelvisRoll = Math.atan2(hipLine.y, Math.max(0.08, Math.abs(hipLine.x))) * 0.55;
   const pelvisYaw = -Math.atan2(hipLine.z, Math.max(0.08, hipLine.x)) * 0.5;
 
@@ -416,19 +837,16 @@ function solveRigPoseFromWorldJoints(w, standHipHeight, state) {
   const chestYaw = shTwistYaw * 0.55;
   const chestRoll = (shTiltRoll - totalSpineRoll) * 0.45;
 
-  // 3. 颈部与头部（headYaw 由肩转平滑传导，避免把耳倾 Roll 错当 Yaw）
   const headVec = new THREE.Vector3().subVectors(lp.head, lp.neck).normalize();
   const headPitch = Math.atan2(headVec.z, Math.max(0.15, headVec.y)) - totalSpinePitch * 0.65;
   const neckYaw = shTwistYaw * 0.2;
   const headYaw = clamp(shTwistYaw * 0.15, -0.35, 0.35);
 
-  // 4. 锁骨耸肩
   const lClavVec = new THREE.Vector3().subVectors(lp.lArm, lp.lShoulder).normalize();
   const rClavVec = new THREE.Vector3().subVectors(lp.rArm, lp.rShoulder).normalize();
   const lClavicleZ = -Math.asin(clamp(lClavVec.y, -0.5, 0.5)) * 0.55;
   const rClavicleZ = Math.asin(clamp(rClavVec.y, -0.5, 0.5)) * 0.55;
 
-  // 5. 左右臂：严格匹配 Three.js Euler('XYZ') = Rx(sx)*Ry(sy)*Rz(sz)
   const chestInvQ = new THREE.Quaternion()
     .setFromEuler(
       new THREE.Euler(
@@ -452,7 +870,6 @@ function solveRigPoseFromWorldJoints(w, standHipHeight, state) {
     const bend = Math.acos(clamp(upper.dot(fore), -1, 1));
     const elbowX = -bend;
 
-    // 在反旋上臂局部系 inv(Rx(sx)*Rz(sz)) 中闭式求 shoulderY：Ry(+sy)*(0,0,1)=(+sin(sy),0,+cos(sy))
     const armNoYawInvQ = new THREE.Quaternion()
       .setFromEuler(new THREE.Euler(shoulderX, 0, shoulderZ, 'XYZ'))
       .invert();
@@ -461,7 +878,6 @@ function solveRigPoseFromWorldJoints(w, standHipHeight, state) {
     const rawShY = Math.atan2(foreInArm.x, Math.max(0.08, foreInArm.z));
     const shoulderY = clamp(rawShY * bendWeight, -1.25, 1.25);
 
-    // 在前臂局部系 inv(Rx(sx)*Ry(sy)*Rz(sz)*Rx(ex)) 中求解腕部压腕/偏转！
     let wristX = 0;
     let wristZ = 0;
     if (handMidPos) {
@@ -487,7 +903,6 @@ function solveRigPoseFromWorldJoints(w, standHipHeight, state) {
   state.lShX = lArmAngles.shoulderX;
   state.rShX = rArmAngles.shoulderX;
 
-  // 6. 左右腿（修正 ankleX 跖屈/背屈符号：+asin(foot·shin) - 0.36）
   const pelvisInvQ = new THREE.Quaternion()
     .setFromEuler(new THREE.Euler(pelvisPitch, pelvisYaw, pelvisRoll, 'XYZ'))
     .invert();
@@ -500,7 +915,6 @@ function solveRigPoseFromWorldJoints(w, standHipHeight, state) {
     const hipX = -Math.atan2(thigh.z, Math.max(0.12, -thigh.y));
     const hipZ = Math.atan2(thigh.x, Math.max(0.12, Math.hypot(thigh.z, -thigh.y)));
     const kneeX = Math.acos(clamp(thigh.dot(shin), -1, 1));
-    // 站平 foot·shin ≈ +0.36；跖屈(+ankleX) foot 转向 shin 方向增大点积！
     const ankleX = clamp(Math.asin(clamp(foot.dot(shin), -0.9, 0.9)) - 0.36, -0.85, 0.95);
     return { hipX, hipZ, kneeX, ankleX };
   };
@@ -553,12 +967,17 @@ function solveRigPoseFromWorldJoints(w, standHipHeight, state) {
     rawPose[key] = Number.isFinite(v) ? clamp(v, lo, hi) : 0;
   }
 
-  state.heading = Math.atan2(anatLeftXZ.z, anatLeftXZ.x);
+  const heading = Math.atan2(anatLeftXZ.z, anatLeftXZ.x);
+  state.heading = heading;
   return {
     pose: rawPose,
+    fingersQ1000: w.fingersQ1000,
     lFootPos: w.lFoot.clone(),
     rFootPos: w.rFoot.clone(),
     hipsPos: w.hips.clone(),
+    anatRightXZ,
+    fwdXZ,
+    heading,
     floorY,
   };
 }
@@ -572,18 +991,52 @@ function poseDistanceSq(a, b) {
   return sum;
 }
 
-function selectWindow(samples, windowFrames, spec) {
+function upperPoseDistanceSq(a, b) {
+  let sum = 0;
+  for (const k of UPPER_KEYS_FOR_ENERGY) {
+    const d = a[k] - b[k];
+    sum += d * d;
+  }
+  return sum;
+}
+
+function wrapAngleDelta(a, b) {
+  let d = a - b;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
+function selectWindow(samples, windowFrames, spec, usedWindows) {
   const n = samples.length;
   if (n <= windowFrames) return { start: 0, end: n - 1 };
 
   const energy = new Float64Array(n);
+  const upperEnergy = new Float64Array(n);
+  const latSpeed = new Float64Array(n);
+  const yawRate = new Float64Array(n);
+
   for (let i = 1; i < n; i++) {
     energy[i] = poseDistanceSq(samples[i].pose, samples[i - 1].pose);
+    upperEnergy[i] = upperPoseDistanceSq(samples[i].pose, samples[i - 1].pose);
+    const dWorld = new THREE.Vector3().subVectors(samples[i].hipsPos, samples[i - 1].hipsPos);
+    latSpeed[i] = Math.abs(dWorld.dot(samples[i].anatRightXZ)) * TARGET_FPS;
+    yawRate[i] = Math.abs(wrapAngleDelta(samples[i].heading, samples[i - 1].heading)) * TARGET_FPS;
   }
 
-  const margin = Math.min(Math.floor(n * 0.06), Math.max(0, Math.floor((n - windowFrames) * 0.25)));
-  const loStart = margin;
-  const hiStart = Math.max(loStart, n - windowFrames - margin);
+  const defaultMargin = Math.min(Math.floor(n * 0.05), Math.max(0, Math.floor((n - windowFrames) * 0.2)));
+  let loStart = defaultMargin;
+  let hiStart = Math.max(loStart, n - windowFrames - defaultMargin);
+
+  if (spec.regionRange) {
+    const [rMin, rMax] = spec.regionRange;
+    const regLo = Math.floor(n * rMin);
+    const regHi = Math.floor(n * rMax) - windowFrames;
+    if (regHi > regLo) {
+      loStart = clamp(regLo, 0, Math.max(0, n - windowFrames));
+      hiStart = clamp(regHi, loStart, Math.max(loStart, n - windowFrames));
+    }
+  }
 
   const isWindowUpright = (s) => {
     let lowCount = 0;
@@ -593,7 +1046,20 @@ function selectWindow(samples, windowFrames, spec) {
     return lowCount <= Math.floor(windowFrames * 0.25);
   };
 
-  if (spec.loop) {
+  const overlapPenalty = (s) => {
+    if (!usedWindows || usedWindows.length === 0) return 0;
+    const e = s + windowFrames - 1;
+    let maxOv = 0;
+    for (const u of usedWindows) {
+      const ov = Math.max(0, Math.min(e, u.end) - Math.max(s, u.start) + 1);
+      maxOv = Math.max(maxOv, ov / windowFrames);
+    }
+    return maxOv;
+  };
+
+  const mode = spec.selectorMode || (spec.loop ? 'loop-best' : spec.preferDrop ? 'drop-stumble' : 'peak-energy');
+
+  if (mode === 'loop-best') {
     let bestStart = loStart;
     let bestScore = Number.POSITIVE_INFINITY;
     for (let s = loStart; s <= hiStart; s++) {
@@ -601,9 +1067,10 @@ function selectWindow(samples, windowFrames, spec) {
       let winE = 0;
       for (let k = s; k < s + windowFrames; k++) winE += energy[k];
       const avgE = winE / windowFrames;
-      const deadPenalty = avgE < 0.002 ? 4.0 : 0;
+      const deadPenalty = avgE < 0.0018 ? 4.0 : 0;
       const seamDist = poseDistanceSq(samples[s].pose, samples[s + windowFrames - 1].pose);
-      const score = seamDist + deadPenalty;
+      const ovPen = overlapPenalty(s) * 12.0;
+      const score = seamDist + deadPenalty + ovPen;
       if (score < bestScore) {
         bestScore = score;
         bestStart = s;
@@ -612,8 +1079,7 @@ function selectWindow(samples, windowFrames, spec) {
     return { start: bestStart, end: bestStart + windowFrames - 1 };
   }
 
-  if (spec.preferDrop) {
-    // 失衡跌倒切片：优先找起始直立、随后重心骤降（pelvisY 从高到低）的真实失衡窗口
+  if (mode === 'drop-stumble') {
     let bestStart = loStart;
     let bestScore = -1e9;
     for (let s = loStart; s <= hiStart; s++) {
@@ -622,7 +1088,11 @@ function selectWindow(samples, windowFrames, spec) {
       const drop = startPel - endPel;
       let winE = 0;
       for (let k = s; k < s + windowFrames; k++) winE += energy[k];
-      const score = drop * 6.0 + Math.min(2.0, winE / windowFrames * 40) - (startPel < -0.22 ? 5.0 : 0);
+      const score =
+        drop * 6.0 +
+        Math.min(2.0, (winE / windowFrames) * 40) -
+        (startPel < -0.22 ? 5.0 : 0) -
+        overlapPenalty(s) * 8.0;
       if (score > bestScore) {
         bestScore = score;
         bestStart = s;
@@ -631,28 +1101,117 @@ function selectWindow(samples, windowFrames, spec) {
     return { start: bestStart, end: bestStart + windowFrames - 1 };
   }
 
-  if (spec.preferPeak) {
+  if (mode === 'low-recovery') {
     let bestStart = loStart;
-    let bestVal = -1;
-    for (let i = loStart + 2; i < n - margin - 2; i++) {
-      const candStart = clamp(i - Math.floor(windowFrames * 0.35), loStart, hiStart);
-      if (spec.uprightOnly && !isWindowUpright(candStart)) continue;
-      const smoothE =
-        (energy[i - 2] + energy[i - 1] + energy[i] + energy[i + 1] + energy[i + 2]) / 5;
-      if (smoothE > bestVal) {
-        bestVal = smoothE;
-        bestStart = candStart;
+    let bestScore = -1e9;
+    for (let s = loStart; s <= hiStart; s++) {
+      const startPel = samples[s].pose.pelvisY;
+      const endPel = samples[s + windowFrames - 1].pose.pelvisY;
+      const rise = endPel - startPel;
+      let winE = 0;
+      for (let k = s; k < s + windowFrames; k++) winE += energy[k];
+      const score =
+        rise * 7.5 +
+        Math.min(1.5, (winE / windowFrames) * 25) -
+        (endPel < -0.18 ? 4.0 : 0) -
+        overlapPenalty(s) * 8.0;
+      if (score > bestScore) {
+        bestScore = score;
+        bestStart = s;
       }
     }
     return { start: bestStart, end: bestStart + windowFrames - 1 };
   }
 
-  const mid = Math.floor((loStart + hiStart) * 0.5);
-  return { start: mid, end: mid + windowFrames - 1 };
+  if (mode === 'lateral-burst') {
+    let bestStart = loStart;
+    let bestScore = -1e9;
+    for (let s = loStart; s <= hiStart; s++) {
+      if (spec.uprightOnly && !isWindowUpright(s)) continue;
+      let latSum = 0;
+      let eSum = 0;
+      for (let k = s; k < s + windowFrames; k++) {
+        latSum += latSpeed[k];
+        eSum += energy[k];
+      }
+      const score =
+        (latSum / windowFrames) * 2.5 +
+        Math.min(1.8, (eSum / windowFrames) * 35) -
+        overlapPenalty(s) * 10.0;
+      if (score > bestScore) {
+        bestScore = score;
+        bestStart = s;
+      }
+    }
+    return { start: bestStart, end: bestStart + windowFrames - 1 };
+  }
+
+  if (mode === 'yaw-turn') {
+    let bestStart = loStart;
+    let bestScore = -1e9;
+    for (let s = loStart; s <= hiStart; s++) {
+      if (spec.uprightOnly && !isWindowUpright(s)) continue;
+      let ySum = 0;
+      let eSum = 0;
+      for (let k = s; k < s + windowFrames; k++) {
+        ySum += yawRate[k];
+        eSum += energy[k];
+      }
+      const score =
+        (ySum / windowFrames) * 2.0 +
+        Math.min(1.6, (eSum / windowFrames) * 30) -
+        overlapPenalty(s) * 10.0;
+      if (score > bestScore) {
+        bestScore = score;
+        bestStart = s;
+      }
+    }
+    return { start: bestStart, end: bestStart + windowFrames - 1 };
+  }
+
+  if (mode === 'upper-active') {
+    let bestStart = loStart;
+    let bestScore = -1e9;
+    for (let s = loStart; s <= hiStart; s++) {
+      if (spec.uprightOnly && !isWindowUpright(s)) continue;
+      let uSum = 0;
+      for (let k = s; k < s + windowFrames; k++) uSum += upperEnergy[k];
+      const score = (uSum / windowFrames) * 60.0 - overlapPenalty(s) * 10.0;
+      if (score > bestScore) {
+        bestScore = score;
+        bestStart = s;
+      }
+    }
+    return { start: bestStart, end: bestStart + windowFrames - 1 };
+  }
+
+  // peak-energy (default)
+  let bestStart = loStart;
+  let bestVal = -1e9;
+  const searchLo = Math.max(2, loStart);
+  const searchHi = Math.min(n - 3, hiStart + windowFrames);
+  for (let i = searchLo; i < searchHi; i++) {
+    const candStart = clamp(i - Math.floor(windowFrames * 0.35), loStart, hiStart);
+    if (spec.uprightOnly && !isWindowUpright(candStart)) continue;
+    const smoothE =
+      (energy[i - 2] + energy[i - 1] + energy[i] + energy[i + 1] + energy[i + 2]) / 5;
+    const score = smoothE - overlapPenalty(candStart) * 5.0;
+    if (score > bestVal) {
+      bestVal = score;
+      bestStart = candStart;
+    }
+  }
+  return { start: bestStart, end: bestStart + windowFrames - 1 };
 }
 
-function compileOneClip(spec, sourceDir, humanIkTemplatePath) {
-  const absPath = path.join(sourceDir, spec.relPath);
+/** 解析并采样单个 FBX 文件（缓存复用，避免多窗口重复解析同一 FBX） */
+const sampledTakeCache = new Map();
+
+function loadAndSampleTake(relPath, sourceDir, humanIkTemplatePath) {
+  if (sampledTakeCache.has(relPath)) {
+    return sampledTakeCache.get(relPath);
+  }
+  const absPath = path.join(sourceDir, relPath);
   if (!fs.existsSync(absPath)) {
     throw new Error(`Missing Rokoko FBX file: ${absPath}`);
   }
@@ -660,7 +1219,7 @@ function compileOneClip(spec, sourceDir, humanIkTemplatePath) {
   const group = loadFbxGroup(absPath);
   const clip = group.animations?.[0];
   if (!clip || clip.duration <= 0.1) {
-    throw new Error(`No valid animation clip in ${spec.relPath}`);
+    throw new Error(`No valid animation clip in ${relPath}`);
   }
 
   let evalRoot = group;
@@ -677,7 +1236,7 @@ function compileOneClip(spec, sourceDir, humanIkTemplatePath) {
   const action = mixer.clipAction(clip);
   action.play();
 
-  const maxSampleSec = Math.min(clip.duration, 30.0);
+  const maxSampleSec = Math.min(clip.duration, 45.0);
   const totalFrames = Math.max(8, Math.floor(maxSampleSec * TARGET_FPS));
 
   const rawJointFrames = [];
@@ -720,6 +1279,7 @@ function compileOneClip(spec, sourceDir, humanIkTemplatePath) {
     const rLeg = wp(joints.rLeg, rUpLeg.clone().add(new THREE.Vector3(0, -0.42, 0)));
     const rFoot = wp(joints.rFoot, rLeg.clone().add(new THREE.Vector3(0, -0.42, 0)));
     const rToe = wp(joints.rToe, rFoot.clone().add(new THREE.Vector3(0, -0.05, 0.13)));
+    const fingersQ1000 = extractFingerCurlsQ1000(joints.fingers);
 
     const floorY = Math.min(lFoot.y, rFoot.y, lToe.y, rToe.y);
     hipHeights.push(hips.y - floorY);
@@ -747,6 +1307,7 @@ function compileOneClip(spec, sourceDir, humanIkTemplatePath) {
       rLeg,
       rFoot,
       rToe,
+      fingersQ1000,
     });
   }
 
@@ -756,12 +1317,25 @@ function compileOneClip(spec, sourceDir, humanIkTemplatePath) {
   const solveState = { heading: 0, lShX: null, rShX: null };
   const fullSamples = rawJointFrames.map((w) => solveRigPoseFromWorldJoints(w, standHipHeight, solveState));
 
+  const entry = { fullSamples, standHipHeight, usedWindows: [] };
+  sampledTakeCache.set(relPath, entry);
+  return entry;
+}
+
+function compileOneClip(spec, sourceDir, humanIkTemplatePath) {
+  const take = loadAndSampleTake(spec.relPath, sourceDir, humanIkTemplatePath);
+  const { fullSamples, standHipHeight, usedWindows } = take;
+
   const windowFrames = Math.max(18, Math.round(spec.windowSec * TARGET_FPS));
-  const { start, end } = selectWindow(fullSamples, windowFrames, spec);
+  const { start, end } = selectWindow(fullSamples, windowFrames, spec, usedWindows);
+  usedWindows.push({ start, end });
+
   const sliced = fullSamples.slice(start, end + 1);
   const count = sliced.length;
 
   const finalPoses = sliced.map((s) => ({ ...s.pose }));
+  const finalFingers = sliced.map((s) => [...s.fingersQ1000]);
+
   if (spec.loop && count >= 12) {
     const blendLen = Math.max(3, Math.floor(count * 0.15));
     for (let i = 0; i < blendLen; i++) {
@@ -770,10 +1344,29 @@ function compileOneClip(spec, sourceDir, humanIkTemplatePath) {
       for (const k of POSE_KEYS) {
         finalPoses[idx][k] = finalPoses[idx][k] * (1 - alpha) + finalPoses[0][k] * alpha;
       }
+      for (let j = 0; j < 10; j++) {
+        const v = finalFingers[idx][j] * (1 - alpha) + finalFingers[0][j] * alpha;
+        finalFingers[idx][j] = Math.round(clamp(v, 0, 1000) / 5) * 5;
+      }
+    }
+  }
+
+  // 安全保障：对极个别首尾混合跨度做最大单帧肩角平滑护栏（<= 0.58 rad）
+  for (let i = 1; i < count; i++) {
+    for (const shKey of ['lShoulderX', 'rShoulderX']) {
+      const [lo, hi] = ANATOMY_LIMITS[shKey];
+      const d = finalPoses[i][shKey] - finalPoses[i - 1][shKey];
+      if (Math.abs(d) > 0.58) {
+        finalPoses[i][shKey] = clamp(finalPoses[i - 1][shKey] + Math.sign(d) * 0.58, lo, hi);
+      }
     }
   }
 
   const contactMask = [];
+  const rootVelQ1000 = [];
+  const rootTrajMm = [];
+  const fingerQ1000 = [];
+
   let baseFloor = Number.POSITIVE_INFINITY;
   for (let i = 0; i < count; i++) {
     baseFloor = Math.min(baseFloor, sliced[i].lFootPos.y, sliced[i].rFootPos.y);
@@ -781,6 +1374,9 @@ function compileOneClip(spec, sourceDir, humanIkTemplatePath) {
   let speedAccum = 0;
   let peakJumpLift = -99;
   let peakJumpFrame = 0;
+
+  const dTmp = new THREE.Vector3();
+  const TRAJ_OFFSETS = [6, 12, 18]; // +200ms, +400ms, +600ms @ 30fps
 
   for (let i = 0; i < count; i++) {
     const cur = sliced[i];
@@ -796,11 +1392,39 @@ function compileOneClip(spec, sourceDir, humanIkTemplatePath) {
     if (cur.rFootPos.y - baseFloor < 0.085 && rSpd < 0.75) mask |= CONTACT_R_FOOT;
     contactMask.push(mask);
 
-    // 使用相对全局地板高度计算真实腾空高度，准确检出 peakJumpT！
     const absJumpLift = cur.hipsPos.y - baseFloor - standHipHeight;
     if (absJumpLift > peakJumpLift) {
       peakJumpLift = absJumpLift;
       peakJumpFrame = i;
+    }
+
+    // 1. 局部朝向系根速度 rootVelQ1000: [vx, vy, vz] ×1000 (m/s, 步长 10 = 0.01 m/s)
+    const srcI = start + i;
+    const srcPrev = Math.max(0, srcI - 1);
+    const srcNext = Math.min(fullSamples.length - 1, srcI + 1);
+    const dtSpan = Math.max(1, srcNext - srcPrev) / TARGET_FPS;
+    dTmp.subVectors(fullSamples[srcNext].hipsPos, fullSamples[srcPrev].hipsPos);
+    const vx = clamp(dTmp.dot(cur.anatRightXZ) / dtSpan, -8, 8);
+    const vy = clamp(dTmp.y / dtSpan, -8, 8);
+    const vz = clamp(dTmp.dot(cur.fwdXZ) / dtSpan, -8, 8);
+    rootVelQ1000.push(
+      Math.round(vx * 100) * 10,
+      Math.round(vy * 100) * 10,
+      Math.round(vz * 100) * 10
+    );
+
+    // 2. 未来根位移轨迹 rootTrajMm: [dx200, dz200, dx400, dz400, dx600, dz600] (mm, 步长 5mm)
+    for (const off of TRAJ_OFFSETS) {
+      const futIdx = Math.min(fullSamples.length - 1, srcI + off);
+      dTmp.subVectors(fullSamples[futIdx].hipsPos, cur.hipsPos);
+      const dxMm = clamp(Math.round((dTmp.dot(cur.anatRightXZ) * 1000) / 5) * 5, -6000, 6000);
+      const dzMm = clamp(Math.round((dTmp.dot(cur.fwdXZ) * 1000) / 5) * 5, -6000, 6000);
+      rootTrajMm.push(dxMm, dzMm);
+    }
+
+    // 3. 10 指独立弯曲度 fingerQ1000 ∈ [0..1000]
+    for (let j = 0; j < 10; j++) {
+      fingerQ1000.push(clamp(Math.round(finalFingers[i][j]), 0, 1000));
     }
   }
 
@@ -831,6 +1455,9 @@ function compileOneClip(spec, sourceDir, humanIkTemplatePath) {
     loop: spec.loop,
     defaultMask: spec.defaultMask,
     poseQ1000,
+    rootVelQ1000,
+    rootTrajMm,
+    fingerQ1000,
     contactMask,
     events: {
       ...(peakJumpLift > 0.12
@@ -869,24 +1496,30 @@ function main() {
   }
 
   const clips = {};
+  let totalFrames = 0;
   for (const spec of CURATED_CLIPS) {
     const compiled = compileOneClip(spec, sourceDir, humanIkTemplatePath);
     clips[compiled.id] = compiled;
-    // 验证零单帧肩角瞬移（> 1.8 rad）
+    totalFrames += compiled.frameCount;
     let maxShStep = 0;
     for (let f = 1; f < compiled.frameCount; f++) {
-      const dl = Math.abs(compiled.poseQ1000[f * 36 + 16] - compiled.poseQ1000[(f - 1) * 36 + 16]) / 1000;
-      const dr = Math.abs(compiled.poseQ1000[f * 36 + 22] - compiled.poseQ1000[(f - 1) * 36 + 22]) / 1000;
+      const dl =
+        Math.abs(compiled.poseQ1000[f * 36 + 16] - compiled.poseQ1000[(f - 1) * 36 + 16]) / 1000;
+      const dr =
+        Math.abs(compiled.poseQ1000[f * 36 + 22] - compiled.poseQ1000[(f - 1) * 36 + 22]) / 1000;
       maxShStep = Math.max(maxShStep, dl, dr);
     }
+    const fMin = Math.min(...compiled.fingerQ1000);
+    const fMax = Math.max(...compiled.fingerQ1000);
     console.log(
-      `  ✓ ${compiled.id.padEnd(22)} frames=${String(compiled.frameCount).padStart(3)} ` +
-        `maxShStep=${maxShStep.toFixed(2)}rad events=${JSON.stringify(compiled.events)}`
+      `  ✓ ${compiled.id.padEnd(24)} frames=${String(compiled.frameCount).padStart(3)} ` +
+        `spd=${compiled.stgSignature.avgSpeedMps.toFixed(2)} maxShStep=${maxShStep.toFixed(2)} ` +
+        `fingers=[${fMin},${fMax}] events=${JSON.stringify(compiled.events)}`
     );
   }
 
   const library = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     generatedAt: new Date().toISOString(),
     source: 'rokoko-fbx',
     channels: POSE_KEYS,
@@ -896,8 +1529,9 @@ function main() {
   fs.mkdirSync(path.dirname(OUTPUT_PATH), { recursive: true });
   const jsonStr = JSON.stringify(library);
   fs.writeFileSync(OUTPUT_PATH, jsonStr, 'utf8');
+  const gzBytes = zlib.gzipSync(Buffer.from(jsonStr, 'utf8'), { level: 9 }).length;
   console.log(
-    `\n[compile_rokoko_fbx] Compiled ${Object.keys(clips).length} clips -> ${OUTPUT_PATH} (${(jsonStr.length / 1024).toFixed(1)} KB)`
+    `\n[compile_rokoko_fbx] Compiled ${Object.keys(clips).length} clips (${totalFrames} frames, ${(totalFrames / TARGET_FPS).toFixed(1)}s) -> ${OUTPUT_PATH} (${(jsonStr.length / 1024).toFixed(1)} KB raw, ${(gzBytes / 1024).toFixed(1)} KB gzip)`
   );
 }
 

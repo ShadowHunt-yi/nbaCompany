@@ -19,8 +19,9 @@ import * as THREE from 'three';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 
 const DEFAULT_SOURCE_DIR =
+  process.env.ROKOKO_FBX_DIR ||
   process.env.ROKOKO_MOCAP_DIR ||
-  '/Users/ext.liangzhenqi1/Downloads/Rokoko_Free_Mocap_FBX_263';
+  path.resolve(process.cwd(), 'data/mocap/Rokoko_Free_Mocap_FBX_263');
 const OUTPUT_PATH = path.resolve(process.cwd(), 'public/assets/mocap/rokoko_clips.json');
 
 const POSE_KEYS = [
@@ -846,14 +847,24 @@ function compileOneClip(spec, sourceDir, humanIkTemplatePath) {
 
 function main() {
   const argIdx = process.argv.indexOf('--source-dir');
-  const sourceDir = argIdx >= 0 && process.argv[argIdx + 1] ? process.argv[argIdx + 1] : DEFAULT_SOURCE_DIR;
+  const eqArg = process.argv.find((a) => a.startsWith('--source-dir='));
+  const sourceDir =
+    argIdx >= 0 && process.argv[argIdx + 1]
+      ? process.argv[argIdx + 1]
+      : eqArg
+        ? eqArg.slice('--source-dir='.length)
+        : DEFAULT_SOURCE_DIR;
   const humanIkTemplatePath = path.join(
     sourceDir,
     'Rokoko Studio Legacy Mocap (older)/Movement/JogginginPlace_HUMANIK_769.fbx'
   );
 
   if (!fs.existsSync(sourceDir)) {
-    console.error(`[compile_rokoko_fbx] Source directory not found: ${sourceDir}`);
+    console.error(
+      `[compile_rokoko_fbx] Source directory not found: ${sourceDir}\n` +
+        `Usage: node scripts/compile_rokoko_fbx.mjs --source-dir <path/to/Rokoko_Free_Mocap_FBX_263>\n` +
+        `   or: ROKOKO_FBX_DIR=<path/to/Rokoko_Free_Mocap_FBX_263> node scripts/compile_rokoko_fbx.mjs`
+    );
     process.exit(1);
   }
 

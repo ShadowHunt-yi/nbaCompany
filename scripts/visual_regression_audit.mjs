@@ -390,6 +390,7 @@ async function main() {
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
     await context.addInitScript((isSoftwareGl) => {
       window.__SIMCAST_FIXED_SEED__ = 20261215;
+      window.__SIMCAST_AUDIT_MODE__ = true;
       if (isSoftwareGl) {
         window.__SIMCAST_AUDIT_EXTERNAL_PIXELS__ = true;
       }

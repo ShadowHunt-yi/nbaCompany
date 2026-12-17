@@ -31,15 +31,17 @@ import math
 import os
 import re
 import sys
+import tempfile
 import urllib.request
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
-CSV_CACHE = Path("/tmp/538_nba_hist.csv")
+TMP_DIR = Path(tempfile.gettempdir())
+CSV_CACHE = TMP_DIR / "538_nba_hist.csv"
 CSV_URL = "https://raw.githubusercontent.com/fivethirtyeight/nba-player-advanced-metrics/master/nba-data-historical.csv"
-BBGM_CACHE_DIR = Path("/tmp/bbgm_rosters")
+BBGM_CACHE_DIR = TMP_DIR / "bbgm_rosters"
 BBGM_BASE_URL = "https://raw.githubusercontent.com/alexnoob/BasketBall-GM-Rosters/master"
 OUT_ERAS_DIR = ROOT / "src/data/generated/eras"
 OUT_TIMELINE = ROOT / "src/data/generated/starEraTimeline.json"

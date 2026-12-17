@@ -56,6 +56,9 @@ export default defineConfig({
           if (id.includes('src/data/historicalPlayers')) {
             return 'data-historical';
           }
+          if (id.includes('src/domain/glossary')) {
+            return 'data-glossary';
+          }
           if (
             id.includes('src/domain/') ||
             /src\/data\/(cbaConstants|coaches|teams|realBenchCatalog|staffMarket|playerMedia)/.test(
@@ -63,6 +66,16 @@ export default defineConfig({
             )
           ) {
             return 'data-league';
+          }
+          // 4b. SimCast 3D 专属空间轨迹、物理与双引擎审计模块独立归入 sim-spatial（仅进入 3D 播报室按需懒加载，首屏 0 预载；
+          //     courtGeometry.ts 因 simEngine.ts 常规赛模拟直接依赖而保留在 sim-engine，避免反向拉起 sim-spatial 预载）
+          if (
+            /src\/engine\/(spatialMatchEngine|engineAuditLog|basketballMotionGrammar|rapierPhysicsWorld|tacticalFlowPlanner)\b/.test(
+              id
+            ) ||
+            /src\/data\/(generated\/)?tacticalFlowTemplates\.json/.test(id)
+          ) {
+            return 'sim-spatial';
           }
           if (id.includes('src/engine/') || id.includes('src/data/initialLeague')) {
             return 'sim-engine';

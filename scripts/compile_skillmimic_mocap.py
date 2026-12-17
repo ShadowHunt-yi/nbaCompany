@@ -19,13 +19,14 @@ import json
 import math
 import os
 import struct
+import sys
 import zipfile
 from typing import Dict, List, Optional, Tuple
 
-DEFAULT_SOURCE_DIR = os.environ.get(
-    "SKILLMIMIC_BALLPLAY_DIR",
-    "/Users/ext.liangzhenqi1/.gemini/antigravity-cli/brain/"
-    "939270a4-d166-403f-8042-4de9ae4d4ed2/scratch/SkillMimic_src/skillmimic/data/motions/BallPlay-M",
+DEFAULT_SOURCE_DIR = (
+    os.environ.get("SKILLMIMIC_DIR")
+    or os.environ.get("SKILLMIMIC_BALLPLAY_DIR")
+    or os.path.join(os.getcwd(), "data", "mocap", "BallPlay-M")
 )
 OUTPUT_PATH = os.path.join(os.getcwd(), "public/assets/mocap/ballplay_clips.json")
 
@@ -671,10 +672,29 @@ def compile_clip(spec: dict, source_dir: str) -> dict:
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--source-dir", default=DEFAULT_SOURCE_DIR)
-    parser.add_argument("--out", default=OUTPUT_PATH)
+    parser = argparse.ArgumentParser(
+        description="Compile SkillMimic BallPlay-M (.pt) mocap tensors into public/assets/mocap/ballplay_clips.json."
+    )
+    parser.add_argument(
+        "--source-dir",
+        default=DEFAULT_SOURCE_DIR,
+        help="Path to SkillMimic BallPlay-M motion directory (or set SKILLMIMIC_DIR env var).",
+    )
+    parser.add_argument(
+        "--out",
+        default=OUTPUT_PATH,
+        help="Output JSON path (default: public/assets/mocap/ballplay_clips.json).",
+    )
     args = parser.parse_args()
+
+    if not os.path.isdir(args.source_dir):
+        print(
+            f"[compile_skillmimic_mocap] Source directory not found: {args.source_dir}\n"
+            f"Usage: python3 scripts/compile_skillmimic_mocap.py --source-dir <path/to/BallPlay-M>\n"
+            f"   or: SKILLMIMIC_DIR=<path/to/BallPlay-M> python3 scripts/compile_skillmimic_mocap.py",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
     clips: Dict[str, dict] = {}
     for spec in CURATED_BALLPLAY:

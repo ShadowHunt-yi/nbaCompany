@@ -5,6 +5,9 @@ on:
     branches:
       - main
       - master
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
@@ -12,14 +15,13 @@ permissions:
   pages: write
   id-token: write
 
-concurrency:
-  group: pages
-  cancel-in-progress: false
-
 jobs:
   build:
     name: Typecheck, Test & Build
     runs-on: ubuntu-latest
+    concurrency:
+      group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -40,22 +42,40 @@ jobs:
         run: npm test
 
       - name: Configure GitHub Pages
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         id: pages
         uses: actions/configure-pages@v5
 
       - name: Build production bundle for GitHub Pages
         env:
-          # configure-pages 自动返回 "/nbaCompany"（若绑定自定义域名则返回空串），拼装为标准 Vite base 路径
-          VITE_BASE_PATH: ${{ steps.pages.outputs.base_path }}/
-        run: npm run build
+          # configure-pages 自动返回 "/nbaCompany"（若绑定自定义域名或 PR 构建则返回空串），拼装为标准 Vite base 路径
+          VITE_BASE_PATH: ${{ steps.pages.outputs.base_path || '' }}/
+        # TypeScript 严格检查已在上一步执行，直接运行 vite build 避免重复 tsc 检查
+        run: npx vite build
+
+      - name: Resolve Playwright version
+        id: pw-version
+        run: echo "version=$(node -p "require('./package-lock.json').packages['node_modules/playwright-core'].version")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.pw-version.outputs.version }}
 
       - name: Install Chromium for visual regression audit
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
         run: npx playwright-core install chromium --with-deps
+
+      - name: Install Chromium OS dependencies (cache hit)
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: npx playwright-core install-deps chromium
 
       - name: Run 3D SimCast visual regression audit
         timeout-minutes: 8
         env:
-          VITE_BASE_PATH: ${{ steps.pages.outputs.base_path }}/
+          VITE_BASE_PATH: ${{ steps.pages.outputs.base_path || '' }}/
         run: npm run audit:visual -- --auto-server --ci-software-gl
 
       - name: Upload visual audit diffs on failure
@@ -66,19 +86,25 @@ jobs:
           path: tmp/simcast-visual-audit
 
       - name: Add SPA 404 fallback & disable Jekyll
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         run: |
           cp dist/index.html dist/404.html
           touch dist/.nojekyll
 
       - name: Upload GitHub Pages artifact
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: actions/upload-pages-artifact@v3
         with:
           path: dist
 
   deploy:
     name: Deploy to GitHub Pages
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     needs: build
     runs-on: ubuntu-latest
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

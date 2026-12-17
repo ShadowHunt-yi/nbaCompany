@@ -9,7 +9,7 @@ export default mergeConfig(
       testTimeout: 30000,
       poolOptions: {
         forks: {
-          maxForks: 2,
+          maxForks: process.env.CI ? 2 : undefined,
         },
       },
     },

@@ -1,0 +1,18 @@
+scripts/build_lod1_skinned_glb.mjs
+  h_6984196a933a03 1-1294
+src/features/simcast/__tests__/courtLod1SkinnedRig.test.ts
+  h_6984196a933a03 1-674
+src/features/simcast/heroSkinnedRig.ts
+  h_6984196a933a03 20,81-109,185-186,210,212,1112-1147,1292,1294-1295,1299,1302,1321-1326,1339,1450,1500-1523,1666-1694,1696,1707,1797-1823,1853,1855-1856
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "eb494cc8a59fe199f2de504728dee09f2144fec9",
+  "prompts": {},
+  "humans": {
+    "h_6984196a933a03": {
+      "author": "qiyi <1724747604@qq.com>"
+    }
+  }
+}

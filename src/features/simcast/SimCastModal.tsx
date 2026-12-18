@@ -34,11 +34,7 @@ import {
 } from '@/engine/simEngine';
 import { getPositionFit, getSlotEligiblePlayers } from '@/engine/tacticsFit';
 import { getEraRulesProfile } from '@/engine/eraRules';
-import {
-  ensureRapierReady,
-  getRapierSync,
-  RAPIER_BALL_SUBSTEP_HZ,
-} from '@/engine/rapierPhysicsWorld';
+import { RAPIER_BALL_SUBSTEP_HZ } from '@/engine/rapierPhysicsWorld';
 import { applyPlayoffSeriesGamePlan } from '@/engine/seasonLifecycle';
 import { useGameStore } from '@/store/useGameStore';
 import { Button } from '@/components/primitives/Button';
@@ -63,10 +59,14 @@ import {
   type Render3DFrameSample,
 } from '@/engine/engineAuditLog';
 import {
-  compileSpatialMatch,
   SPATIAL_HZ,
+  type SpatialMatchTimeline,
   type SpatialPlayerKinematicsProfile,
 } from '@/engine/spatialMatchEngine';
+import {
+  compileSpatialMatchAsync,
+  isSpatialCompileAbortError,
+} from '@/worker/spatialWorkerClient';
 import {
   resolvePlayerMotionPackage,
   resolveSignatureProfile,
@@ -1060,38 +1060,49 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
     };
   }, [restoreUnappliedTimeoutTactics]);
 
-  // 进播报室即并行按需懒加载 Rapier3D WASM、Sculta 18 个 GLB 资产与 6 张 PBR 贴图（首屏零预热阻塞，进入播报室无缝加载）
+  // 进播报室即并行按需懒加载 Sculta 18 个 GLB 资产与 6 张 PBR 贴图（Rapier3D WASM 与 60Hz 空间时间轴编译已全量卸载至后台 Web Worker，主线程零阻塞！）
   useEffect(() => {
-    void ensureRapierReady();
     void loadScultaAssets();
     void loadPbrTexturePack();
   }, []);
 
-  // 等待 Rust-WASM Rapier3D 就绪（或 4500ms 兜底）后再一次性编译 24Hz 空间时间轴并挂载 3D 渲染器，
-  // 避免 WebGL 首帧空转与 WASM 编译争抢 CPU，彻底消除播报中途重编译卡顿！
-  const [rapierSettled, setRapierSettled] = useState(() => Boolean(getRapierSync()));
-  useEffect(() => {
-    if (rapierSettled) return;
-    let cancelled = false;
-    const fallbackTimer = window.setTimeout(() => {
-      if (!cancelled) setRapierSettled(true);
-    }, 4500);
-    void ensureRapierReady().finally(() => {
-      window.clearTimeout(fallbackTimer);
-      if (!cancelled) setRapierSettled(true);
-    });
-    return () => {
-      cancelled = true;
-      window.clearTimeout(fallbackTimer);
-    };
-  }, [rapierSettled]);
-
-  // FM 行业标准：统一 24Hz 权威空间微模拟时间轴（仅依赖 homeTeam.id，防止主队暂停改草稿触发全量 Rapier3D 重编与大屏剧透！）
+  // FM 行业标准：在后台 Web Worker 中初始化 Rapier3D WASM 并异步编译 60Hz 权威空间时间轴（仅依赖 homeTeam.id，防止主队暂停改草稿触发全量重编与大屏剧透！）
   const homeTeamId = homeTeam?.id;
-  const spatialMatch = useMemo(() => {
-    if (!rapierSettled || !simulation || !homeTeamId) return null;
-    return compileSpatialMatch(simulation, homeTeamId, resolveSpatialPlayerProfile);
-  }, [simulation, homeTeamId, rapierSettled]);
+  const [spatialCompileState, setSpatialCompileState] = useState<{
+    sim: FullGameSimulation;
+    homeTeamId: string;
+    timeline: SpatialMatchTimeline;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!simulation || !homeTeamId) return;
+    const controller = new AbortController();
+    void compileSpatialMatchAsync(simulation, homeTeamId, resolveSpatialPlayerProfile, {
+      signal: controller.signal,
+    })
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        setSpatialCompileState({
+          sim: simulation,
+          homeTeamId,
+          timeline: res.timeline,
+        });
+      })
+      .catch((err) => {
+        if (controller.signal.aborted || isSpatialCompileAbortError(err)) return;
+        console.error('[SimCastModal] Failed to compile spatial match timeline:', err);
+      });
+    return () => {
+      controller.abort();
+    };
+  }, [simulation, homeTeamId]);
+
+  const spatialMatch =
+    spatialCompileState &&
+    spatialCompileState.sim === simulation &&
+    spatialCompileState.homeTeamId === homeTeamId
+      ? spatialCompileState.timeline
+      : null;
   const syncedSimulation = spatialMatch?.syncedSim ?? simulation;
 
   const totalEvents = syncedSimulation?.events.length ?? 0;
@@ -2215,7 +2226,7 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
                       <span>{`INITIALIZING RAPIER3D ${RAPIER_BALL_SUBSTEP_HZ}Hz & ${SPATIAL_HZ}Hz SPATIAL TIMELINE...`}</span>
                     </div>
                     <div className="text-[11px] text-[var(--text-muted)]">
-                      正在预热刚体物理与 3D 球场资产，即将切入直播信号
+                      正在后台线程编译刚体物理与 3D 球场资产，即将切入直播信号
                     </div>
                   </div>
                 )}

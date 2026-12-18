@@ -10,6 +10,35 @@ import {
   type JumpShotUpperId,
   type PlayerMotionPackage,
 } from './motionPackages';
+import {
+  applyStarSignaturePoseModulation,
+  listArchetypeSignaturePackIds,
+  listStarSignaturePackIds,
+  resolveStarShotTiming,
+  resolveStarSignaturePack,
+  type CelebrationStyleId,
+  type FrustrationStyleId,
+  type StarPoseModulationContext,
+  type StarShotTiming,
+  type StarSignatureArchetypeId,
+  type StarSignaturePack,
+  type StarSignatureRatingsHint,
+} from './starSignaturePacks';
+
+export {
+  applyStarSignaturePoseModulation,
+  listArchetypeSignaturePackIds,
+  listStarSignaturePackIds,
+  resolveStarShotTiming,
+  resolveStarSignaturePack,
+  type CelebrationStyleId,
+  type FrustrationStyleId,
+  type StarPoseModulationContext,
+  type StarShotTiming,
+  type StarSignatureArchetypeId,
+  type StarSignaturePack,
+  type StarSignatureRatingsHint,
+};
 
 /**
  * NBA 2K27 球星招牌动作包与真实体型臂展引擎（Superstar Signature DNA & Anthropometrics）
@@ -755,6 +784,7 @@ export function resolvePlayerMotionPackage(
   const cached = MOTION_CACHE.get(cacheKey);
   if (cached) return cached;
 
+  const starSignaturePack = resolveStarSignaturePack(englishName, position);
   const curated = key ? CURATED_MOTION_PACKAGES[key] : undefined;
   let built: PlayerMotionPackage;
   if (curated) {
@@ -767,6 +797,7 @@ export function resolvePlayerMotionPackage(
       shotUpper: JUMP_SHOT_UPPERS[curated.shotUpper],
       contactStrength: curated.contactStrength,
       agility: curated.agility,
+      starSignaturePack,
     });
   } else {
     const h = hashString(cacheKey);
@@ -810,10 +841,32 @@ export function resolvePlayerMotionPackage(
       shotUpper,
       contactStrength: Number(contactStrength.toFixed(2)),
       agility: Number(agility.toFixed(2)),
+      starSignaturePack,
     });
   }
 
   if (MOTION_CACHE.size > 1500) MOTION_CACHE.clear();
   MOTION_CACHE.set(cacheKey, built);
   return built;
+}
+
+/**
+ * Convenience helper linking anthropometric `PlayerSignatureProfile`, `PlayerMotionPackage`,
+ * and M4a 7-category `StarSignaturePack` without altering any existing API.
+ */
+export function resolveSignaturePackBundle(
+  englishName: string | undefined,
+  position: string,
+  fallbackId?: string,
+  ratings?: StarSignatureRatingsHint
+): {
+  readonly profile: PlayerSignatureProfile;
+  readonly motionPackage: PlayerMotionPackage;
+  readonly starPack: StarSignaturePack;
+} {
+  return {
+    profile: resolveSignatureProfile(englishName, position, fallbackId),
+    motionPackage: resolvePlayerMotionPackage(englishName, position, fallbackId),
+    starPack: resolveStarSignaturePack(englishName, position, ratings),
+  };
 }

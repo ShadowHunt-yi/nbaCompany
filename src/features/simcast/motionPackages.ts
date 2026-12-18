@@ -1,4 +1,19 @@
 import * as THREE from 'three';
+import type {
+  CelebrationStyleId,
+  FrustrationStyleId,
+  StarShotTiming,
+  StarSignaturePack,
+  TakeoffFoot,
+} from './starSignaturePacks';
+
+export type {
+  CelebrationStyleId,
+  FrustrationStyleId,
+  StarShotTiming,
+  StarSignaturePack,
+  TakeoffFoot,
+};
 
 /**
  * NBA 2K 风格签名动作包体系：
@@ -128,6 +143,8 @@ export interface PlayerMotionPackage {
   readonly contactStrength: number;
   /** 敏捷/横移爆发 0.72–1.25（影响真实步速上限 6.8–9.1 m/s） */
   readonly agility: number;
+  /** 可选 7 大类球星专属招牌动作包（M4a：投篮/运球/上篮/扣篮/防守/庆祝/情绪 10 指与姿态调制） */
+  readonly starSignaturePack?: StarSignaturePack;
 }
 
 export const DRIBBLE_STYLES: Readonly<Record<DribbleStyleId, DribbleStyleSpec>> = Object.freeze({

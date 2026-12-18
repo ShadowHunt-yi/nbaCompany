@@ -433,6 +433,70 @@ const SCULPTED_HAIR_CONFIGS: Readonly<Record<Exclude<HairStyleId, 'bald'>, Sculp
   'side-part': { key: 'long-flow', sx: 0.98, sy: 0.94, sz: 0.96, oy: 0.004, oz: 0.004 },
 };
 
+export const SKINNED_HEAD_CENTER_Y = 0.215;
+
+/**
+ * Calibrated anatomical fit constants mapping modular 0.185m-sphere head accessories
+ * (`attachHeadAppearanceNodes`, `headbandMesh`) onto the slimmer `HeroHead` / `Lod1Head`
+ * anatomical ellipsoid (`rx=0.128, ry=0.168, rz=0.146`, centered at `y=+0.215` on `Head` bone).
+ */
+export const SKINNED_HEAD_ACCESSORY_FIT = {
+  scaleX: 0.72,
+  scaleY: 0.92,
+  scaleZ: 0.81,
+  pivotOffsetY: SKINNED_HEAD_CENTER_Y * (1 - 0.92),
+} as const;
+
+/**
+ * Calibrated anatomical fit constants for Sculta sculpted hair GLBs mounted on `HeroHead` / `Lod1Head`.
+ * Eliminates mushroom-cap side overhang while guaranteeing positive crown clearance above `y=+0.383`.
+ */
+export const SKINNED_SCULPTED_HAIR_FIT = {
+  mountY: 0.032,
+  scaleX: 0.89,
+  scaleY: 1.0,
+  scaleZ: 0.91,
+  minStyleScaleY: 0.96,
+  maxStyleScaleY: 1.06,
+  minStyleScaleZ: 0.95,
+  minOffsetY: 0.0,
+  maxOffsetY: 0.004,
+  minOffsetZ: -0.006,
+} as const;
+
+/**
+ * Compute calibrated sculpted hair transform for `HeroHead` / `Lod1Head` so low-cut styles
+ * (`buzz`, `receding-vet`) never dip below the `y=+0.383` cranium crown and high-top styles stay aligned.
+ */
+export function resolveSkinnedSculptedHairTransform(
+  hairStyle: Exclude<HairStyleId, 'bald'>
+): SculptedHairTransformConfig {
+  const cfg = SCULPTED_HAIR_CONFIGS[hairStyle];
+  return {
+    key: cfg.key,
+    sx: cfg.sx,
+    sy: THREE.MathUtils.clamp(
+      cfg.sy,
+      SKINNED_SCULPTED_HAIR_FIT.minStyleScaleY,
+      SKINNED_SCULPTED_HAIR_FIT.maxStyleScaleY
+    ),
+    sz: Math.max(SKINNED_SCULPTED_HAIR_FIT.minStyleScaleZ, cfg.sz),
+    oy: THREE.MathUtils.clamp(
+      cfg.oy,
+      SKINNED_SCULPTED_HAIR_FIT.minOffsetY,
+      SKINNED_SCULPTED_HAIR_FIT.maxOffsetY
+    ),
+    oz: Math.max(SKINNED_SCULPTED_HAIR_FIT.minOffsetZ, cfg.oz),
+  };
+}
+
+/**
+ * Shot clock should synchronize on both live playback and deterministic frozen audit frames.
+ */
+export function shouldSyncShotClock(playing: boolean, isAuditFrozen: boolean): boolean {
+  return playing || isAuditFrozen;
+}
+
 export interface ActiveSculptedHairSlot {
   style: HairStyleId | null;
   group: THREE.Group | null;
@@ -1317,8 +1381,20 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         : createHeroSkinnedRigFromAsset(template, { castShadow });
       rig.root.visible = false;
 
+      // Fit modular 0.185m-sphere head accessories (beards, headband, goggles, fallback hair) around head center y=+0.215
+      // onto the slimmer HeroHead / Lod1Head anatomical ellipsoid (0.128 × 0.168 × 0.146)
+      const accessoryFitMount = new THREE.Group();
+      accessoryFitMount.name = 'HeadAccessoryFitMount';
+      accessoryFitMount.scale.set(
+        SKINNED_HEAD_ACCESSORY_FIT.scaleX,
+        SKINNED_HEAD_ACCESSORY_FIT.scaleY,
+        SKINNED_HEAD_ACCESSORY_FIT.scaleZ
+      );
+      accessoryFitMount.position.set(0, SKINNED_HEAD_ACCESSORY_FIT.pivotOffsetY, 0);
+      rig.headAccessoryMount.add(accessoryFitMount);
+
       const headApp = attachHeadAppearanceNodes(
-        rig.headAccessoryMount,
+        accessoryFitMount,
         sharedRigGeos.appearanceGeos
       );
       const headbandMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 });
@@ -1327,10 +1403,16 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       headbandMesh.position.y = 0.26;
       headbandMesh.scale.set(0.92, 0.92, 1);
       headbandMesh.visible = false;
-      rig.headAccessoryMount.add(headbandMesh);
+      accessoryFitMount.add(headbandMesh);
 
       const sculptedHairMount = new THREE.Group();
-      sculptedHairMount.position.set(0, 0.032, 0);
+      sculptedHairMount.name = 'SculptedHairFitMount';
+      sculptedHairMount.position.set(0, SKINNED_SCULPTED_HAIR_FIT.mountY, 0);
+      sculptedHairMount.scale.set(
+        SKINNED_SCULPTED_HAIR_FIT.scaleX,
+        SKINNED_SCULPTED_HAIR_FIT.scaleY,
+        SKINNED_SCULPTED_HAIR_FIT.scaleZ
+      );
       rig.headAccessoryMount.add(sculptedHairMount);
 
       // Keep tiny head accessories shadow-free so hair/headband/beard/goggles never inflate shadow-pass draw calls
@@ -1466,7 +1548,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
             slot.sculptedHairSlot.group = null;
           }
           if (dna.hairStyle !== 'bald') {
-            const cfg = SCULPTED_HAIR_CONFIGS[dna.hairStyle];
+            const cfg = resolveSkinnedSculptedHairTransform(dna.hairStyle);
             const sculpted = instantiateModularHair(loadedScultaPack, cfg.key, slot.hairMat);
             sculpted.scale.multiply(SCRATCH_HAIR_SCALE.set(cfg.sx, cfg.sy, cfg.sz));
             sculpted.position.set(0, cfg.oy, cfg.oz);
@@ -2675,8 +2757,8 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       const frameB = pos.frames[idxB];
       const tNorm = THREE.MathUtils.lerp(frameA.tNorm, frameB.tNorm, alpha);
 
-      // 进攻时钟与顶部战术后撤标签
-      if (playingRef.current && frameA.shotClock !== lastReportedShotClock) {
+      // 进攻时钟与顶部战术后撤标签（直播态与定格审计帧均精确同步当前 playbackSec 对应的权威时钟！）
+      if (shouldSyncShotClock(playingRef.current, isAuditFrozen) && frameA.shotClock !== lastReportedShotClock) {
         lastReportedShotClock = frameA.shotClock;
         onShotClockRef.current?.(frameA.shotClock);
         leftHoop.updateShotClock(frameA.shotClock);
@@ -3503,20 +3585,6 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           }
         }
 
-        // Honor SpatialCalloutCue.endSec / durationSec expiry so dead-ball banners clear cleanly before live shots
-        const activeCalloutCue = resolveActiveCalloutCue(pos.cues, playbackSec);
-        const nextCalloutText = activeCalloutCue ? activeCalloutCue.text : null;
-        const nextCalloutTone = activeCalloutCue ? activeCalloutCue.tone : null;
-        if (nextCalloutText !== lastCalloutText || nextCalloutTone !== lastCalloutTone) {
-          lastCalloutText = nextCalloutText;
-          lastCalloutTone = nextCalloutTone;
-          setCallout(
-            activeCalloutCue
-              ? { text: activeCalloutCue.text, tone: activeCalloutCue.tone }
-              : null
-          );
-        }
-
         if (!refWhistleFired && pos.tWhistleSec !== null && playbackSec >= pos.tWhistleSec) {
           refWhistleFired = true;
           onFoulWhistleRef.current?.(ev.index);
@@ -3590,14 +3658,28 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
             else leftRimFlex = 0.85;
           }
         }
-      } else if (lastCalloutText !== null && resolveActiveCalloutCue(pos.cues, playbackSec) === null) {
-        lastCalloutText = null;
-        lastCalloutTone = null;
-        setCallout(null);
+      }
+
+      // Sync broadcast callout banner from SpatialCalloutCue window (playing, frozen audit frame, or clearing stale paused banners)
+      const activeCalloutCue = resolveActiveCalloutCue(pos.cues, playbackSec);
+      const nextCalloutText = activeCalloutCue ? activeCalloutCue.text : null;
+      const nextCalloutTone = activeCalloutCue ? activeCalloutCue.tone : null;
+      if (
+        (playingRef.current || isAuditFrozen || lastCalloutText !== null) &&
+        (nextCalloutText !== lastCalloutText || nextCalloutTone !== lastCalloutTone)
+      ) {
+        lastCalloutText = nextCalloutText;
+        lastCalloutTone = nextCalloutTone;
+        setCallout(
+          activeCalloutCue
+            ? { text: activeCalloutCue.text, tone: activeCalloutCue.tone }
+            : null
+        );
       }
 
       // 7. 场边主裁判、观众席人浪、LED 灯带、聚光灯、篮筐/篮网与粒子动画
-      const ledUrgent = frameA.shotClock <= 4 || (impactFired && pos.isMake);
+      const isImpactActive = isAuditFrozen ? playbackSec >= pos.tImpactSec : impactFired;
+      const ledUrgent = frameA.shotClock <= 4 || (isImpactActive && pos.isMake);
       leftHoop.ledStripMat.opacity = !pos.offenseIsHome && ledUrgent ? 0.92 : 0.16;
       rightHoop.ledStripMat.opacity = pos.offenseIsHome && ledUrgent ? 0.92 : 0.16;
 
@@ -4159,6 +4241,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
             resetAllBioAndClothStates();
           }
           auditFreezeSecRef.current = nextSec;
+          lastReportedShotClock = -1;
           latestPixelMetrics = null;
           dirtyAuditSample = true;
         },

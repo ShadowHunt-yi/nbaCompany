@@ -1,12 +1,18 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { describe, expect, it } from 'vitest';
 import type { SpatialCalloutCue } from '@/engine/spatialMatchEngine';
 import {
+  SKINNED_HEAD_ACCESSORY_FIT,
+  SKINNED_HEAD_CENTER_Y,
+  SKINNED_SCULPTED_HAIR_FIT,
   deriveHeroExpressionMood,
   isCalloutCueExpired,
   resolveActiveCalloutCue,
   resolveEntityRenderTier,
   resolveEntityVisibilityFlags,
+  resolveSkinnedSculptedHairTransform,
+  shouldSyncShotClock,
 } from '../SimCastCourt3D';
 import {
   HERO_BONE_NAMES,
@@ -37,7 +43,7 @@ import {
   evaluateBasketballPose,
   type BasketballAction,
 } from '../proceduralAnimEngine';
-import { resolvePlayerAppearanceDNA } from '../playerAppearanceDNA';
+import { resolvePlayerAppearanceDNA, type HairStyleId } from '../playerAppearanceDNA';
 import { attachHeadAppearanceNodes } from '../rigAppearanceBuilder';
 import type { SimQualityTier } from '../qualityTiers';
 
@@ -253,6 +259,171 @@ describe('Wave 2: 10-Player Court LOD1 + Hero LOD0 Integration & Callout Expiry'
       expect(resolveActiveCalloutCue(bothBounds, 0.75)?.text).toBe('🦓 裁判鸣哨边线交球');
       expect(resolveActiveCalloutCue(bothBounds, 0.85)).toBeNull();
       expect(resolveActiveCalloutCue([], 1.0)).toBeNull();
+    });
+
+    it('clears stale end-of-play banners when seeking back to a frozen timestamp and enables frozen shot-clock sync', () => {
+      const cues: SpatialCalloutCue[] = [
+        {
+          timeSec: 0.0,
+          endSec: 0.9,
+          durationSec: 0.9,
+          text: '🦓 裁判中圈高抛跳球 · Q1 比赛正式打响！',
+          tone: 'gold',
+        },
+        {
+          timeSec: 7.4,
+          text: '✨ 梦幻拉杆反篮！乔治 +2',
+          tone: 'green',
+        },
+      ];
+
+      // At end of live warmup (t=7.8s), end-of-play banner is active
+      expect(resolveActiveCalloutCue(cues, 7.8)?.text).toBe('✨ 梦幻拉杆反篮！乔治 +2');
+      // After seeking back & freezing at t=1.2s, dead-ball cue expired and end-of-play cue has not occurred -> null
+      expect(resolveActiveCalloutCue(cues, 1.2)).toBeNull();
+
+      // Shot clock syncs during both live playback and frozen audit frames, but stays idle during non-frozen pause
+      expect(shouldSyncShotClock(true, false)).toBe(true);
+      expect(shouldSyncShotClock(false, true)).toBe(true);
+      expect(shouldSyncShotClock(true, true)).toBe(true);
+      expect(shouldSyncShotClock(false, false)).toBe(false);
+    });
+  });
+
+  describe('Anatomical head accessory fit on HeroHead / Lod1Head ellipsoid', () => {
+    it('fits all 11 sculpted hairstyles with 0 upper-scalp poke-through and snug side width, and wraps beards tightly to the jaw', async () => {
+      const lod1Template = await loadGlbTemplateFromDisk(LOD1_GLB_FILE_URL, parseLod1AthleteGlbBuffer);
+      let headMesh: THREE.SkinnedMesh | null = null;
+      lod1Template.traverse((o) => {
+        if (o.name === 'HeroHead' && (o as THREE.SkinnedMesh).isSkinnedMesh) {
+          headMesh = o as THREE.SkinnedMesh;
+        }
+      });
+      expect(headMesh).not.toBeNull();
+
+      const hPos = headMesh!.geometry.attributes.position as THREE.BufferAttribute;
+      const scalpVerts: THREE.Vector3[] = [];
+      const jawVerts: THREE.Vector3[] = [];
+      for (let i = 0; i < hPos.count; i++) {
+        const x = hPos.getX(i);
+        const y = hPos.getY(i) - 1.47; // Head-local coordinates
+        const z = hPos.getZ(i);
+        if (y > 0.31) scalpVerts.push(new THREE.Vector3(x, y, z));
+        if (y >= 0.06 && y <= 0.155 && z > -0.02) jawVerts.push(new THREE.Vector3(x, y, z));
+      }
+      expect(scalpVerts.length).toBeGreaterThan(20);
+      expect(jawVerts.length).toBeGreaterThan(10);
+
+      // 1. Verify all 11 sculpted hair styles cover 100% of upper scalp vertices (0 poke-through, no mushroom cap)
+      const fsModName = 'node:fs/promises';
+      const fsPromises = (await import(/* @vite-ignore */ fsModName)) as {
+        readFile: (path: URL) => Promise<Uint8Array>;
+      };
+      const loader = new GLTFLoader();
+      const loadHair = async (fileName: string): Promise<THREE.Group> => {
+        const url = new URL(`../../../../public/assets/models/${fileName}`, import.meta.url);
+        const bytes = await fsPromises.readFile(url);
+        const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+        return (await loader.parseAsync(ab, '')).scene;
+      };
+      const hairTemplates = {
+        fade: await loadHair('hair-fade.glb'),
+        afro: await loadHair('hair-afro.glb'),
+        dreads: await loadHair('hair-dreads.glb'),
+        'long-flow': await loadHair('hair-long-flow.glb'),
+      };
+
+      const allStyles: Array<Exclude<HairStyleId, 'bald'>> = [
+        'buzz',
+        'short-fade',
+        'high-top',
+        'receding-vet',
+        'manbun',
+        'afro',
+        'curly-mop',
+        'dreadlocks',
+        'cornrows',
+        'long-flow',
+        'side-part',
+      ];
+      const headCenter = new THREE.Vector3(0, SKINNED_HEAD_CENTER_Y, 0);
+      const raycaster = new THREE.Raycaster();
+      const hitMat = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+
+      for (const style of allStyles) {
+        const cfg = resolveSkinnedSculptedHairTransform(style);
+        const mount = new THREE.Group();
+        mount.position.set(0, SKINNED_SCULPTED_HAIR_FIT.mountY, 0);
+        mount.scale.set(
+          SKINNED_SCULPTED_HAIR_FIT.scaleX,
+          SKINNED_SCULPTED_HAIR_FIT.scaleY,
+          SKINNED_SCULPTED_HAIR_FIT.scaleZ
+        );
+        const clone = hairTemplates[cfg.key].clone(true);
+        clone.rotation.y = Math.PI;
+        clone.scale.set(1.14 * cfg.sx, 1.04 * cfg.sy, 1.12 * cfg.sz);
+        clone.position.set(0, cfg.oy, cfg.oz);
+        clone.traverse((o) => {
+          if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).material = hitMat;
+        });
+        mount.add(clone);
+        mount.updateMatrixWorld(true);
+
+        let pokes = 0;
+        for (const sv of scalpVerts) {
+          const dir = sv.clone().sub(headCenter);
+          const distHead = dir.length();
+          dir.normalize();
+          raycaster.set(headCenter, dir);
+          const hits = raycaster.intersectObject(mount, true);
+          if (hits.length === 0 || hits[hits.length - 1].distance - distHead < 0.002) {
+            pokes++;
+          }
+        }
+        expect(pokes, `scalp poke-through detected on style '${style}'`).toBe(0);
+
+        if (cfg.key === 'fade') {
+          const box = new THREE.Box3().setFromObject(mount);
+          expect(Math.max(Math.abs(box.min.x), Math.abs(box.max.x))).toBeLessThan(0.142);
+        }
+      }
+
+      // 2. Verify full beard sits snugly on Lod1Head jaw (no floating 0.176m collar)
+      const sharedRigGeos = createSharedRigGeometries();
+      const accessoryFitMount = new THREE.Group();
+      accessoryFitMount.scale.set(
+        SKINNED_HEAD_ACCESSORY_FIT.scaleX,
+        SKINNED_HEAD_ACCESSORY_FIT.scaleY,
+        SKINNED_HEAD_ACCESSORY_FIT.scaleZ
+      );
+      accessoryFitMount.position.set(0, SKINNED_HEAD_ACCESSORY_FIT.pivotOffsetY, 0);
+      const headApp = attachHeadAppearanceNodes(accessoryFitMount, sharedRigGeos.appearanceGeos);
+      const fullBeard = headApp.beardNodes['full-beard'] as THREE.Mesh;
+      fullBeard.visible = true;
+      fullBeard.material = hitMat;
+      accessoryFitMount.updateMatrixWorld(true);
+
+      const beardBox = new THREE.Box3().setFromObject(fullBeard);
+      expect(Math.max(Math.abs(beardBox.min.x), Math.abs(beardBox.max.x))).toBeLessThan(0.132);
+      expect(beardBox.max.z).toBeLessThan(0.168);
+
+      const jawCenter = new THREE.Vector3(0, 0.17, 0);
+      for (const jv of jawVerts) {
+        const dir = jv.clone().sub(jawCenter);
+        const distHead = dir.length();
+        dir.normalize();
+        raycaster.set(jawCenter, dir);
+        const hits = raycaster.intersectObject(fullBeard, false);
+        expect(hits.length).toBeGreaterThan(0);
+        const clearance = hits[hits.length - 1].distance - distHead;
+        expect(clearance).toBeGreaterThan(0.001);
+        expect(clearance).toBeLessThan(0.025);
+      }
+
+      hitMat.dispose();
+      headApp.hairMat.dispose();
+      headApp.beardMat.dispose();
+      disposeSharedRigGeometries(sharedRigGeos);
     });
   });
 

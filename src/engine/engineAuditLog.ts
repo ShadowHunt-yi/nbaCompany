@@ -203,7 +203,7 @@ export interface DualEngineAuditSummary {
   maxPlayerSpeedMps: number;
   maxJumpHeightMeters: number;
   teleportAnomalies: number;
-  /** FM 统一 24Hz 权威空间引擎全量审计指标 */
+  /** FM 统一 60Hz 权威空间引擎全量审计指标 */
   unifiedEngineMode?: boolean;
   spatialHz?: number;
   spatialTotalFrames?: number;
@@ -789,8 +789,8 @@ export interface SpatialTimelineAuditResult {
 }
 
 /**
- * FM 行业标准 100% 不可跳过全量 20Hz 空间时间轴硬门禁审计：
- * - 审查整场 100% 全部 20Hz 物理帧（~16,000+ 帧，全 10 人速度/弹跳/边界/球员零瞬移/篮球零瞬移）
+ * FM 行业标准 100% 不可跳过全量 60Hz 空间时间轴硬门禁审计：
+ * - 审查整场 100% 全部 60Hz 物理帧（~45,000+ 帧，全 10 人速度/弹跳/边界/球员零瞬移/篮球零瞬移）
  * - 审查整场 100% 全部投篮出手（绝不因 4x/12x 跳帧漏审任何一球，严格校验鞋尖清线与 Sim↔3D 0.00m 同步！）
  */
 export function auditSpatialMatchTimeline(
@@ -803,8 +803,10 @@ export function auditSpatialMatchTimeline(
   const dtLabel = dt.toFixed(3);
   const MAX_HUMAN_SPEED = 10.2;
   const MAX_HUMAN_JUMP = 1.32;
-  const MAX_PLAYER_STEP = Math.max(0.55, 10.6 * dt + 0.25); // 0.69m @ 24Hz
-  const MAX_BALL_STEP = Math.max(1.35, 28.0 * dt + 0.45); // 1.62m @ 24Hz
+  const MAX_PLAYER_STEP = Math.max(0.36, 10.6 * dt + 0.18); // 0.36m @ 60Hz (was 0.69m @ 24Hz)
+  const MAX_BALL_STEP = Math.max(0.75, 28.0 * dt + 0.28); // 0.75m @ 60Hz (was 1.62m @ 24Hz)
+  const MAX_STATIC_SKATE_WARN = Math.min(0.06, Math.max(0.042, 1.44 * dt));
+  const MAX_STATIC_SKATE_ERR = Math.min(0.14, Math.max(0.095, 3.36 * dt));
 
   let totalFramesAudited = 0;
   let expectedShotCount = 0;
@@ -823,8 +825,9 @@ export function auditSpatialMatchTimeline(
   const activeMocapClipsSet = new Set<string>();
   const grammarTrees: GrammarTreeAuditRow[] = [];
 
-  let prevFramePlayers: Map<string, { x: number; z: number; speed: number }> | null = null;
-  let prevBall: { x: number; y: number; z: number } | null = null;
+  let hasPrevFrame = false;
+  const prevFramePlayers = new Map<string, { x: number; z: number; speed: number }>();
+  const prevBall = { x: 0, y: 0, z: 0 };
   let prevQuarter = -1;
 
   // 规则 #24 动捕库静态 36 通道解剖边界全检（若动捕库已加载，逐帧校验所有编译姿态！）
@@ -933,8 +936,7 @@ export function auditSpatialMatchTimeline(
       totalFramesAudited += 1;
 
       const isContinuous =
-        prevFramePlayers !== null &&
-        prevBall !== null &&
+        hasPrevFrame &&
         !fr.isDeadBallSnap &&
         pos.quarter === prevQuarter;
       const subSet = fr.subInPlayerIds ? new Set(fr.subInPlayerIds) : null;
@@ -1110,7 +1112,7 @@ export function auditSpatialMatchTimeline(
         }
 
         if (isContinuous && (!subSet || !subSet.has(pl.playerId))) {
-          const prevP = prevFramePlayers!.get(pl.playerId);
+          const prevP = prevFramePlayers.get(pl.playerId);
           if (prevP) {
             const disp = Math.hypot(pl.x - prevP.x, pl.z - prevP.z);
             if (disp > MAX_PLAYER_STEP) {
@@ -1134,9 +1136,9 @@ export function auditSpatialMatchTimeline(
               pl.jumpY <= 0.04 &&
               pl.speed < 0.45 &&
               prevP.speed < 0.45 &&
-              disp > 0.06
+              disp > MAX_STATIC_SKATE_WARN
             ) {
-              const isErr = disp > 0.14;
+              const isErr = disp > MAX_STATIC_SKATE_ERR;
               if (isErr || !skateWarnLogged) {
                 if (isErr) skateErrLogged = true;
                 else skateWarnLogged = true;
@@ -1149,7 +1151,7 @@ export function auditSpatialMatchTimeline(
                   quarter: ev.quarter,
                   clockStr: ev.clockStr,
                   message: `双脚锁地静止帧检测到支撑脚水平滑步（${pl.name}）`,
-                  expected: 'disp <= 0.06m (stationary grounded)',
+                  expected: `disp <= ${MAX_STATIC_SKATE_WARN.toFixed(3)}m (stationary grounded)`,
                   actual: `${disp.toFixed(3)}m`,
                 });
               }
@@ -1158,7 +1160,7 @@ export function auditSpatialMatchTimeline(
         }
       }
 
-      if (isContinuous && prevBall) {
+      if (isContinuous) {
         const bDisp = Math.hypot(
           fr.ball.x - prevBall.x,
           fr.ball.y - prevBall.y,
@@ -1181,10 +1183,15 @@ export function auditSpatialMatchTimeline(
         }
       }
 
-      prevFramePlayers = new Map(
-        fr.players.map((pl) => [pl.playerId, { x: pl.x, z: pl.z, speed: pl.speed }])
-      );
-      prevBall = { x: fr.ball.x, y: fr.ball.y, z: fr.ball.z };
+      prevFramePlayers.clear();
+      for (let pi = 0; pi < fr.players.length; pi++) {
+        const pl = fr.players[pi];
+        prevFramePlayers.set(pl.playerId, { x: pl.x, z: pl.z, speed: pl.speed });
+      }
+      prevBall.x = fr.ball.x;
+      prevBall.y = fr.ball.y;
+      prevBall.z = fr.ball.z;
+      hasPrevFrame = true;
       prevQuarter = pos.quarter;
     }
 
@@ -1602,7 +1609,7 @@ export function buildDualEngineAuditReport(
     render3DAnomaliesList.push(an);
   }
 
-  // 当存在权威 24Hz 时间轴时，将全量 100% 权威出手释放帧合并进 3D 展示采样流（零漏审！）
+  // 当存在权威 60Hz 时间轴时，将全量 100% 权威出手释放帧合并进 3D 展示采样流（零漏审！）
   const mergedRenderSamples =
     spatialAudit && spatialAudit.releaseFrameSamples.length > 0
       ? [

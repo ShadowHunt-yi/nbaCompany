@@ -17,11 +17,11 @@ import type {
  * 理论底座：
  * 1. Neil Dantam & Mike Stilman (RSS 2011): *The Motion Grammar: Linguistic Perception, Planning, and Control*
  *    将连续物理动作分解为上下文无关文法 G = (V, Z, P, S) + 语法制导定义（SDD）：
- *    - 感知终结符 Token (Z)：由 24Hz 真实空间帧 + Contact Graph 确定性提取（`extractFrameTokens` 真实驱动 Parse Tree）；
+ *    - 感知终结符 Token (Z)：由 60Hz 真实空间帧 + Contact Graph 确定性提取（`extractFrameTokens` 真实驱动 Parse Tree）；
  *    - 非终结符 (V) 与产生式 (P)：编码不可违背的篮球因果规则（合球后禁止二次运球、三分必须先满足清线 Token、无人拦截快攻禁回传）；
  *    - 在线守卫由 `spatialMatchEngine.ts` 实时调用，离线解析器产出 100% 忠实于真实帧序列的 `PossessionParseTree`。
  * 2. SkillMimic (CVPR 2025) Contact Graph (CG)：
- *    显式维护 6 条物理接触边位掩码，打通 24Hz 空间引擎、动捕库与 3D 2-Bone IK。
+ *    显式维护 6 条物理接触边位掩码，打通 60Hz 空间引擎、动捕库与 3D 2-Bone IK。
  */
 
 export const GRAMMAR_CONTACT_BIT = {
@@ -102,7 +102,7 @@ export interface PossessionGrammarAudit {
   readonly root: PossessionParseNode;
   readonly legal: boolean;
   readonly violations: readonly GrammarViolation[];
-  /** 每 24Hz 帧主控球/篮球 6-bit 接触图位掩码 */
+  /** 每 60Hz 帧主控球/篮球 6-bit 接触图位掩码 */
   readonly frameContactMasks: readonly number[];
   readonly transitionCount: number;
   readonly activeMocapClips: readonly string[];
@@ -468,7 +468,7 @@ export function parsePossessionMotionGrammar(
     });
   }
 
-  /** 从真实 24Hz 帧序列提取时间窗口 [s, e] 内去重后的感知终结符（真实消费 extractFrameTokens） */
+  /** 从真实 60Hz 帧序列提取时间窗口 [s, e] 内去重后的感知终结符（真实消费 extractFrameTokens） */
   const collectSpanTokens = (
     s: number,
     e: number,
@@ -476,10 +476,20 @@ export function parsePossessionMotionGrammar(
   ): MotionGrammarToken[] => {
     const out: MotionGrammarToken[] = [];
     const seen = new Set<MotionGrammarToken>();
-    for (let i = 0; i < frameCount; i++) {
+    // frames 按 timeSec 单调递增：二分定位起点并在超过 e 时提前跳出，避免 60Hz 下重复全扫！
+    let lo = 0;
+    let hi = frameCount;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (frames[mid].timeSec + 1e-4 < s) lo = mid + 1;
+      else hi = mid;
+    }
+    for (let i = lo; i < frameCount; i++) {
       const t = frames[i].timeSec;
-      if (t + 1e-4 < s || t - 1e-4 > e) continue;
-      for (const tok of frameTokensList[i]) {
+      if (t - 1e-4 > e) break;
+      const toks = frameTokensList[i];
+      for (let ti = 0; ti < toks.length; ti++) {
+        const tok = toks[ti];
         if (!seen.has(tok)) {
           seen.add(tok);
           out.push(tok);

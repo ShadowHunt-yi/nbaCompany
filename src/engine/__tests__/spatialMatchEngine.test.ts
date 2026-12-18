@@ -63,7 +63,7 @@ function resolveRealProfile(
   };
 }
 
-describe('FM-Standard Unified 24Hz Authoritative Spatial Match Engine (Option A + Rapier3D 72Hz WASM)', () => {
+describe('FM-Standard Unified 60Hz Authoritative Spatial Match Engine (Option A + Rapier3D 120Hz WASM)', () => {
   beforeAll(async () => {
     const rapier = await ensureRapierReady();
     expect(rapier).not.toBeNull();
@@ -106,16 +106,16 @@ describe('FM-Standard Unified 24Hz Authoritative Spatial Match Engine (Option A 
       );
       const spatial = compileSpatialMatch(sim, homeId, resolveRealProfile);
 
-      expect(spatial.hz).toBe(24);
+      expect(spatial.hz).toBe(60);
       expect(spatial.hz).toBe(SPATIAL_HZ);
-      expect(spatial.dtSec).toBeCloseTo(1 / 24, 6);
+      expect(spatial.dtSec).toBeCloseTo(1 / 60, 6);
       expect(spatial.dtSec).toBe(SPATIAL_DT);
       expect(spatial.possessions.length).toBe(sim.events.length);
       expect(spatial.compileMs).toBeLessThan(4000);
       expect(spatial.physicsTelemetry.backend).toBe('rapier3d-wasm');
-      expect(spatial.physicsTelemetry.substepHz).toBe(72);
-      expect(spatial.physicsTelemetry.substepHz / spatial.hz).toBe(3);
-      expect(spatial.physicsTelemetry.capsuleContactSteps).toBeGreaterThan(5000);
+      expect(spatial.physicsTelemetry.substepHz).toBe(120);
+      expect(spatial.physicsTelemetry.substepHz / spatial.hz).toBe(2);
+      expect(spatial.physicsTelemetry.capsuleContactSteps).toBeGreaterThan(12000);
       expect(spatial.physicsTelemetry.capsuleContactsResolved).toBeGreaterThan(20);
       expect(spatial.physicsTelemetry.rimCaromsSimulated).toBeGreaterThan(30);
       expect(spatial.physicsTelemetry.floorBouncesSimulated).toBeGreaterThan(5);
@@ -155,8 +155,8 @@ describe('FM-Standard Unified 24Hz Authoritative Spatial Match Engine (Option A 
       expect(fullReport.allAnomalies).toEqual([]);
       expect(fullReport.summary.verdict).toBe('PASS');
       expect(fullReport.summary.unifiedEngineMode).toBe(true);
-      expect(fullReport.summary.spatialHz).toBe(24);
-      expect(fullReport.summary.rapierSubstepHz).toBe(72);
+      expect(fullReport.summary.spatialHz).toBe(60);
+      expect(fullReport.summary.rapierSubstepHz).toBe(120);
       expect(fullReport.summary.shotAuditCoveragePct).toBe(100);
       expect(fullReport.summary.render3DReleasesAudited).toBe(fullReport.summary.shotPossessions);
       expect(fullReport.summary.maxSim3DDriftMeters).toBeLessThanOrEqual(0.02);
@@ -205,7 +205,7 @@ describe('FM-Standard Unified 24Hz Authoritative Spatial Match Engine (Option A 
     }
 
     expect(totalPossessions).toBeGreaterThan(800);
-    expect(totalFrames).toBeGreaterThan(50_000);
+    expect(totalFrames).toBeGreaterThan(125_000);
     expect(totalShots).toBeGreaterThan(600);
     expect(totalThrees).toBeGreaterThan(200);
     expect(totalRims).toBeGreaterThan(150);
@@ -391,10 +391,10 @@ describe('FM-Standard Unified 24Hz Authoritative Spatial Match Engine (Option A 
     expect(res4.anomalies.some((a) => a.rule === 'DEAD_BALL_REFEREE_OFFICIATING')).toBe(true);
   });
 
-  it('guarantees zero dribble floor penetration (ball.y >= 0.19m) and authentic 4-phase jump-shot gather/overhead-lift timing at 24Hz', () => {
+  it('guarantees zero dribble floor penetration (ball.y >= 0.19m) and authentic 4-phase jump-shot gather/overhead-lift timing at 60Hz', () => {
     const league = createInitialLeagueState('GSW');
     const sim = simulateFullGame(
-      'action-readability-24hz',
+      'action-readability-60hz',
       league.teams.GSW,
       league.teams.BOS,
       Object.values(league.players).filter((p) => p.teamId === 'GSW'),
@@ -452,12 +452,12 @@ describe('FM-Standard Unified 24Hz Authoritative Spatial Match Engine (Option A 
       }
     }
 
-    expect(dribbleFrames).toBeGreaterThan(2000);
+    expect(dribbleFrames).toBeGreaterThan(5000);
     expect(minDribbleBallY).toBeGreaterThanOrEqual(0.185);
     expect(maxDribbleBallY).toBeGreaterThanOrEqual(1.0);
     expect(jumpShotsChecked).toBeGreaterThan(40);
-    // 24Hz 下每记跳投至少 8 帧（≥ 0.333s，常规跳投 10 帧 = 0.417s，空中被封盖 8 帧）完整下蹲合球 + 举球过顶，绝不闪现！
-    expect(minJumpShotGatherFrames).toBeGreaterThanOrEqual(8);
+    // 60Hz 下每记跳投至少 18 帧（≥ 0.30s，常规跳投 26–28 帧 = 0.45s，空中被封盖 20 帧）完整下蹲合球 + 举球过顶，绝不闪现！
+    expect(minJumpShotGatherFrames).toBeGreaterThanOrEqual(18);
     // 举球至头顶 Set Point，高度清晰超过头顶（≥ 1.95m）
     expect(minOverheadBallY).toBeGreaterThanOrEqual(1.95);
   });

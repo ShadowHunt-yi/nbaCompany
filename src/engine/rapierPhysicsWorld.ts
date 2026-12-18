@@ -1,7 +1,8 @@
 import { HOOP_X, HOOP_Y } from './courtGeometry';
 
 export const UNIFIED_BALL_RADIUS = 0.19;
-export const RAPIER_BALL_SUBSTEP_HZ = 72; // 72Hz = 精准 3 × 24Hz 整除锁相子步！
+export const RAPIER_BALL_SUBSTEP_HZ = 120; // 120Hz = 精准 2 × 60Hz 整除锁相子步！
+const EMPTY_CONTACTS: RapierContactPairResult[] = [];
 
 export type RapierModule = typeof import('@dimforge/rapier3d-compat').default;
 
@@ -118,7 +119,7 @@ export class RapierBasketballCourt {
   public rimCaromsSimulated = 0;
   public floorBouncesSimulated = 0;
 
-  constructor(rapier: RapierModule, dtSec = 1 / 24) {
+  constructor(rapier: RapierModule, dtSec = 1 / 60) {
     // 1. 球员 3D 胶囊体碰撞世界（无重力，专门处理 10 人宽/窄相碰撞检测与法线流形求解）
     this.playerWorld = new rapier.World({ x: 0, y: 0, z: 0 });
     this.playerWorld.timestep = dtSec;
@@ -141,7 +142,7 @@ export class RapierBasketballCourt {
       this.playerColliders.push(col);
     }
 
-    // 2. 篮球 3D 刚体弹道与篮筐/篮板/地板物理世界（-9.81 m/s² 重力 + 72Hz 精确 3×24Hz 整除子步 + CCD 防穿模）
+    // 2. 篮球 3D 刚体弹道与篮筐/篮板/地板物理世界（-9.81 m/s² 重力 + 120Hz 精确 2×60Hz 整除子步 + CCD 防穿模）
     this.ballWorld = new rapier.World({ x: 0, y: -9.81, z: 0 });
     this.ballWorld.timestep = 1 / RAPIER_BALL_SUBSTEP_HZ;
     this.ballWorld.numSolverIterations = 4;
@@ -205,7 +206,7 @@ export class RapierBasketballCourt {
   public detectAndSolveCapsuleContacts(
     players: ReadonlyArray<RapierPlayerInput>
   ): RapierContactPairResult[] {
-    if (this.disposed || players.length !== 10) return [];
+    if (this.disposed || players.length !== 10) return EMPTY_CONTACTS;
     this.capsuleContactSteps += 1;
 
     // 零分配纯 JS 宽相水平距离初筛（双胶囊外径 0.70m，放宽至 0.80m²=0.64m² 安全阈值）：
@@ -224,7 +225,7 @@ export class RapierBasketballCourt {
         }
       }
     }
-    if (pairCount === 0) return [];
+    if (pairCount === 0) return EMPTY_CONTACTS;
 
     for (let i = 0; i < 10; i++) {
       const p = players[i];
@@ -317,7 +318,7 @@ export class RapierBasketballCourt {
     offSign: 1 | -1,
     kind: 'rim-miss' | 'block-swat',
     seed: number,
-    dtSec = 1 / 24
+    dtSec = 1 / 60
   ): RapierCaromSample[] {
     if (this.disposed || totalTicks <= 0) return [];
     this.rimCaromsSimulated += 1;
@@ -365,7 +366,7 @@ export class RapierBasketballCourt {
       let hitBackboard = false;
       let hitFloor = false;
 
-      // 每 1 个 24Hz 帧（1/24s）执行精准 3 次 72Hz Rapier 刚体子步求解（零半步相位漂移！）
+      // 每 1 个 60Hz 帧（1/60s）执行精准 2 次 120Hz Rapier 刚体子步求解（零半步相位漂移！）
       const substepsPerFrame = Math.max(1, Math.round(dtSec * RAPIER_BALL_SUBSTEP_HZ));
       for (let sub = 0; sub < substepsPerFrame; sub++) {
         this.ballWorld.step();
@@ -410,7 +411,7 @@ export class RapierBasketballCourt {
     fromPos: { x: number; y: number; z: number },
     toPos: { x: number; y: number; z: number },
     totalTicks: number,
-    dtSec = 1 / 24
+    dtSec = 1 / 60
   ): Array<{ x: number; y: number; z: number }> {
     if (this.disposed || totalTicks <= 0) return [];
     this.floorBouncesSimulated += 1;

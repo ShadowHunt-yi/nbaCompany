@@ -1,0 +1,16 @@
+src/features/simcast/heroSkinnedRig.ts
+  h_6984196a933a03 2144-2284
+src/features/simcast/proceduralAnimEngine.ts
+  h_6984196a933a03 1116-1162,1609,1611-1616,1619-1652,1657,1659-1664,1666-1702,1707,1709-1711,1713,1715-1720,1722-1725,1727-1730,1894,1897-1904,1907-1908,1910-1939,1944,1947-1952,1955-1989,2856,2917-2918
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "7a1ab8f9a207b977d7c039d81a9a0a0647aa7cc2",
+  "prompts": {},
+  "humans": {
+    "h_6984196a933a03": {
+      "author": "qiyi <1724747604@qq.com>"
+    }
+  }
+}

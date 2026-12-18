@@ -19,6 +19,7 @@ const ASSET_BASE = (import.meta.env?.BASE_URL ?? '/').replace(/\/?$/, '/');
 export const HERO_ATHLETE_GLB_URL = `${ASSET_BASE}assets/models/hero-athlete.glb`;
 
 export const HERO_PELVIS_Y = 0.74;
+export const HERO_SPINE_Y = 0.08;
 export const HERO_HIP_X = 0.132;
 export const HERO_CLAVICLE_X = 0.11;
 export const HERO_CLAVICLE_Y = 0.34;
@@ -84,6 +85,33 @@ export const HERO_MESH_NAMES = [
   'HeroShoes',
 ] as const;
 
+export type HeroExpressionMood =
+  | 'neutral'
+  | 'focus'
+  | 'intense'
+  | 'celebrate'
+  | 'frustrated';
+
+export const HERO_EXPRESSION_MOODS: readonly HeroExpressionMood[] = [
+  'neutral',
+  'focus',
+  'intense',
+  'celebrate',
+  'frustrated',
+] as const;
+
+export interface HeroClothInertiaState {
+  swayX: number;
+  swayZ: number;
+  hemLiftY: number;
+  velX: number;
+  velZ: number;
+  velY: number;
+  appliedSwayX: number;
+  appliedSwayZ: number;
+  appliedHemLiftY: number;
+}
+
 export interface HeroRigCreateOpts {
   teamSide?: 'home' | 'away';
   primaryColor?: THREE.Color | THREE.ColorRepresentation;
@@ -91,11 +119,14 @@ export interface HeroRigCreateOpts {
   skinHex?: number;
   jerseyTexture?: THREE.Texture | null;
   faceTexture?: THREE.Texture | null;
+  expression?: HeroExpressionMood;
   castShadow?: boolean;
 }
 
 export interface HeroTeamUniformOpts {
   jerseyTexture?: THREE.Texture | null;
+  faceTexture?: THREE.Texture | null;
+  expression?: HeroExpressionMood;
   primaryColor: THREE.Color;
   secondaryColor: THREE.Color;
   skinHex: number;
@@ -138,6 +169,9 @@ export interface HeroSkinnedRig {
   };
   upperArmLen: number;
   foreArmLen: number;
+  skinHex: number;
+  expressionMood: HeroExpressionMood;
+  clothInertia: HeroClothInertiaState;
   dispose(): void;
 }
 
@@ -145,10 +179,14 @@ export interface HeroSkinnedRig {
 let cachedHeroAssetPromise: Promise<THREE.Group | null> | null = null;
 let cachedFallbackTemplate: THREE.Group | null = null;
 
-// Cached pure-JS procedural DataTextures for HeroShoes (white sole + contrast upper + white NBA crew sock)
-// and HeroShorts (waistband + vertical side stripes + hem piping). Works in both WebGL and Node/Vitest!
+// Cached pure-JS procedural DataTextures for HeroShoes (white sole + contrast upper + white NBA crew sock),
+// HeroShorts (waistband + vertical side stripes + hem piping), HeroHead expressive faces + catchlights,
+// and shared skin/fabric micro-detail bump maps. Zero DOM dependencies — works in WebGL and Node/Vitest!
 const heroShoeTexCache = new Map<string, THREE.DataTexture>();
 const heroShortsTexCache = new Map<string, THREE.DataTexture>();
+const heroFaceTexCache = new Map<string, THREE.DataTexture>();
+let cachedSkinMicroTex: THREE.DataTexture | null = null;
+let cachedFabricWeaveTex: THREE.DataTexture | null = null;
 
 function clampByte(v: number): number {
   return Math.max(0, Math.min(255, Math.round(v)));
@@ -324,13 +362,20 @@ export function getHeroShortsTexture(
   const h = 128;
   const data = new Uint8Array(w * h * 4);
 
-  // Match Modular LOD athletic shorts depth (primaryColor * 0.62)
-  const br = primaryColor.r * 255 * 0.62;
-  const bg = primaryColor.g * 255 * 0.62;
-  const bb = primaryColor.b * 255 * 0.62;
-  const sr = secondaryColor.r * 255;
-  const sg = secondaryColor.g * 255;
-  const sb = secondaryColor.b * 255;
+  // Convert working-space linear THREE.Color -> sRGB before writing into SRGBColorSpace DataTexture
+  // (avoids double-gamma darkening so HeroShorts & HeroJersey read as one cohesive NBA uniform kit!)
+  const pSrgb = { r: 0, g: 0, b: 0 };
+  const sSrgb = { r: 0, g: 0, b: 0 };
+  primaryColor.getRGB(pSrgb, THREE.SRGBColorSpace);
+  secondaryColor.getRGB(sSrgb, THREE.SRGBColorSpace);
+
+  // Subtle 0.90x sRGB (~0.80x linear) athletic shorts depth below jersey primary
+  const br = pSrgb.r * 255 * 0.90;
+  const bg = pSrgb.g * 255 * 0.90;
+  const bb = pSrgb.b * 255 * 0.90;
+  const sr = sSrgb.r * 255;
+  const sg = sSrgb.g * 255;
+  const sb = sSrgb.b * 255;
 
   for (let py = 0; py < h; py++) {
     const v = py / (h - 1);
@@ -397,6 +442,576 @@ export function getHeroShortsTexture(
 
   heroShortsTexCache.set(key, tex);
   return tex;
+}
+
+function hash2D(x: number, y: number, seed: number): number {
+  let h = (Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(seed, 1442695041)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 0xffffffff;
+}
+
+function smoothstep01(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / Math.max(1e-6, edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Shared seamless tileable athletic skin micro-pore / sheen breakup height DataTexture (64×64).
+ * Cached once globally and reused across all Hero rigs with zero extra draw calls.
+ */
+export function getHeroSkinMicroTexture(): THREE.DataTexture {
+  if (cachedSkinMicroTex) return cachedSkinMicroTex;
+
+  const size = 64;
+  const data = new Uint8Array(size * size * 4);
+  const twoPi = Math.PI * 2;
+
+  for (let py = 0; py < size; py++) {
+    const ty = (py / size) * twoPi;
+    for (let px = 0; px < size; px++) {
+      const tx = (px / size) * twoPi;
+      // Seamless periodic skin micro-grain + fine organic pore dimples
+      const grain =
+        Math.sin(tx * 4 + ty * 3) * 0.22 +
+        Math.cos(tx * 7 - ty * 5) * 0.18 +
+        Math.sin(tx * 11 + ty * 9) * 0.14;
+      const poreCellX = (px % 8) / 8 - 0.5;
+      const poreCellY = (py % 8) / 8 - 0.5;
+      const poreJitterX = (hash2D(px >> 3, py >> 3, 17) - 0.5) * 0.35;
+      const poreJitterY = (hash2D(px >> 3, py >> 3, 31) - 0.5) * 0.35;
+      const poreDist = Math.hypot(poreCellX - poreJitterX, poreCellY - poreJitterY);
+      const poreDip = Math.exp(-Math.pow(poreDist / 0.16, 2)) * 0.42;
+      const fineNoise = (hash2D(px & 63, py & 63, 73) - 0.5) * 0.32;
+
+      const hVal = clampByte(132 + (grain + fineNoise - poreDip) * 56);
+      const idx = (py * size + px) * 4;
+      data[idx] = hVal;
+      data[idx + 1] = hVal;
+      data[idx + 2] = hVal;
+      data[idx + 3] = 255;
+    }
+  }
+
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(8, 8);
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.userData.heroSharedTex = true;
+  tex.needsUpdate = true;
+
+  cachedSkinMicroTex = tex;
+  return tex;
+}
+
+/**
+ * Shared seamless tileable NBA athletic mesh micro-weave bump DataTexture (64×64).
+ * Renders staggered breathable eyelet perforations + warp/weft knit ridges in closeup.
+ */
+export function getHeroFabricWeaveTexture(): THREE.DataTexture {
+  if (cachedFabricWeaveTex) return cachedFabricWeaveTex;
+
+  const size = 64;
+  const data = new Uint8Array(size * size * 4);
+  const twoPi = Math.PI * 2;
+
+  for (let py = 0; py < size; py++) {
+    for (let px = 0; px < size; px++) {
+      // Staggered diamond mesh eyelet grid (period 8×8 with half-step staggered rows)
+      const rowBlock = py >> 2;
+      const fx = ((px + (rowBlock & 1) * 4) % 8) / 8 - 0.5;
+      const fy = (py % 4) / 4 - 0.5;
+      const holeR = Math.hypot(fx * 1.45, fy * 1.15);
+      // Perforated eyelet dimple in the center, raised woven knit bridge around edges
+      const eyelet = Math.exp(-Math.pow(holeR / 0.28, 2));
+      const warpWeft =
+        0.5 * Math.cos((px / size) * twoPi * 16) * Math.cos((py / size) * twoPi * 16) +
+        0.25 * Math.sin((px / size) * twoPi * 32);
+
+      const hVal = clampByte(154 + warpWeft * 26 - eyelet * 92);
+      const idx = (py * size + px) * 4;
+      data[idx] = hVal;
+      data[idx + 1] = hVal;
+      data[idx + 2] = hVal;
+      data[idx + 3] = 255;
+    }
+  }
+
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(14, 14);
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.userData.heroSharedTex = true;
+  tex.needsUpdate = true;
+
+  cachedFabricWeaveTex = tex;
+  return tex;
+}
+
+interface HeroMoodParams {
+  browTilt: number;      // negative = lowered inner brow (focused/intense), positive = raised inner
+  browDrop: number;      // vertical brow shift (+ up, - down)
+  furrow: number;        // glabella crease shadow strength
+  lidSquint: number;     // positive = athletic determined squint, negative = wide open
+  mouthCurve: number;    // positive = smile corners up, negative = tense/frown corners down
+  mouthOpen: number;     // vertical mouth opening (0 = closed, >0 = parted with natural teeth glint)
+  mouthHalfW: number;    // mouth half-width in u
+}
+
+const HERO_MOOD_TABLE: Record<HeroExpressionMood, HeroMoodParams> = {
+  neutral: {
+    browTilt: 0.0,
+    browDrop: 0.0,
+    furrow: 0.12,
+    lidSquint: 0.0,
+    mouthCurve: 0.0,
+    mouthOpen: 0.0,
+    mouthHalfW: 0.029,
+  },
+  focus: {
+    browTilt: -0.010,
+    browDrop: -0.007,
+    furrow: 0.48,
+    lidSquint: 0.18,
+    mouthCurve: -0.0025,
+    mouthOpen: 0.0,
+    mouthHalfW: 0.027,
+  },
+  intense: {
+    browTilt: -0.016,
+    browDrop: -0.011,
+    furrow: 0.74,
+    lidSquint: 0.24,
+    mouthCurve: -0.005,
+    mouthOpen: 0.009,
+    mouthHalfW: 0.032,
+  },
+  celebrate: {
+    browTilt: 0.006,
+    browDrop: 0.012,
+    furrow: 0.06,
+    lidSquint: -0.06,
+    mouthCurve: 0.012,
+    mouthOpen: 0.011,
+    mouthHalfW: 0.035,
+  },
+  frustrated: {
+    browTilt: 0.012,
+    browDrop: -0.006,
+    furrow: 0.66,
+    lidSquint: 0.14,
+    mouthCurve: -0.010,
+    mouthOpen: 0.004,
+    mouthHalfW: 0.030,
+  },
+};
+
+/**
+ * Generates (and caches) a crisp 512×256 zero-DOM RGBA DataTexture for `HeroHead`
+ * mapped cleanly to `HeroHead`'s non-mirrored front-face cylindrical UV (+Z center at u = 0.25,
+ * chin at v = 0.0, crown at v = 1.0, flipY = false):
+ * - Warm athletic skin tonal sculpting (forehead warmth, nose bridge highlight, cheekbones,
+ *   brow ridge shadow, sculpted jawline & under-chin AO, micro-pore skin variation)
+ * - Crisp eyes mapped onto both sculpted eyeball domes (u = 0.25 ± 0.0462, v = 0.519):
+ *   calibrated off-white sclera, dark athletic iris with limbal ring, deep pupil, and
+ *   bright white arena specular catchlight dot in each eye
+ * - 5 subtle athletic expression variants (`neutral | focus | intense | celebrate | frustrated`)
+ */
+export function getHeroFaceTexture(
+  skinHex: number,
+  expression: HeroExpressionMood = 'neutral'
+): THREE.DataTexture {
+  const safeHex = Number.isFinite(skinHex) ? (skinHex >>> 0) & 0xffffff : 0xc8916b;
+  const mood: HeroExpressionMood = HERO_MOOD_TABLE[expression] ? expression : 'neutral';
+  const key = `${safeHex.toString(16).padStart(6, '0')}-${mood}`;
+  const cached = heroFaceTexCache.get(key);
+  if (cached) return cached;
+
+  const w = 512;
+  const h = 256;
+  const data = new Uint8Array(w * h * 4);
+
+  const sr = (safeHex >> 16) & 0xff;
+  const sg = (safeHex >> 8) & 0xff;
+  const sb = safeHex & 0xff;
+
+  const mp = HERO_MOOD_TABLE[mood];
+
+  // Derived natural facial palette scaled proportionally to skin tone (works across all skin tones)
+  const browR = Math.max(18, sr * 0.20);
+  const browG = Math.max(15, sg * 0.16);
+  const browB = Math.max(14, sb * 0.14);
+
+  const upperLipR = Math.min(255, sr * 0.72 + 22);
+  const upperLipG = Math.min(255, sg * 0.54 + 8);
+  const upperLipB = Math.min(255, sb * 0.52 + 8);
+
+  const lowerLipR = Math.min(255, sr * 0.86 + 26);
+  const lowerLipG = Math.min(255, sg * 0.66 + 10);
+  const lowerLipB = Math.min(255, sb * 0.64 + 10);
+
+  const eyeCenterOffsetU = 0.0462;
+  const eyeCenterV = 0.519;
+
+  for (let py = 0; py < h; py++) {
+    // DataTexture flipY = false => py=0 is v=0.0 (chin), py=h-1 is v=1.0 (crown)
+    const v = py / (h - 1);
+
+    // Base vertical arena ambient light gradient (warm crown/forehead, deeper under-chin/nape shadow)
+    const underChinShade = 0.78 + 0.22 * smoothstep01(0.0, 0.22, v);
+    const crownWarmth = 1.0 + 0.04 * smoothstep01(0.55, 0.88, v);
+    const baseVertScale = underChinShade * crownWarmth;
+
+    for (let px = 0; px < w; px++) {
+      const u = px / (w - 1);
+      const idx = (py * w + px) * 4;
+
+      // Subtle deterministic micro-grain across all skin so no flat plastic surface
+      const microGrain = 1.0 + (hash2D(px, py, safeHex & 0xffff) - 0.5) * 0.042;
+      let r = sr * baseVertScale * microGrain;
+      let g = sg * baseVertScale * microGrain;
+      let b = sb * baseVertScale * microGrain;
+
+      // Subtle ear-shell recess shading at lateral sides (u ≈ 0.025 and u ≈ 0.475)
+      const distEar = Math.min(Math.abs(u - 0.025), Math.abs(u - 0.475));
+      if (distEar < 0.032 && v > 0.40 && v < 0.60) {
+        const earAO = Math.exp(-Math.pow(distEar / 0.015, 2) - Math.pow((v - 0.50) / 0.055, 2));
+        const earScale = 1 - 0.14 * earAO;
+        r *= earScale;
+        g *= earScale;
+        b *= earScale;
+      }
+
+      // Front-face tonal sculpting & anatomical features (u ∈ [0.08, 0.42], v ∈ [0.10, 0.82])
+      const du = u - 0.25;
+      const absDu = Math.abs(du);
+
+      if (absDu < 0.17 && v > 0.10 && v < 0.82) {
+        // 1. Forehead warm key-light highlight
+        const foreheadHi = Math.exp(-Math.pow(absDu / 0.068, 2) - Math.pow((v - 0.68) / 0.075, 2));
+        // 2. Nose bridge vertical specular warmth + tip highlight
+        const noseBridgeHi =
+          Math.exp(-Math.pow(absDu / 0.011, 2) - Math.pow((v - 0.48) / 0.075, 2)) +
+          0.65 * Math.exp(-Math.pow(absDu / 0.013, 2) - Math.pow((v - 0.42) / 0.028, 2));
+        // 3. Cheekbone warm athletic glow (subsurface warmth, natural across all skin tones)
+        const cheekWarm = Math.exp(
+          -Math.pow((absDu - 0.064) / 0.034, 2) - Math.pow((v - 0.43) / 0.058, 2)
+        );
+        // 4. Sculpted lower-cheek / jaw plane shadow & chin highlight
+        const jawHollow = Math.exp(
+          -Math.pow((absDu - 0.086) / 0.034, 2) - Math.pow((v - 0.31) / 0.075, 2)
+        );
+        const chinHi = Math.exp(-Math.pow(absDu / 0.026, 2) - Math.pow((v - 0.185) / 0.038, 2));
+        // 5. Lateral nose-wall shadows & subtle under-nose / nostril recesses
+        const noseWallSh = Math.exp(
+          -Math.pow((absDu - 0.017) / 0.008, 2) - Math.pow((v - 0.455) / 0.055, 2)
+        );
+        const underNoseSh = Math.exp(
+          -Math.pow(absDu / 0.020, 2) - Math.pow((v - 0.392) / 0.014, 2)
+        );
+        const nostrilSh = Math.exp(
+          -Math.pow((absDu - 0.0105) / 0.0042, 2) - Math.pow((v - 0.396) / 0.008, 2)
+        );
+        // 6. Eye socket orbital AO shadow & brow-ridge upper highlight
+        const socketAO = Math.exp(
+          -Math.pow((absDu - eyeCenterOffsetU) / 0.024, 2) - Math.pow((v - 0.525) / 0.032, 2)
+        );
+        const browHighlight = Math.exp(
+          -Math.pow((absDu - 0.044) / 0.034, 2) - Math.pow((v - 0.618) / 0.022, 2)
+        );
+        // 7. Glabella (between-brows) furrow shadow modulated by expression mood
+        const glabellaFurrow =
+          mp.furrow *
+          Math.exp(-Math.pow(absDu / 0.011, 2) - Math.pow((v - (0.578 + mp.browDrop * 0.5)) / 0.022, 2));
+        // 8. Mentolabial shadow right beneath lower lip
+        const underLipSh = Math.exp(
+          -Math.pow(absDu / 0.024, 2) - Math.pow((v - 0.252) / 0.018, 2)
+        );
+
+        const lift =
+          foreheadHi * 0.09 +
+          noseBridgeHi * 0.11 +
+          browHighlight * 0.06 +
+          chinHi * 0.07;
+        const darken =
+          jawHollow * 0.14 +
+          noseWallSh * 0.13 +
+          underNoseSh * 0.18 +
+          nostrilSh * 0.34 +
+          socketAO * 0.24 +
+          glabellaFurrow * 0.22 +
+          underLipSh * 0.16;
+
+        const toneMul = 1.0 + lift - darken;
+        r = r * toneMul + cheekWarm * (14 + sr * 0.04);
+        g = g * toneMul + cheekWarm * 3;
+        b = b * toneMul + cheekWarm * 1;
+
+        // --- 9. Expressive Eyes (sclera + dark athletic iris + pupil + bright white arena catchlights) ---
+        const eyeDu = absDu - eyeCenterOffsetU;
+        const eyeDv = v - eyeCenterV;
+        if (Math.abs(eyeDu) < 0.022 && Math.abs(eyeDv) < 0.024) {
+          // Signed eye horizontal coordinate (positive toward viewer's right in both eyes for consistent catchlight)
+          const signedEyeU = du < 0 ? u - (0.25 - eyeCenterOffsetU) : u - (0.25 + eyeCenterOffsetU);
+
+          const rxU = 0.0155;
+          const xNorm = eyeDu / rxU;
+          if (Math.abs(xNorm) < 1.18) {
+            const archProfile = Math.max(0, 1 - xNorm * xNorm);
+            const ryTop = 0.0124 * (1 - mp.lidSquint * 0.26) * Math.pow(archProfile, 0.62);
+            const ryBot = 0.0098 * (1 - mp.lidSquint * 0.24) * Math.pow(archProfile, 0.72);
+
+            // Soft almond eyelid aperture mask
+            const topMargin = ryTop - eyeDv;
+            const botMargin = eyeDv + ryBot;
+            const insideEye =
+              Math.abs(xNorm) < 1.0
+                ? smoothstep01(-0.0014, 0.0014, Math.min(topMargin, botMargin))
+                : 0;
+
+            if (insideEye > 0.001) {
+              // Calibrated off-white sclera (prevents bloom blowout while staying crisp)
+              const upperLidShadow = 0.76 + 0.24 * smoothstep01(0.0, 0.0065, topMargin);
+              const cornerWarm = smoothstep01(0.68, 1.0, Math.abs(xNorm)) * 0.22;
+              let er = (236 * upperLidShadow) * (1 - cornerWarm) + 205 * cornerWarm;
+              let eg = (234 * upperLidShadow) * (1 - cornerWarm) + 160 * cornerWarm;
+              let eb = (230 * upperLidShadow) * (1 - cornerWarm) + 152 * cornerWarm;
+
+              // Circular iris in 3D space (aspect ratio rV / rU = 1.523)
+              const rIrisU = 0.0068;
+              const rIrisV = 0.0104;
+              const irisNorm = Math.hypot(signedEyeU / rIrisU, (eyeDv - 0.0005) / rIrisV);
+
+              if (irisNorm < 1.08) {
+                const irisAlpha = 1 - smoothstep01(0.86, 1.06, irisNorm);
+                // Rich deep chestnut/espresso athletic iris with crisp dark limbal outer ring
+                const limbal = smoothstep01(0.70, 0.96, irisNorm);
+                const lowerBounce = Math.max(0, -(eyeDv / rIrisV)) * 0.35 * (1 - limbal);
+                let ir = (66 + lowerBounce * 42) * (1 - limbal * 0.62);
+                let ig = (44 + lowerBounce * 28) * (1 - limbal * 0.65);
+                let ib = (32 + lowerBounce * 18) * (1 - limbal * 0.60);
+
+                // Jet-black pupil center
+                const pupilNorm = irisNorm / 0.48;
+                if (pupilNorm < 1.15) {
+                  const pupilAlpha = 1 - smoothstep01(0.78, 1.12, pupilNorm);
+                  ir = ir * (1 - pupilAlpha) + 10 * pupilAlpha;
+                  ig = ig * (1 - pupilAlpha) + 10 * pupilAlpha;
+                  ib = ib * (1 - pupilAlpha) + 14 * pupilAlpha;
+                }
+
+                er = er * (1 - irisAlpha) + ir * irisAlpha;
+                eg = eg * (1 - irisAlpha) + ig * irisAlpha;
+                eb = eb * (1 - irisAlpha) + ib * irisAlpha;
+              }
+
+              // Primary bright white arena specular catchlight dot (upper-left key light in BOTH eyes)
+              const catch1Norm = Math.hypot(
+                (signedEyeU + 0.0024) / 0.0022,
+                (eyeDv - 0.0036) / 0.0033
+              );
+              if (catch1Norm < 1.25) {
+                const c1 = 1 - smoothstep01(0.45, 1.22, catch1Norm);
+                er = er * (1 - c1) + 255 * c1;
+                eg = eg * (1 - c1) + 255 * c1;
+                eb = eb * (1 - c1) + 255 * c1;
+              }
+
+              // Subtle secondary warm rim catchlight glint on opposite lower iris quadrant
+              const catch2Norm = Math.hypot(
+                (signedEyeU - 0.0028) / 0.0012,
+                (eyeDv + 0.0026) / 0.0018
+              );
+              if (catch2Norm < 1.2) {
+                const c2 = (1 - smoothstep01(0.35, 1.18, catch2Norm)) * 0.58;
+                er = er * (1 - c2) + 235 * c2;
+                eg = eg * (1 - c2) + 240 * c2;
+                eb = eb * (1 - c2) + 248 * c2;
+              }
+
+              r = r * (1 - insideEye) + er * insideEye;
+              g = g * (1 - insideEye) + eg * insideEye;
+              b = b * (1 - insideEye) + eb * insideEye;
+            }
+
+            // Crisp upper lash line framing the top of the eye
+            if (Math.abs(xNorm) < 1.04) {
+              const distUpperLash = Math.abs(eyeDv - (ryTop + 0.0010));
+              const lashAlpha =
+                Math.exp(-Math.pow(distUpperLash / 0.0024, 2)) *
+                (1 - smoothstep01(0.86, 1.04, Math.abs(xNorm))) *
+                0.76;
+              if (lashAlpha > 0.01) {
+                r = r * (1 - lashAlpha) + browR * 0.65 * lashAlpha;
+                g = g * (1 - lashAlpha) + browG * 0.65 * lashAlpha;
+                b = b * (1 - lashAlpha) + browB * 0.65 * lashAlpha;
+              }
+
+              // Subtle eyelid crease slightly above upper lash
+              const distCrease = Math.abs(eyeDv - (ryTop + 0.0068));
+              const creaseAlpha =
+                Math.exp(-Math.pow(distCrease / 0.0022, 2)) *
+                (1 - smoothstep01(0.75, 1.02, Math.abs(xNorm))) *
+                0.22;
+              r *= 1 - creaseAlpha;
+              g *= 1 - creaseAlpha;
+              b *= 1 - creaseAlpha;
+            }
+          }
+        }
+
+        // --- 10. Sculpted Expressive Eyebrows (modulated cleanly by HeroExpressionMood) ---
+        if (absDu > 0.018 && absDu < 0.078 && v > 0.545 && v < 0.645) {
+          // tBrow: 0 at inner brow (near nose), 1 at outer temple tail
+          const tBrow = (absDu - 0.022) / 0.052;
+          if (tBrow > -0.12 && tBrow < 1.12) {
+            const arch = Math.sin(Math.max(0, Math.min(1, tBrow)) * Math.PI) * 0.0085;
+            // Mood browTilt shifts inner edge vertically vs outer edge
+            const tiltOffset = mp.browTilt * (1 - 2 * Math.max(0, Math.min(1, tBrow)));
+            const browCenterV = 0.590 + mp.browDrop + arch + tiltOffset;
+            const browHalfH = 0.0072 * (1 - 0.42 * Math.max(0, tBrow - 0.35));
+            const dvBrow = Math.abs(v - browCenterV);
+
+            const horizFade =
+              smoothstep01(-0.08, 0.14, tBrow) * (1 - smoothstep01(0.80, 1.08, tBrow));
+            const vertFade = 1 - smoothstep01(browHalfH * 0.45, browHalfH * 1.25, dvBrow);
+            const browAlpha = horizFade * vertFade * 0.84;
+
+            if (browAlpha > 0.01) {
+              // Subtle hair-strand micro-texture inside brow
+              const hairTex = 0.90 + 0.18 * hash2D(px, py >> 1, 91);
+              r = r * (1 - browAlpha) + browR * hairTex * browAlpha;
+              g = g * (1 - browAlpha) + browG * hairTex * browAlpha;
+              b = b * (1 - browAlpha) + browB * hairTex * browAlpha;
+            }
+          }
+        }
+
+        // --- 11. Athletic Lips & Mouth Expression ---
+        if (absDu < mp.mouthHalfW + 0.010 && v > 0.255 && v < 0.355) {
+          const mx = absDu / mp.mouthHalfW;
+          if (mx < 1.12) {
+            // Mouth centerline curve (smile lifts outer corners, frown drops outer corners)
+            const cornerCurve = mp.mouthCurve * mx * mx;
+            const mouthCenterV = 0.300 + cornerCurve;
+            const widthEnv = Math.pow(Math.max(0, 1 - mx * mx), 0.55);
+
+            // Cupid's bow dip at center of upper lip
+            const cupidsDip = 0.0024 * Math.exp(-Math.pow(mx / 0.24, 2));
+            const upperLipTop = mouthCenterV + mp.mouthOpen * 0.45 + 0.0105 * widthEnv - cupidsDip;
+            const lowerLipBot = mouthCenterV - mp.mouthOpen * 0.55 - 0.0125 * widthEnv;
+            const gapTop = mouthCenterV + mp.mouthOpen * 0.48 * widthEnv;
+            const gapBot = mouthCenterV - mp.mouthOpen * 0.48 * widthEnv;
+
+            // Lip body blend
+            const inUpper =
+              mx < 1.0
+                ? smoothstep01(-0.002, 0.002, upperLipTop - v) *
+                  smoothstep01(-0.0015, 0.0015, v - gapTop)
+                : 0;
+            const inLower =
+              mx < 1.0
+                ? smoothstep01(-0.002, 0.002, v - lowerLipBot) *
+                  smoothstep01(-0.0015, 0.0015, gapBot - v)
+                : 0;
+
+            if (inUpper > 0.01) {
+              const a = inUpper * 0.72;
+              r = r * (1 - a) + upperLipR * a;
+              g = g * (1 - a) + upperLipG * a;
+              b = b * (1 - a) + upperLipB * a;
+            }
+            if (inLower > 0.01) {
+              // Subtle lower-lip overhead sheen
+              const lipSpec = Math.exp(-Math.pow(mx / 0.55, 2)) * 12;
+              const a = inLower * 0.68;
+              r = r * (1 - a) + (lowerLipR + lipSpec) * a;
+              g = g * (1 - a) + (lowerLipG + lipSpec * 0.85) * a;
+              b = b * (1 - a) + (lowerLipB + lipSpec * 0.8) * a;
+            }
+
+            // Mouth parting crease or open-mouth interior + subtle athletic teeth glint
+            if (mp.mouthOpen > 0.002 && mx < 0.92) {
+              const inGap =
+                smoothstep01(-0.0012, 0.0012, gapTop - v) *
+                smoothstep01(-0.0012, 0.0012, v - gapBot);
+              if (inGap > 0.01) {
+                // Dark mouth interior with natural off-white upper teeth strip
+                let mr = 38;
+                let mg = 18;
+                let mb = 20;
+                const inTeeth =
+                  mx < 0.74 &&
+                  v > mouthCenterV - mp.mouthOpen * 0.14 * widthEnv &&
+                  v < gapTop - 0.0005;
+                if (inTeeth) {
+                  const teethShade = 0.88 + 0.12 * (1 - mx);
+                  mr = 228 * teethShade;
+                  mg = 224 * teethShade;
+                  mb = 216 * teethShade;
+                }
+                r = r * (1 - inGap * 0.92) + mr * inGap * 0.92;
+                g = g * (1 - inGap * 0.92) + mg * inGap * 0.92;
+                b = b * (1 - inGap * 0.92) + mb * inGap * 0.92;
+              }
+            } else if (mx < 1.02) {
+              // Subtle closed-lip parting seam
+              const distSeam = Math.abs(v - mouthCenterV);
+              const seamAlpha =
+                Math.exp(-Math.pow(distSeam / 0.0020, 2)) *
+                (1 - smoothstep01(0.84, 1.02, mx)) *
+                0.52;
+              r = r * (1 - seamAlpha) + upperLipR * 0.45 * seamAlpha;
+              g = g * (1 - seamAlpha) + upperLipG * 0.42 * seamAlpha;
+              b = b * (1 - seamAlpha) + upperLipB * 0.42 * seamAlpha;
+            }
+          }
+        }
+      }
+
+      setPixelRgba(data, idx, r, g, b);
+    }
+  }
+
+  const tex = new THREE.DataTexture(data, w, h, THREE.RGBAFormat);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.userData.heroSharedTex = true;
+  tex.userData.heroFaceTex = true;
+  tex.needsUpdate = true;
+
+  heroFaceTexCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * O(1) zero-allocation expression swap on `HeroHead`.
+ * Skips all work when the requested mood & cached face texture are already active.
+ */
+export function applyHeroExpression(hero: HeroSkinnedRig, mood: HeroExpressionMood): void {
+  const headMat = hero.materials.headMat;
+  const nextTex = getHeroFaceTexture(hero.skinHex, mood);
+  if (hero.expressionMood === mood && headMat.map === nextTex) {
+    return;
+  }
+  const hadMap = Boolean(headMat.map);
+  hero.expressionMood = mood;
+  headMat.map = nextTex;
+  headMat.color.setHex(0xffffff);
+  if (!hadMap) {
+    headMat.needsUpdate = true;
+  }
 }
 
 // Pre-allocated scratch math objects for zero-GC runtime updates
@@ -665,22 +1280,34 @@ export function createHeroSkinnedRigFromAsset(
   const primaryColor = toThreeColor(opts.primaryColor, 0x1d4ed8);
   const secondaryColor = toThreeColor(opts.secondaryColor, 0xf8fafc);
   const skinHex = opts.skinHex ?? 0xc8916b;
+  const initialExpression: HeroExpressionMood = opts.expression ?? 'neutral';
   const isHome = (opts.teamSide ?? 'home') === 'home';
 
+  const skinMicroTex = getHeroSkinMicroTexture();
+  const fabricWeaveTex = getHeroFabricWeaveTexture();
+  const initialFaceTex = opts.faceTexture ?? getHeroFaceTexture(skinHex, initialExpression);
+
+  // Calibrated athletic skin sheen & micro-detail (strictly anti-overexposure: emissiveIntensity = 0)
   const skinMat = new THREE.MeshStandardMaterial({
     color: skinHex,
-    roughness: 0.66,
-    metalness: 0.01,
-    envMapIntensity: 0.34,
+    roughness: 0.56,
+    metalness: 0.02,
+    bumpMap: skinMicroTex,
+    bumpScale: 0.0025,
+    envMapIntensity: 0.42,
+    emissive: 0x000000,
+    emissiveIntensity: 0,
   });
   const jerseyMat = new THREE.MeshStandardMaterial({
     color: opts.jerseyTexture ? 0xffffff : primaryColor.clone(),
     map: opts.jerseyTexture ?? null,
-    roughness: 0.78,
+    roughness: 0.74,
     metalness: 0.02,
+    bumpMap: fabricWeaveTex,
+    bumpScale: 0.004,
     envMapIntensity: 0.34,
-    emissive: primaryColor.clone(),
-    emissiveIntensity: 0.03,
+    emissive: opts.jerseyTexture ? primaryColor.clone() : new THREE.Color(0x000000),
+    emissiveIntensity: opts.jerseyTexture ? 0.02 : 0,
   });
   const shortsTex = getHeroShortsTexture(primaryColor, secondaryColor);
   const shoeTex = getHeroShoeTexture(
@@ -691,22 +1318,33 @@ export function createHeroSkinnedRigFromAsset(
   const shortsMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: shortsTex,
-    roughness: 0.78,
+    roughness: 0.74,
     metalness: 0.02,
-    envMapIntensity: 0.3,
+    bumpMap: fabricWeaveTex,
+    bumpScale: 0.004,
+    envMapIntensity: 0.34,
+    emissive: 0x000000,
+    emissiveIntensity: 0,
   });
   const headMat = new THREE.MeshStandardMaterial({
-    color: opts.faceTexture ? 0xffffff : skinHex,
-    map: opts.faceTexture ?? null,
-    roughness: 0.64,
-    metalness: 0.01,
-    envMapIntensity: 0.32,
+    color: 0xffffff,
+    map: initialFaceTex,
+    roughness: 0.56,
+    metalness: 0.02,
+    bumpMap: skinMicroTex,
+    bumpScale: 0.002,
+    envMapIntensity: 0.40,
+    emissive: 0x000000,
+    emissiveIntensity: 0,
   });
   const shoeMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: shoeTex,
     roughness: 0.44,
     metalness: 0.12,
+    envMapIntensity: 0.45,
+    emissive: 0x000000,
+    emissiveIntensity: 0,
   });
 
   bodySkinMesh.material = skinMat;
@@ -757,6 +1395,19 @@ export function createHeroSkinnedRigFromAsset(
     },
     upperArmLen: UPPER_ARM_LEN,
     foreArmLen: FORE_ARM_LEN,
+    skinHex,
+    expressionMood: initialExpression,
+    clothInertia: {
+      swayX: 0,
+      swayZ: 0,
+      hemLiftY: 0,
+      velX: 0,
+      velZ: 0,
+      velY: 0,
+      appliedSwayX: 0,
+      appliedSwayZ: 0,
+      appliedHemLiftY: 0,
+    },
     dispose() {
       skinMat.dispose();
       jerseyMat.dispose();
@@ -806,11 +1457,18 @@ export function setHeroShadowCasting(hero: HeroSkinnedRig, castShadow: boolean):
 export function applyHeroTeamUniform(hero: HeroSkinnedRig, opts: HeroTeamUniformOpts): void {
   const { skinMat, jerseyMat, shortsMat, shoeMat, headMat } = hero.materials;
 
+  hero.skinHex = opts.skinHex;
+  if (opts.expression) {
+    hero.expressionMood = opts.expression;
+  }
+
   skinMat.color.setHex(opts.skinHex);
-  if (!headMat.map) {
-    headMat.color.setHex(opts.skinHex);
-  } else {
-    headMat.color.setHex(0xffffff);
+  const nextFaceTex = opts.faceTexture ?? getHeroFaceTexture(opts.skinHex, hero.expressionMood);
+  const faceMapPresenceChanged = Boolean(headMat.map) !== Boolean(nextFaceTex);
+  headMat.map = nextFaceTex;
+  headMat.color.setHex(0xffffff);
+  if (faceMapPresenceChanged) {
+    headMat.needsUpdate = true;
   }
 
   const nextMap = opts.jerseyTexture ?? null;
@@ -819,7 +1477,7 @@ export function applyHeroTeamUniform(hero: HeroSkinnedRig, opts: HeroTeamUniform
   if (nextMap) {
     jerseyMat.color.setHex(0xffffff);
     jerseyMat.emissive.copy(opts.primaryColor);
-    jerseyMat.emissiveIntensity = 0.03;
+    jerseyMat.emissiveIntensity = 0.02;
   } else {
     jerseyMat.color.copy(opts.primaryColor);
     jerseyMat.emissive.setHex(0x000000);
@@ -982,12 +1640,17 @@ export function applyPoseToHeroRig(
   b.Pelvis.rotation.set(pose.pelvisPitch, pose.pelvisYaw, pose.pelvisRoll);
 
   // Split lumbar Spine (55/45/50%) + thoracic Chest (45/55/50% + chest*)
+  b.Spine.position.y = HERO_SPINE_Y;
   b.Spine.rotation.set(pose.spinePitch * 0.55, pose.spineYaw * 0.45, pose.spineRoll * 0.5);
   b.Chest.rotation.set(
     pose.spinePitch * 0.45 + pose.chestPitch,
     pose.spineYaw * 0.55 + pose.chestYaw,
     pose.spineRoll * 0.5 + pose.chestRoll
   );
+  // Reset applied cloth-inertia offsets (spring velocity & state persist smoothly into next call)
+  hero.clothInertia.appliedSwayX = 0;
+  hero.clothInertia.appliedSwayZ = 0;
+  hero.clothInertia.appliedHemLiftY = 0;
   b.Neck.rotation.set(0, pose.neckYaw, 0);
   b.Head.rotation.set(pose.headPitch, pose.headYaw, 0);
 
@@ -1261,4 +1924,92 @@ export function applyFiveFingerBallWrap(
     b.R_Pinky1.rotation.set(clampP1(pinky1X), 0, clampSplay(pinky1Z));
     b.R_Pinky2.rotation.set(clampP2(pinky2X), 0, 0);
   }
+}
+
+// Secondary cloth / torso-hem inertia bounds (strictly visual, zero foot-lock or hand-IK breakage)
+const MAX_CLOTH_SWAY_RAD = 0.04;
+const MAX_CLOTH_HEM_M = 0.012;
+const CLOTH_SPRING_OMEGA = 13.0;
+const CLOTH_SPRING_DAMP = 2.0 * 0.88 * CLOTH_SPRING_OMEGA;
+const CLOTH_CHEST_COUNTER = 0.5;
+
+/**
+ * Zero-GC secondary cloth & torso-hem inertia pass:
+ * Integrates a damped spring-damper driven by local horizontal accelerations (`localAx`, `localAz`)
+ * and vertical velocity (`verticalVel`), then applies subtle clamped presentation offsets
+ * (`<= 0.04 rad`, `<= 0.012 m`) to the Hero's `Spine` hem zone with gentle `Chest` counter-stabilization
+ * so jersey/waistband follow-through looks organic without disturbing foot-lock or hand-ball IK.
+ */
+export function applyHeroClothInertia(
+  hero: HeroSkinnedRig,
+  localAx: number,
+  localAz: number,
+  verticalVel: number,
+  dt: number
+): void {
+  const st = hero.clothInertia;
+  const b = hero.bones;
+
+  // Remove previously applied presentation delta so repeated calls without re-posing never accumulate
+  if (st.appliedSwayX !== 0 || st.appliedSwayZ !== 0 || st.appliedHemLiftY !== 0) {
+    b.Spine.rotation.z -= st.appliedSwayX;
+    b.Spine.rotation.x -= st.appliedSwayZ;
+    b.Chest.rotation.z += st.appliedSwayX * CLOTH_CHEST_COUNTER;
+    b.Chest.rotation.x += st.appliedSwayZ * CLOTH_CHEST_COUNTER;
+    b.Spine.position.y -= st.appliedHemLiftY;
+    st.appliedSwayX = 0;
+    st.appliedSwayZ = 0;
+    st.appliedHemLiftY = 0;
+  }
+
+  const safeAx = Number.isFinite(localAx) ? localAx : 0;
+  const safeAz = Number.isFinite(localAz) ? localAz : 0;
+  const safeVy = Number.isFinite(verticalVel) ? verticalVel : 0;
+  const safeDt = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.05) : 0;
+
+  if (safeDt > 0) {
+    // Inertial target trails opposite to local acceleration & vertical velocity
+    const targetX = THREE.MathUtils.clamp(-safeAx * 0.0042, -MAX_CLOTH_SWAY_RAD, MAX_CLOTH_SWAY_RAD);
+    const targetZ = THREE.MathUtils.clamp(-safeAz * 0.0042, -MAX_CLOTH_SWAY_RAD, MAX_CLOTH_SWAY_RAD);
+    const targetY = THREE.MathUtils.clamp(-safeVy * 0.0028, -MAX_CLOTH_HEM_M, MAX_CLOTH_HEM_M);
+
+    // 2-substep semi-implicit Euler spring-damper (unconditionally stable & zero-GC)
+    const h = safeDt * 0.5;
+    const k = CLOTH_SPRING_OMEGA * CLOTH_SPRING_OMEGA;
+    for (let s = 0; s < 2; s++) {
+      st.velX += ((targetX - st.swayX) * k - st.velX * CLOTH_SPRING_DAMP) * h;
+      st.swayX = THREE.MathUtils.clamp(st.swayX + st.velX * h, -MAX_CLOTH_SWAY_RAD, MAX_CLOTH_SWAY_RAD);
+
+      st.velZ += ((targetZ - st.swayZ) * k - st.velZ * CLOTH_SPRING_DAMP) * h;
+      st.swayZ = THREE.MathUtils.clamp(st.swayZ + st.velZ * h, -MAX_CLOTH_SWAY_RAD, MAX_CLOTH_SWAY_RAD);
+
+      st.velY += ((targetY - st.hemLiftY) * k - st.velY * CLOTH_SPRING_DAMP) * h;
+      st.hemLiftY = THREE.MathUtils.clamp(st.hemLiftY + st.velY * h, -MAX_CLOTH_HEM_M, MAX_CLOTH_HEM_M);
+    }
+
+    // Settle tiny floating-point residuals cleanly to exact zero when idle
+    if (targetX === 0 && Math.abs(st.swayX) < 1e-6 && Math.abs(st.velX) < 1e-5) {
+      st.swayX = 0;
+      st.velX = 0;
+    }
+    if (targetZ === 0 && Math.abs(st.swayZ) < 1e-6 && Math.abs(st.velZ) < 1e-5) {
+      st.swayZ = 0;
+      st.velZ = 0;
+    }
+    if (targetY === 0 && Math.abs(st.hemLiftY) < 1e-6 && Math.abs(st.velY) < 1e-5) {
+      st.hemLiftY = 0;
+      st.velY = 0;
+    }
+  }
+
+  // Apply bounded presentation offsets onto lumbar Spine + subtle Chest counter-rotation
+  b.Spine.rotation.z += st.swayX;
+  b.Spine.rotation.x += st.swayZ;
+  b.Chest.rotation.z -= st.swayX * CLOTH_CHEST_COUNTER;
+  b.Chest.rotation.x -= st.swayZ * CLOTH_CHEST_COUNTER;
+  b.Spine.position.y += st.hemLiftY;
+
+  st.appliedSwayX = st.swayX;
+  st.appliedSwayZ = st.swayZ;
+  st.appliedHemLiftY = st.hemLiftY;
 }

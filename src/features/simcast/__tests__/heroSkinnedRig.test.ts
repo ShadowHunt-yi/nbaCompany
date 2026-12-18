@@ -3,13 +3,21 @@ import { describe, expect, it } from 'vitest';
 import {
   HERO_ATHLETE_GLB_URL,
   HERO_BONE_NAMES,
+  HERO_EXPRESSION_MOODS,
   HERO_MESH_NAMES,
+  HERO_SPINE_Y,
   applyFiveFingerBallWrap,
   applyHeroAthleteBuild,
+  applyHeroClothInertia,
+  applyHeroExpression,
   applyHeroTeamUniform,
   applyPoseToHeroRig,
   buildProceduralHeroSkinnedRig,
   createHeroSkinnedRigFromAsset,
+  getHeroFabricWeaveTexture,
+  getHeroFaceTexture,
+  getHeroShortsTexture,
+  getHeroSkinMicroTexture,
   parseHeroAthleteGlbBuffer,
   setHeroShadowCasting,
 } from '../heroSkinnedRig';
@@ -612,6 +620,330 @@ describe('Hero Continuous SkinnedMesh GLB & Runtime Rig (M2a)', () => {
     expect(hipCreaseSkinVerts).toBe(0);
     expect(checkedConcealedThighVerts).toBeGreaterThanOrEqual(30);
     expect(clippedVerts).toBe(0);
+
+    hero.dispose();
+  });
+
+  it('preserves strict M4b GLB budget (<=8000 tris, <320KB) and non-mirrored HeroHead front-face + eyeball UVs', async () => {
+    const bytes = await readHeroGlbBytes();
+    expect(bytes.byteLength).toBeLessThan(320 * 1024);
+
+    const template = await loadHeroTemplateFromDisk();
+    let totalTris = 0;
+    let meshCount = 0;
+    template.traverse((obj) => {
+      const m = obj as THREE.SkinnedMesh;
+      if (!m.isSkinnedMesh) return;
+      meshCount++;
+      totalTris += m.geometry.index
+        ? m.geometry.index.count / 3
+        : m.geometry.attributes.position.count / 3;
+    });
+    expect(meshCount).toBe(5);
+    expect(totalTris).toBeLessThanOrEqual(8000);
+
+    const head = template.getObjectByName('HeroHead') as THREE.SkinnedMesh;
+    const pos = head.geometry.attributes.position as THREE.BufferAttribute;
+    const uv = head.geometry.attributes.uv as THREE.BufferAttribute;
+
+    const frontCenterU: number[] = [];
+    const frontLeftU: number[] = [];
+    const frontRightU: number[] = [];
+    const leftEyeU: number[] = [];
+    const rightEyeU: number[] = [];
+    const eyeV: number[] = [];
+
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const y = pos.getY(i);
+      const z = pos.getZ(i);
+      const u = uv.getX(i);
+      const v = uv.getY(i);
+
+      if (z > 0.10 && y > 1.60 && y < 1.78) {
+        if (Math.abs(x) < 0.015) frontCenterU.push(u);
+        if (x < -0.025 && x > -0.09) frontLeftU.push(u);
+        if (x > 0.025 && x < 0.09) frontRightU.push(u);
+      }
+
+      // Eyeball domes centered at (±0.0375, 1.695, 0.1285), radius 0.015
+      const side = x < 0 ? -1 : 1;
+      const distEye = Math.hypot(x - side * 0.0375, y - 1.695, z - 0.1285);
+      if (z > 0.1285 && distEye <= 0.016) {
+        if (side < 0) leftEyeU.push(u);
+        else rightEyeU.push(u);
+        eyeV.push(v);
+      }
+    }
+
+    const mean = (arr: number[]) => arr.reduce((a, b) => a + b, 0) / arr.length;
+    expect(frontCenterU.length).toBeGreaterThan(0);
+    expect(Math.abs(mean(frontCenterU) - 0.25)).toBeLessThan(0.015);
+    // Non-mirrored reading order on front face (+Z): viewer's left (-X) < viewer's right (+X)
+    expect(mean(frontLeftU)).toBeLessThan(0.24);
+    expect(mean(frontRightU)).toBeGreaterThan(0.26);
+    expect(mean(frontLeftU)).toBeLessThan(mean(frontRightU));
+
+    // Eyeball domes must have continuous UV spread (not collapsed to a single UV point!)
+    expect(leftEyeU.length).toBeGreaterThanOrEqual(20);
+    expect(rightEyeU.length).toBeGreaterThanOrEqual(20);
+    expect(Math.max(...leftEyeU) - Math.min(...leftEyeU)).toBeGreaterThan(0.02);
+    expect(Math.max(...rightEyeU) - Math.min(...rightEyeU)).toBeGreaterThan(0.02);
+    expect(Math.max(...eyeV) - Math.min(...eyeV)).toBeGreaterThan(0.03);
+  });
+
+  it('generates expressive HeroHead face DataTextures with sclera, dark iris/pupil, bright arena catchlights, and 5 distinct moods', () => {
+    const skinHex = 0xc8916b;
+    const neutralTex = getHeroFaceTexture(skinHex, 'neutral');
+    expect(neutralTex).toBeInstanceOf(THREE.DataTexture);
+    expect(neutralTex.userData.heroSharedTex).toBe(true);
+    // Cache hit returns identical instance
+    expect(getHeroFaceTexture(skinHex, 'neutral')).toBe(neutralTex);
+
+    const img = neutralTex.image;
+    const data = img.data as Uint8Array;
+    const w = img.width;
+    const h = img.height;
+
+    const sampleRgb = (tex: THREE.DataTexture, u: number, v: number) => {
+      const d = tex.image.data as Uint8Array;
+      const tw = tex.image.width;
+      const th = tex.image.height;
+      const px = Math.min(tw - 1, Math.max(0, Math.round(u * (tw - 1))));
+      const py = Math.min(th - 1, Math.max(0, Math.round(v * (th - 1))));
+      const i = (py * tw + px) * 4;
+      return [d[i], d[i + 1], d[i + 2]] as const;
+    };
+
+    // Check BOTH left & right eyes for crisp sclera, dark pupil, and bright white arena catchlight
+    for (const eyeU of [0.25 - 0.0462, 0.25 + 0.0462]) {
+      const [scR, scG, scB] = sampleRgb(neutralTex, eyeU + 0.0105, 0.519);
+      expect(scR).toBeGreaterThan(195);
+      expect(scG).toBeGreaterThan(190);
+      expect(scB).toBeGreaterThan(185);
+
+      const [puR, puG, puB] = sampleRgb(neutralTex, eyeU, 0.519);
+      expect(puR).toBeLessThan(40);
+      expect(puG).toBeLessThan(35);
+      expect(puB).toBeLessThan(35);
+
+      const [clR, clG, clB] = sampleRgb(neutralTex, eyeU - 0.0024, 0.519 + 0.0036);
+      expect(clR).toBeGreaterThanOrEqual(245);
+      expect(clG).toBeGreaterThanOrEqual(245);
+      expect(clB).toBeGreaterThanOrEqual(245);
+    }
+
+    // Warm tonal depth (nose bridge highlight brighter than under-chin/jaw shadow — NOT flat plastic!)
+    const [noseR] = sampleRgb(neutralTex, 0.25, 0.48);
+    const [chinShadowR] = sampleRgb(neutralTex, 0.25, 0.04);
+    expect(noseR).toBeGreaterThan(chinShadowR + 25);
+
+    // Every pair of the 5 expression moods must differ cleanly in brow/mouth pixels
+    const moodTextures = HERO_EXPRESSION_MOODS.map((m) => getHeroFaceTexture(skinHex, m));
+    for (let a = 0; a < moodTextures.length; a++) {
+      for (let b = a + 1; b < moodTextures.length; b++) {
+        const dA = moodTextures[a].image.data as Uint8Array;
+        const dB = moodTextures[b].image.data as Uint8Array;
+        let diffPixels = 0;
+        for (let py = Math.floor(h * 0.24); py <= Math.ceil(h * 0.65); py++) {
+          for (let px = Math.floor(w * 0.16); px <= Math.ceil(w * 0.34); px++) {
+            const idx = (py * w + px) * 4;
+            const delta =
+              Math.abs(dA[idx] - dB[idx]) +
+              Math.abs(dA[idx + 1] - dB[idx + 1]) +
+              Math.abs(dA[idx + 2] - dB[idx + 2]);
+            if (delta > 15) diffPixels++;
+          }
+        }
+        expect(
+          diffPixels,
+          `Mood pair ${HERO_EXPRESSION_MOODS[a]} vs ${HERO_EXPRESSION_MOODS[b]} should be distinct`
+        ).toBeGreaterThan(35);
+      }
+    }
+    expect(data.byteLength).toBe(w * h * 4);
+  });
+
+  it('makes applyHeroExpression idempotent and zero-alloc on repeat mood while swapping cached textures in O(1)', async () => {
+    const template = await loadHeroTemplateFromDisk();
+    const hero = createHeroSkinnedRigFromAsset(template, { skinHex: 0x9c6844 });
+
+    expect(hero.expressionMood).toBe('neutral');
+    const initialMap = hero.materials.headMat.map;
+    expect(initialMap).toBe(getHeroFaceTexture(0x9c6844, 'neutral'));
+
+    const versionBefore = hero.materials.headMat.version;
+    // Repeat call with unchanged mood must be a strict no-op
+    applyHeroExpression(hero, 'neutral');
+    expect(hero.materials.headMat.map).toBe(initialMap);
+    expect(hero.materials.headMat.version).toBe(versionBefore);
+
+    // Switching through all moods swaps cached textures without triggering shader recompile
+    for (const mood of HERO_EXPRESSION_MOODS) {
+      applyHeroExpression(hero, mood);
+      expect(hero.expressionMood).toBe(mood);
+      expect(hero.materials.headMat.map).toBe(getHeroFaceTexture(0x9c6844, mood));
+      expect(hero.materials.headMat.version).toBe(versionBefore);
+      // Repeat call stays idempotent
+      applyHeroExpression(hero, mood);
+      expect(hero.materials.headMat.map).toBe(getHeroFaceTexture(0x9c6844, mood));
+      expect(hero.materials.headMat.version).toBe(versionBefore);
+    }
+
+    // Re-skinning uniform updates skinHex and keeps current expression mood active
+    applyHeroExpression(hero, 'celebrate');
+    applyHeroTeamUniform(hero, {
+      primaryColor: new THREE.Color(0x007a33),
+      secondaryColor: new THREE.Color(0xffffff),
+      skinHex: 0xbe8960,
+      isHome: true,
+    });
+    expect(hero.skinHex).toBe(0xbe8960);
+    expect(hero.expressionMood).toBe('celebrate');
+    expect(hero.materials.headMat.map).toBe(getHeroFaceTexture(0xbe8960, 'celebrate'));
+
+    hero.dispose();
+  });
+
+  it('calibrates skin sheen, fabric micro-weave, shorts brightness, and strict anti-overexposure bounds', async () => {
+    const skinMicro = getHeroSkinMicroTexture();
+    const fabricWeave = getHeroFabricWeaveTexture();
+    // Singleton cache guarantee
+    expect(getHeroSkinMicroTexture()).toBe(skinMicro);
+    expect(getHeroFabricWeaveTexture()).toBe(fabricWeave);
+    expect(skinMicro.userData.heroSharedTex).toBe(true);
+    expect(fabricWeave.userData.heroSharedTex).toBe(true);
+
+    // Both micro-detail bump maps must contain non-flat micro-relief variation
+    for (const tex of [skinMicro, fabricWeave]) {
+      const bytes = tex.image.data as Uint8Array;
+      let minV = 255;
+      let maxV = 0;
+      for (let i = 0; i < bytes.length; i += 4) {
+        if (bytes[i] < minV) minV = bytes[i];
+        if (bytes[i] > maxV) maxV = bytes[i];
+      }
+      expect(maxV - minV).toBeGreaterThan(35);
+    }
+
+    const template = await loadHeroTemplateFromDisk();
+    const hero = createHeroSkinnedRigFromAsset(template, {
+      primaryColor: new THREE.Color(0x1d4ed8),
+      secondaryColor: new THREE.Color(0xf8fafc),
+      skinHex: 0xc8916b,
+    });
+
+    const { skinMat, headMat, jerseyMat, shortsMat, shoeMat } = hero.materials;
+
+    // Skin sheen + micro-detail calibrated against bloom/overexposure
+    expect(skinMat.roughness).toBeCloseTo(0.56, 2);
+    expect(skinMat.metalness).toBeLessThanOrEqual(0.05);
+    expect(skinMat.bumpMap).toBe(skinMicro);
+    expect(skinMat.bumpScale).toBeCloseTo(0.0025, 4);
+    expect(skinMat.envMapIntensity).toBeLessThanOrEqual(0.45);
+    expect(skinMat.emissiveIntensity).toBe(0);
+
+    expect(headMat.roughness).toBeGreaterThanOrEqual(0.52);
+    expect(headMat.roughness).toBeLessThanOrEqual(0.66);
+    expect(headMat.bumpMap).toBe(skinMicro);
+    expect(headMat.envMapIntensity).toBeLessThanOrEqual(0.45);
+    expect(headMat.emissiveIntensity).toBe(0);
+
+    // Jersey & Shorts athletic mesh weave + anti-overexposure
+    expect(jerseyMat.roughness).toBeCloseTo(0.74, 2);
+    expect(jerseyMat.bumpMap).toBe(fabricWeave);
+    expect(jerseyMat.bumpScale).toBeCloseTo(0.004, 4);
+    expect(jerseyMat.envMapIntensity).toBeLessThanOrEqual(0.4);
+    expect(jerseyMat.emissiveIntensity).toBeLessThanOrEqual(0.03);
+
+    expect(shortsMat.roughness).toBeCloseTo(0.74, 2);
+    expect(shortsMat.bumpMap).toBe(fabricWeave);
+    expect(shortsMat.bumpScale).toBeCloseTo(0.004, 4);
+    expect(shortsMat.envMapIntensity).toBeLessThanOrEqual(0.4);
+    expect(shortsMat.emissiveIntensity).toBe(0);
+
+    expect(shoeMat.emissiveIntensity).toBe(0);
+
+    // Calibrated HeroShorts base tone reads cohesively with primary jersey color (not over-darkened)
+    const shortsTex = getHeroShortsTexture(new THREE.Color(0x1d4ed8), new THREE.Color(0xf8fafc));
+    const sData = shortsTex.image.data as Uint8Array;
+    const sw = shortsTex.image.width;
+    const sh = shortsTex.image.height;
+    const midIdx = (Math.round(sh * 0.5) * sw + Math.round(sw * 0.25)) * 4;
+    // Blue channel of 0x1d4ed8 is 216; at calibrated 0.86x it should sit cleanly > 165 (vs old ~130)
+    expect(sData[midIdx + 2]).toBeGreaterThan(165);
+    expect(sData[midIdx + 2]).toBeLessThanOrEqual(216);
+
+    hero.dispose();
+  });
+
+  it('produces bounded, finite cloth/hem inertia that preserves foot-lock and decays smoothly to zero', async () => {
+    const template = await loadHeroTemplateFromDisk();
+    const hero = createHeroSkinnedRigFromAsset(template);
+    const pose = createZeroPose();
+    pose.pelvisY = -0.05;
+    pose.spinePitch = 0.08;
+    applyPoseToHeroRig(hero, pose);
+    hero.root.updateMatrixWorld(true);
+
+    const lFootBefore = new THREE.Vector3();
+    const rFootBefore = new THREE.Vector3();
+    hero.bones.L_Toe.getWorldPosition(lFootBefore);
+    hero.bones.R_Toe.getWorldPosition(rFootBefore);
+
+    // Drive explosive lateral cut + forward burst + vertical jump
+    for (let f = 0; f < 30; f++) {
+      applyHeroClothInertia(hero, 12.0, -9.0, 3.8, 1 / 60);
+      expect(Number.isFinite(hero.clothInertia.swayX)).toBe(true);
+      expect(Number.isFinite(hero.clothInertia.swayZ)).toBe(true);
+      expect(Number.isFinite(hero.clothInertia.hemLiftY)).toBe(true);
+      expect(Math.abs(hero.clothInertia.swayX)).toBeLessThanOrEqual(0.04 + 1e-6);
+      expect(Math.abs(hero.clothInertia.swayZ)).toBeLessThanOrEqual(0.04 + 1e-6);
+      expect(Math.abs(hero.clothInertia.hemLiftY)).toBeLessThanOrEqual(0.012 + 1e-6);
+    }
+
+    const peakSwayX = Math.abs(hero.clothInertia.swayX);
+    const peakSwayZ = Math.abs(hero.clothInertia.swayZ);
+    const peakHemY = Math.abs(hero.clothInertia.hemLiftY);
+    expect(peakSwayX).toBeGreaterThan(0.01);
+    expect(peakSwayZ).toBeGreaterThan(0.01);
+    expect(peakHemY).toBeGreaterThan(0.004);
+
+    // Foot world positions must remain 100% locked (0 drift!)
+    hero.root.updateMatrixWorld(true);
+    const lFootAfter = new THREE.Vector3();
+    const rFootAfter = new THREE.Vector3();
+    hero.bones.L_Toe.getWorldPosition(lFootAfter);
+    hero.bones.R_Toe.getWorldPosition(rFootAfter);
+    expect(lFootAfter.distanceTo(lFootBefore)).toBeLessThan(1e-6);
+    expect(rFootAfter.distanceTo(rFootBefore)).toBeLessThan(1e-6);
+
+    // Extreme & NaN inputs must stay strictly clamped and finite without runaway accumulation
+    for (let f = 0; f < 20; f++) {
+      applyHeroClothInertia(hero, 9999, -9999, 5000, 0.05);
+      expect(Math.abs(hero.clothInertia.swayX)).toBeLessThanOrEqual(0.04 + 1e-6);
+      expect(Math.abs(hero.clothInertia.swayZ)).toBeLessThanOrEqual(0.04 + 1e-6);
+      expect(Math.abs(hero.clothInertia.hemLiftY)).toBeLessThanOrEqual(0.012 + 1e-6);
+      expect(Math.abs(hero.bones.Spine.rotation.x - pose.spinePitch * 0.55)).toBeLessThanOrEqual(
+        0.04 + 1e-5
+      );
+      expect(Math.abs(hero.bones.Spine.position.y - HERO_SPINE_Y)).toBeLessThanOrEqual(
+        0.012 + 1e-5
+      );
+    }
+    applyHeroClothInertia(hero, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NaN);
+    expect(Number.isFinite(hero.bones.Spine.rotation.x)).toBe(true);
+    expect(Number.isFinite(hero.bones.Spine.rotation.z)).toBe(true);
+    expect(Number.isFinite(hero.bones.Spine.position.y)).toBe(true);
+
+    // When acceleration stops, cloth inertia decays smoothly back toward 0
+    for (let f = 0; f < 100; f++) {
+      applyHeroClothInertia(hero, 0, 0, 0, 1 / 60);
+    }
+    expect(Math.abs(hero.clothInertia.swayX)).toBeLessThan(1e-4);
+    expect(Math.abs(hero.clothInertia.swayZ)).toBeLessThan(1e-4);
+    expect(Math.abs(hero.clothInertia.hemLiftY)).toBeLessThan(1e-4);
+    expect(hero.bones.Spine.position.y).toBeCloseTo(HERO_SPINE_Y, 4);
 
     hero.dispose();
   });

@@ -401,12 +401,12 @@ function buildHeroBodySkinGeometry(bi) {
     const armStations = [
       // Shoulder/deltoid bridge (curved centerline turning smoothly from lateral to vertical -Y)
       { p: [sideSign * 0.145, 1.360, -0.002], t: [sideSign * 0.98, -0.18, 0], rx: 0.088, rz: 0.092, s: 0.0 },
-      { p: [sideSign * 0.195, 1.358, -0.002], t: [sideSign * 0.90, -0.44, 0], rx: 0.088, rz: 0.088, s: 0.05 },
-      { p: [sideSign * 0.242, 1.350, -0.002], t: [sideSign * 0.65, -0.76, 0], rx: 0.086, rz: 0.084, s: 0.10 },
-      { p: [sideSign * 0.272, 1.330, -0.001], t: [sideSign * 0.26, -0.96, 0], rx: 0.080, rz: 0.078, s: 0.14 },
-      { p: [sideSign * 0.278, 1.295, 0.000], t: [0, -1, 0], rx: 0.075, rz: 0.076, s: 0.18 },
+      { p: [sideSign * 0.195, 1.358, -0.002], t: [sideSign * 0.90, -0.44, 0], rx: 0.089, rz: 0.089, s: 0.05 },
+      { p: [sideSign * 0.242, 1.350, -0.002], t: [sideSign * 0.65, -0.76, 0], rx: 0.088, rz: 0.086, s: 0.10 },
+      { p: [sideSign * 0.272, 1.330, -0.001], t: [sideSign * 0.26, -0.96, 0], rx: 0.082, rz: 0.080, s: 0.14 },
+      { p: [sideSign * 0.278, 1.295, 0.000], t: [0, -1, 0], rx: 0.077, rz: 0.078, s: 0.18 },
       // Bicep / Tricep upper arm
-      { p: [sideSign * 0.278, 1.230, 0.002], t: [0, -1, 0], rx: 0.071, rz: 0.076, s: 0.26 },
+      { p: [sideSign * 0.278, 1.230, 0.003], t: [0, -1, 0], rx: 0.072, rz: 0.078, s: 0.26 },
       { p: [sideSign * 0.278, 1.155, 0.001], t: [0, -1, 0], rx: 0.066, rz: 0.070, s: 0.35 },
       { p: [sideSign * 0.278, 1.085, 0.000], t: [0, -1, 0], rx: 0.059, rz: 0.062, s: 0.43 },
       // 3 closely spaced elbow rings for clean deep flexion (-2.4 rad)
@@ -1029,47 +1029,93 @@ function buildHeroHeadGeometry(bi) {
   });
 
   // Sculpted Left & Right Ears (cleanly merged into HeroHead, 100% skinned to Head)
+  // UVs mapped strictly to the lateral side-of-head ear skin band (u ≈ 0.02 left / 0.48 right)
+  // so ears never sample front-face eye/mouth texture regions!
   for (const sideSign of [-1, 1]) {
-    const earFrames = [
-      { pos: [sideSign * 0.122, 1.675, -0.010], rx: 0.010, rz: 0.022, right: [0, 1, 0], fwd: [0, 0, 1], v: 0.45, weights: [[iHead, 1]] },
-      { pos: [sideSign * 0.136, 1.678, -0.016], rx: 0.024, rz: 0.018, right: [0, 1, 0], fwd: [0, 0, 1], v: 0.50, weights: [[iHead, 1]] },
-      { pos: [sideSign * 0.145, 1.678, -0.022], rx: 0.018, rz: 0.012, right: [0, 1, 0], fwd: [0, 0, 1], v: 0.55, weights: [[iHead, 1]] },
+    const earU = sideSign < 0 ? 0.025 : 0.475;
+    const earSpecs = [
+      { pos: [sideSign * 0.122, 1.675, -0.010], rx: 0.010, rz: 0.022, v: 0.46 },
+      { pos: [sideSign * 0.136, 1.678, -0.016], rx: 0.024, rz: 0.018, v: 0.50 },
+      { pos: [sideSign * 0.145, 1.678, -0.022], rx: 0.018, rz: 0.012, v: 0.54 },
     ];
-    // For sideSign = +1, progression is +X; (-right x fwd) = (0,-1,0) x (0,0,1) = (-1,0,0), so check winding:
-    // dP/dCol at theta=pi/2 (+fwd) is +right = +Y; dP/dRow is +sideSign*X. (+Y) x (+X) = -Z (inward!), (+Y) x (-X) = +Z (outward!).
-    b.addTubeFrames(earFrames, 8, { capStart: false, capEnd: true, flipWinding: sideSign > 0 });
+    const earSegs = 8;
+    const earRings = earSpecs.map((fr) => {
+      const ring = [];
+      for (let c = 0; c <= earSegs; c++) {
+        const th = (c / earSegs) * Math.PI * 2;
+        const ly = -Math.cos(th) * fr.rx;
+        const lz = Math.sin(th) * fr.rz;
+        ring.push({
+          x: fr.pos[0],
+          y: fr.pos[1] + ly,
+          z: fr.pos[2] + lz,
+          u: earU + Math.sin(th) * 0.012,
+          v: fr.v - Math.cos(th) * 0.025,
+          weights: [[iHead, 1]],
+        });
+      }
+      return ring;
+    });
+    const lastEar = earSpecs[earSpecs.length - 1];
+    // For sideSign = +1, progression is +X; flipWinding = sideSign > 0 keeps all ear normals OUTWARD!
+    b.addLoft(earRings, {
+      flipWinding: sideSign > 0,
+      capStart: null,
+      capEnd: {
+        x: lastEar.pos[0],
+        y: lastEar.pos[1],
+        z: lastEar.pos[2],
+        u: earU,
+        v: 0.50,
+        weights: [[iHead, 1]],
+      },
+    });
   }
 
-  // Subtle sculpted eyeball domes recessed cleanly inside eye sockets (UV mapped to eye region)
+  // Sculpted eyeball domes recessed cleanly inside eye sockets with continuous non-mirrored
+  // front-face cylindrical UV mapping so sclera, iris, pupil, and arena catchlights map crisply!
+  const projectHeadUv = (vx, vy, vz) => {
+    const u = 0.25 + Math.atan2(vx / 0.128, Math.max(0.01, vz / 0.146)) / (Math.PI * 2);
+    const v = 0.5 + Math.asin(Math.max(-1, Math.min(1, (vy - headCenterY) / 0.168))) / Math.PI;
+    return [u, v];
+  };
+
   for (const sideSign of [-1, 1]) {
-    const ex = sideSign * 0.040;
-    const ey = 1.694;
-    const ez = 0.128;
-    const er = 0.0145;
+    const ex = sideSign * 0.0375;
+    const ey = 1.695;
+    const ez = 0.1285;
+    const er = 0.0150;
+    const eyeLatSegs = 6;
+    const eyeLonSegs = 10;
     const eyeRings = [];
-    for (let r = 1; r <= 4; r++) {
-      const elev = (r / 5 - 0.5) * Math.PI;
+    for (let r = 1; r < eyeLatSegs; r++) {
+      const elev = (r / eyeLatSegs - 0.5) * Math.PI;
       const se = Math.sin(elev);
       const ce = Math.cos(elev);
       const ring = [];
-      for (let c = 0; c <= 8; c++) {
-        const u = c / 8;
-        const th = u * Math.PI * 2;
+      for (let c = 0; c <= eyeLonSegs; c++) {
+        const th = (c / eyeLonSegs) * Math.PI * 2;
+        const vx = ex - Math.cos(th) * ce * er;
+        const vy = ey + se * er;
+        const vz = ez + Math.sin(th) * ce * er;
+        const [uEye, vEye] = projectHeadUv(vx, vy, vz);
         ring.push({
-          x: ex - Math.cos(th) * ce * er,
-          y: ey + se * er,
-          z: ez + Math.sin(th) * ce * er,
-          u: 0.25 + sideSign * 0.06,
-          v: 0.52,
+          x: vx,
+          y: vy,
+          z: vz,
+          u: uEye,
+          v: vEye,
           weights: [[iHead, 1]],
         });
       }
       eyeRings.push(ring);
     }
+    const [uBot, vBot] = projectHeadUv(ex, ey - er, ez);
+    const [uTop, vTop] = projectHeadUv(ex, ey + er, ez);
     b.addLoft(eyeRings, {
       flipWinding: false,
-      capStart: { x: ex, y: ey - er, z: ez, u: 0.25 + sideSign * 0.06, v: 0.52, weights: [[iHead, 1]] },
-      capEnd: { x: ex, y: ey + er, z: ez, u: 0.25 + sideSign * 0.06, v: 0.52, weights: [[iHead, 1]] },
+      capStart: { x: ex, y: ey - er, z: ez, u: uBot, v: vBot, weights: [[iHead, 1]] },
+      capEnd: { x: ex, y: ey + er, z: ez, u: uTop, v: vTop, weights: [[iHead, 1]] },
     });
   }
 
@@ -1234,25 +1280,25 @@ function buildHeroAthleteScene() {
   const skinMat = new THREE.MeshStandardMaterial({
     name: 'HeroSkinMat',
     color: 0xc8916b,
-    roughness: 0.66,
+    roughness: 0.56,
     metalness: 0.02,
   });
   const jerseyMat = new THREE.MeshStandardMaterial({
     name: 'HeroJerseyMat',
     color: 0xffffff,
-    roughness: 0.78,
+    roughness: 0.74,
     metalness: 0.02,
   });
   const shortsMat = new THREE.MeshStandardMaterial({
     name: 'HeroShortsMat',
     color: 0x1d4ed8,
-    roughness: 0.78,
+    roughness: 0.74,
     metalness: 0.02,
   });
   const headMat = new THREE.MeshStandardMaterial({
     name: 'HeroHeadMat',
     color: 0xc8916b,
-    roughness: 0.64,
+    roughness: 0.56,
     metalness: 0.02,
   });
   const shoeMat = new THREE.MeshStandardMaterial({

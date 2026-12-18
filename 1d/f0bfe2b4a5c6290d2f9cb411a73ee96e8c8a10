@@ -1,0 +1,18 @@
+src/features/simcast/__tests__/footContactShadows.test.ts
+  h_6984196a933a03 1-549
+src/features/simcast/footContactShadows.ts
+  h_6984196a933a03 1-287
+src/features/simcast/simcastTextures.ts
+  h_6984196a933a03 24-29,31-32,34-54,57-76,78-80,84-99,102-104,109-138,140-142,144-166,170-388,391-396
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "1df0bfe2b4a5c6290d2f9cb411a73ee96e8c8a10",
+  "prompts": {},
+  "humans": {
+    "h_6984196a933a03": {
+      "author": "qiyi <1724747604@qq.com>"
+    }
+  }
+}

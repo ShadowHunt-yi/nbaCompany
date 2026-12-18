@@ -21,6 +21,7 @@ import {
   applyHeroClothInertia,
   applyHeroExpression,
   applyHeroTeamUniform,
+  applyHeroWrinkleFlex,
   createHeroSkinnedRigFromAsset,
   createLod1SkinnedRigFromAsset,
   parseHeroAthleteGlbBuffer,
@@ -28,6 +29,12 @@ import {
   setHeroShadowCasting,
   type HeroSkinnedRig,
 } from '../heroSkinnedRig';
+import {
+  NBA_HEAD_ELLIPSOID,
+  NBA_TOE_GROUND_OFFSET,
+  NBA_WORLD_PIVOTS,
+} from '../nbaSkeletonSpec';
+import { createFootContactShadowPool } from '../footContactShadows';
 import {
   HeroLodManager,
   MAX_HERO_LOD_SLOTS,
@@ -290,31 +297,44 @@ describe('Wave 2: 10-Player Court LOD1 + Hero LOD0 Integration & Callout Expiry'
     });
   });
 
-  describe('Anatomical head accessory fit on HeroHead / Lod1Head ellipsoid', () => {
-    it('fits all 11 sculpted hairstyles with 0 upper-scalp poke-through and snug side width, and wraps beards tightly to the jaw', async () => {
-      const lod1Template = await loadGlbTemplateFromDisk(LOD1_GLB_FILE_URL, parseLod1AthleteGlbBuffer);
-      let headMesh: THREE.SkinnedMesh | null = null;
-      lod1Template.traverse((o) => {
-        if (o.name === 'HeroHead' && (o as THREE.SkinnedMesh).isSkinnedMesh) {
-          headMesh = o as THREE.SkinnedMesh;
+  describe('Anatomical head accessory fit on 8.1-head NBA_HEAD_ELLIPSOID (HeroHead & Lod1Head)', () => {
+    it('fits all 11 sculpted hairstyles with 0/52 LOD1 & 0/126 Hero upper-scalp pokes, snug side width, and wraps beards tightly to the jaw', async () => {
+      const [heroTemplate, lod1Template] = await Promise.all([
+        loadGlbTemplateFromDisk(HERO_GLB_FILE_URL, parseHeroAthleteGlbBuffer),
+        loadGlbTemplateFromDisk(LOD1_GLB_FILE_URL, parseLod1AthleteGlbBuffer),
+      ]);
+
+      const extractHeadVerts = (tpl: THREE.Group) => {
+        let headMesh: THREE.SkinnedMesh | null = null;
+        tpl.traverse((o) => {
+          if (o.name === 'HeroHead' && (o as THREE.SkinnedMesh).isSkinnedMesh) {
+            headMesh = o as THREE.SkinnedMesh;
+          }
+        });
+        expect(headMesh).not.toBeNull();
+        const hPos = headMesh!.geometry.attributes.position as THREE.BufferAttribute;
+        const headBoneY = NBA_WORLD_PIVOTS.Head[1]; // 1.715m
+        const scalpVerts: THREE.Vector3[] = [];
+        const jawVerts: THREE.Vector3[] = [];
+        for (let i = 0; i < hPos.count; i++) {
+          const x = hPos.getX(i);
+          const y = hPos.getY(i) - headBoneY; // Head-local coordinates
+          const z = hPos.getZ(i);
+          if (y > 0.200) scalpVerts.push(new THREE.Vector3(x, y, z));
+          if (y >= 0.020 && y <= 0.088 && z > -0.015) jawVerts.push(new THREE.Vector3(x, y, z));
         }
-      });
-      expect(headMesh).not.toBeNull();
+        return { scalpVerts, jawVerts };
+      };
 
-      const hPos = headMesh!.geometry.attributes.position as THREE.BufferAttribute;
-      const scalpVerts: THREE.Vector3[] = [];
-      const jawVerts: THREE.Vector3[] = [];
-      for (let i = 0; i < hPos.count; i++) {
-        const x = hPos.getX(i);
-        const y = hPos.getY(i) - 1.47; // Head-local coordinates
-        const z = hPos.getZ(i);
-        if (y > 0.31) scalpVerts.push(new THREE.Vector3(x, y, z));
-        if (y >= 0.06 && y <= 0.155 && z > -0.02) jawVerts.push(new THREE.Vector3(x, y, z));
-      }
-      expect(scalpVerts.length).toBeGreaterThan(20);
-      expect(jawVerts.length).toBeGreaterThan(10);
+      const lod1Verts = extractHeadVerts(lod1Template);
+      const heroVerts = extractHeadVerts(heroTemplate);
+      expect(lod1Verts.scalpVerts.length).toBe(52);
+      expect(lod1Verts.jawVerts.length).toBeGreaterThan(20);
+      expect(heroVerts.scalpVerts.length).toBeGreaterThan(100);
+      expect(heroVerts.jawVerts.length).toBeGreaterThan(40);
+      expect(SKINNED_HEAD_CENTER_Y).toBeCloseTo(NBA_HEAD_ELLIPSOID.centerY, 6);
 
-      // 1. Verify all 11 sculpted hair styles cover 100% of upper scalp vertices (0 poke-through, no mushroom cap)
+      // 1. Verify all 11 sculpted hair styles cover 100% of upper scalp vertices on BOTH LOD1 & Hero
       const fsModName = 'node:fs/promises';
       const fsPromises = (await import(/* @vite-ignore */ fsModName)) as {
         readFile: (path: URL) => Promise<Uint8Array>;
@@ -369,26 +389,31 @@ describe('Wave 2: 10-Player Court LOD1 + Hero LOD0 Integration & Callout Expiry'
         mount.add(clone);
         mount.updateMatrixWorld(true);
 
-        let pokes = 0;
-        for (const sv of scalpVerts) {
-          const dir = sv.clone().sub(headCenter);
-          const distHead = dir.length();
-          dir.normalize();
-          raycaster.set(headCenter, dir);
-          const hits = raycaster.intersectObject(mount, true);
-          if (hits.length === 0 || hits[hits.length - 1].distance - distHead < 0.002) {
-            pokes++;
+        for (const [label, scalpVerts] of [
+          ['LOD1', lod1Verts.scalpVerts],
+          ['Hero', heroVerts.scalpVerts],
+        ] as const) {
+          let pokes = 0;
+          for (const sv of scalpVerts) {
+            const dir = sv.clone().sub(headCenter);
+            const distHead = dir.length();
+            dir.normalize();
+            raycaster.set(headCenter, dir);
+            const hits = raycaster.intersectObject(mount, true);
+            if (hits.length === 0 || hits[hits.length - 1].distance - distHead < 0.002) {
+              pokes++;
+            }
           }
+          expect(pokes, `${label} scalp poke-through detected on style '${style}'`).toBe(0);
         }
-        expect(pokes, `scalp poke-through detected on style '${style}'`).toBe(0);
 
         if (cfg.key === 'fade') {
           const box = new THREE.Box3().setFromObject(mount);
-          expect(Math.max(Math.abs(box.min.x), Math.abs(box.max.x))).toBeLessThan(0.142);
+          expect(Math.max(Math.abs(box.min.x), Math.abs(box.max.x))).toBeLessThan(0.098);
         }
       }
 
-      // 2. Verify full beard sits snugly on Lod1Head jaw (no floating 0.176m collar)
+      // 2. Verify full beard sits snugly on 8.1-head 0.088 × 0.122 × 0.102 jaw (zero floating black chin-collar)
       const sharedRigGeos = createSharedRigGeometries();
       const accessoryFitMount = new THREE.Group();
       accessoryFitMount.scale.set(
@@ -404,20 +429,22 @@ describe('Wave 2: 10-Player Court LOD1 + Hero LOD0 Integration & Callout Expiry'
       accessoryFitMount.updateMatrixWorld(true);
 
       const beardBox = new THREE.Box3().setFromObject(fullBeard);
-      expect(Math.max(Math.abs(beardBox.min.x), Math.abs(beardBox.max.x))).toBeLessThan(0.132);
-      expect(beardBox.max.z).toBeLessThan(0.168);
+      expect(Math.max(Math.abs(beardBox.min.x), Math.abs(beardBox.max.x))).toBeLessThan(0.094);
+      expect(beardBox.max.z).toBeLessThan(0.118);
 
-      const jawCenter = new THREE.Vector3(0, 0.17, 0);
-      for (const jv of jawVerts) {
-        const dir = jv.clone().sub(jawCenter);
-        const distHead = dir.length();
-        dir.normalize();
-        raycaster.set(jawCenter, dir);
-        const hits = raycaster.intersectObject(fullBeard, false);
-        expect(hits.length).toBeGreaterThan(0);
-        const clearance = hits[hits.length - 1].distance - distHead;
-        expect(clearance).toBeGreaterThan(0.001);
-        expect(clearance).toBeLessThan(0.025);
+      const jawCenter = new THREE.Vector3(0, 0.100, 0);
+      for (const jawVerts of [lod1Verts.jawVerts, heroVerts.jawVerts]) {
+        for (const jv of jawVerts) {
+          const dir = jv.clone().sub(jawCenter);
+          const distHead = dir.length();
+          dir.normalize();
+          raycaster.set(jawCenter, dir);
+          const hits = raycaster.intersectObject(fullBeard, false);
+          expect(hits.length).toBeGreaterThan(0);
+          const clearance = hits[hits.length - 1].distance - distHead;
+          expect(clearance).toBeGreaterThan(0.001);
+          expect(clearance).toBeLessThan(0.020);
+        }
       }
 
       hitMat.dispose();
@@ -528,8 +555,13 @@ describe('Wave 2: 10-Player Court LOD1 + Hero LOD0 Integration & Callout Expiry'
 
       const heroPromotedEntities = [0, 5]; // Focus ball-handler + closest defender
       const fingers10 = new Float32Array([0.3, 0.5, 0.55, 0.52, 0.48, 0.35, 0.6, 0.64, 0.6, 0.56]);
+      const footContactShadows = createFootContactShadowPool(20);
+      scene.add(footContactShadows.mesh);
+      const leftToeWorld = new THREE.Vector3();
+      const rightToeWorld = new THREE.Vector3();
 
-      // Pose all 10 ArticulatedRigs and sync 2 Hero LOD0 + 8 Court LOD1
+      // Pose all 10 ArticulatedRigs and sync 2 Hero LOD0 + 8 Court LOD1 + wrinkle flex + 1-draw-call foot shadows
+      footContactShadows.beginFrame();
       for (let ei = 0; ei < 10; ei++) {
         const ent = modularEntities[ei];
         evaluateBasketballPose(
@@ -554,6 +586,7 @@ describe('Wave 2: 10-Player Court LOD1 + Hero LOD0 Integration & Callout Expiry'
         const heroRig = heroSlotIdx >= 0 ? heroRigs[heroSlotIdx] : null;
         const lod1Rig = lod1Rigs[ei];
         const tier = resolveEntityRenderTier(heroRig !== null, true);
+        const maxHipFlex = Math.max(Math.abs(ent.curPose.lHipX), Math.abs(ent.curPose.rHipX));
 
         if (tier === 'hero-lod0' && heroRig) {
           applyHeroTeamUniform(heroRig, {
@@ -566,9 +599,13 @@ describe('Wave 2: 10-Player Court LOD1 + Hero LOD0 Integration & Callout Expiry'
           applyHeroAthleteBuild(heroRig, ent.dna, ent.dna.heightScale * 198, ent.dna.wingspanScale);
           syncHeroRigFromArticulatedRig(heroRig, ent.rig, ent.curPose, fingers10);
           applyHeroExpression(heroRig, deriveHeroExpressionMood(ent.action));
+          applyHeroWrinkleFlex(heroRig, ent.curPose.spinePitch, maxHipFlex);
           applyHeroClothInertia(heroRig, 1.4, -0.9, 0.2, 1 / 60);
           heroRig.root.position.copy(ent.bodyGroup.position);
           heroRig.root.rotation.copy(ent.bodyGroup.rotation);
+          heroRig.root.updateMatrixWorld(true);
+          heroRig.bones.L_Toe.getWorldPosition(leftToeWorld);
+          heroRig.bones.R_Toe.getWorldPosition(rightToeWorld);
           heroRig.root.visible = true;
           lod1Rig.root.visible = false;
           ent.rig.pelvisPivot.visible = false;
@@ -576,11 +613,61 @@ describe('Wave 2: 10-Player Court LOD1 + Hero LOD0 Integration & Callout Expiry'
           expect(tier).toBe('lod1');
           syncHeroRigFromArticulatedRig(lod1Rig, ent.rig, ent.curPose, null);
           applyHeroExpression(lod1Rig, deriveHeroExpressionMood(ent.action));
+          applyHeroWrinkleFlex(lod1Rig, ent.curPose.spinePitch, maxHipFlex);
           lod1Rig.root.position.copy(ent.bodyGroup.position);
           lod1Rig.root.rotation.copy(ent.bodyGroup.rotation);
+          lod1Rig.root.updateMatrixWorld(true);
+          lod1Rig.bones.L_Toe.getWorldPosition(leftToeWorld);
+          lod1Rig.bones.R_Toe.getWorldPosition(rightToeWorld);
           lod1Rig.root.visible = true;
           ent.rig.pelvisPivot.visible = false;
         }
+
+        footContactShadows.setFootShadow(
+          ei * 2,
+          leftToeWorld.x,
+          leftToeWorld.z,
+          Math.max(0, leftToeWorld.y - NBA_TOE_GROUND_OFFSET),
+          ent.bodyGroup.rotation.y,
+          ent.dna.heightScale
+        );
+        footContactShadows.setFootShadow(
+          ei * 2 + 1,
+          rightToeWorld.x,
+          rightToeWorld.z,
+          Math.max(0, rightToeWorld.y - NBA_TOE_GROUND_OFFSET),
+          ent.bodyGroup.rotation.y,
+          ent.dna.heightScale
+        );
+      }
+      footContactShadows.commitFrame();
+
+      // Verify 1-Draw-Call FootContactShadowPool populated all 20 foot instances cleanly (airborne dunker collapsed to 0)
+      expect(footContactShadows.mesh.count).toBe(20);
+      const shadowColorArr = footContactShadows.mesh.instanceColor!.array as Float32Array;
+      const shadowMatArr = footContactShadows.mesh.instanceMatrix.array as Float32Array;
+      for (let i = 0; i < shadowMatArr.length; i++) {
+        expect(Number.isFinite(shadowMatArr[i])).toBe(true);
+      }
+      // Player 7 ('dunk-twohand', jumpY=0.65m) has both feet airborne > 0.42m -> intensity 0
+      expect(shadowColorArr[7 * 2 * 3]).toBe(0);
+      expect(shadowColorArr[(7 * 2 + 1) * 3]).toBe(0);
+      // Player 9 ('idle', jumpY=0) has grounded feet -> positive contact AO intensity
+      expect(shadowColorArr[9 * 2 * 3]).toBeGreaterThan(0.5);
+      expect(shadowColorArr[(9 * 2 + 1) * 3]).toBeGreaterThan(0.5);
+
+      // Verify dynamic wrinkle flex stayed finite and within calibrated bumpScale range on all active rigs
+      for (const hero of heroRigs) {
+        expect(hero.materials.jerseyMat.bumpScale).toBeGreaterThanOrEqual(0.004);
+        expect(hero.materials.jerseyMat.bumpScale).toBeLessThanOrEqual(0.011);
+        expect(hero.materials.shortsMat.bumpScale).toBeGreaterThanOrEqual(0.004);
+        expect(hero.materials.shortsMat.bumpScale).toBeLessThanOrEqual(0.012);
+      }
+      for (const lod1 of lod1Rigs) {
+        expect(lod1.materials.jerseyMat.bumpScale).toBeGreaterThanOrEqual(0.004);
+        expect(lod1.materials.jerseyMat.bumpScale).toBeLessThanOrEqual(0.011);
+        expect(lod1.materials.shortsMat.bumpScale).toBeGreaterThanOrEqual(0.004);
+        expect(lod1.materials.shortsMat.bumpScale).toBeLessThanOrEqual(0.012);
       }
 
       // 1. Verify 0 NaNs on all 10 LOD1 + 2 Hero LOD0 rigs
@@ -684,6 +771,8 @@ describe('Wave 2: 10-Player Court LOD1 + Hero LOD0 Integration & Callout Expiry'
       expect(lowTierSkinnedMeshes).toBe(50);
 
       // 5. Verify clean disposal preserves shared template geometry buffers
+      footContactShadows.mesh.removeFromParent();
+      footContactShadows.dispose();
       for (const hero of heroRigs) hero.dispose();
       for (const lod1 of lod1Rigs) lod1.dispose();
       for (const geo of lod1Geos) {

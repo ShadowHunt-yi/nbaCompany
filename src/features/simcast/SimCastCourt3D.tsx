@@ -88,6 +88,7 @@ import {
   applyHeroClothInertia,
   applyHeroExpression,
   applyHeroTeamUniform,
+  applyHeroWrinkleFlex,
   createHeroSkinnedRigFromAsset,
   createLod1SkinnedRigFromAsset,
   preloadHeroAthleteAsset,
@@ -97,6 +98,12 @@ import {
   type HeroExpressionMood,
   type HeroSkinnedRig,
 } from './heroSkinnedRig';
+import {
+  NBA_HEAD_ELLIPSOID,
+  NBA_PELVIS_Y,
+  NBA_TOE_GROUND_OFFSET,
+} from './nbaSkeletonSpec';
+import { createFootContactShadowPool } from './footContactShadows';
 import { POSE_KEYS, type RigPose } from './rigPoseTypes';
 import {
   applyBallTrackingGaze,
@@ -433,29 +440,30 @@ const SCULPTED_HAIR_CONFIGS: Readonly<Record<Exclude<HairStyleId, 'bald'>, Sculp
   'side-part': { key: 'long-flow', sx: 0.98, sy: 0.94, sz: 0.96, oy: 0.004, oz: 0.004 },
 };
 
-export const SKINNED_HEAD_CENTER_Y = 0.215;
+export const SKINNED_HEAD_CENTER_Y = NBA_HEAD_ELLIPSOID.centerY;
 
 /**
- * Calibrated anatomical fit constants mapping modular 0.185m-sphere head accessories
- * (`attachHeadAppearanceNodes`, `headbandMesh`) onto the slimmer `HeroHead` / `Lod1Head`
- * anatomical ellipsoid (`rx=0.128, ry=0.168, rz=0.146`, centered at `y=+0.215` on `Head` bone).
+ * Calibrated anatomical fit constants mapping legacy modular 0.185m-sphere head accessories
+ * (`attachHeadAppearanceNodes`: beards, goggles, fallback hair) onto the 8.1-head `NBA_HEAD_ELLIPSOID`
+ * (`rx=0.088, ry=0.122, rz=0.102`, centered at `y=+0.132` on `Head` bone).
  */
 export const SKINNED_HEAD_ACCESSORY_FIT = {
-  scaleX: 0.72,
-  scaleY: 0.92,
-  scaleZ: 0.81,
-  pivotOffsetY: SKINNED_HEAD_CENTER_Y * (1 - 0.92),
+  scaleX: 0.52,
+  scaleY: 0.68,
+  scaleZ: 0.575,
+  pivotOffsetY: NBA_HEAD_ELLIPSOID.centerY - 0.212 * 0.68,
 } as const;
 
 /**
  * Calibrated anatomical fit constants for Sculta sculpted hair GLBs mounted on `HeroHead` / `Lod1Head`.
- * Eliminates mushroom-cap side overhang while guaranteeing positive crown clearance above `y=+0.383`.
+ * Maps sculpted hair cleanly onto the 8.1-head `NBA_HEAD_ELLIPSOID` (`0.088 × 0.122 × 0.102`, crown `y=+0.254`)
+ * with 0 upper-scalp pokes across all 11 hairstyles and zero mushroom-cap side overhang.
  */
 export const SKINNED_SCULPTED_HAIR_FIT = {
-  mountY: 0.032,
-  scaleX: 0.89,
-  scaleY: 1.0,
-  scaleZ: 0.91,
+  mountY: 0.002,
+  scaleX: 0.62,
+  scaleY: 0.68,
+  scaleZ: 0.65,
   minStyleScaleY: 0.96,
   maxStyleScaleY: 1.06,
   minStyleScaleZ: 0.95,
@@ -466,7 +474,7 @@ export const SKINNED_SCULPTED_HAIR_FIT = {
 
 /**
  * Compute calibrated sculpted hair transform for `HeroHead` / `Lod1Head` so low-cut styles
- * (`buzz`, `receding-vet`) never dip below the `y=+0.383` cranium crown and high-top styles stay aligned.
+ * (`buzz`, `receding-vet`) never dip below the `y=+0.254` cranium crown and high-top styles stay aligned.
  */
 export function resolveSkinnedSculptedHairTransform(
   hairStyle: Exclude<HairStyleId, 'bald'>
@@ -636,7 +644,7 @@ export function applyPostModulationToArticulatedRig(
   postPose: RigPose
 ): void {
   rig.pelvisPivot.position.x = postPose.pelvisX;
-  rig.pelvisPivot.position.y = 0.74 + postPose.pelvisY;
+  rig.pelvisPivot.position.y = NBA_PELVIS_Y + postPose.pelvisY;
   applyBallJointDelta(
     rig.pelvisPivot,
     prePose.pelvisPitch,
@@ -757,10 +765,20 @@ export function syncRigSculptedHairOnDemand(
   }
 
   if (hairStyle !== 'bald') {
-    const cfg = SCULPTED_HAIR_CONFIGS[hairStyle];
+    const cfg = resolveSkinnedSculptedHairTransform(hairStyle);
     const sculpted = instantiateModularHair(pack, cfg.key, rig.appearance.hairMat);
-    sculpted.scale.multiply(SCRATCH_HAIR_SCALE.set(cfg.sx, cfg.sy, cfg.sz));
-    sculpted.position.set(0, cfg.oy, cfg.oz);
+    sculpted.scale.multiply(
+      SCRATCH_HAIR_SCALE.set(
+        cfg.sx * SKINNED_SCULPTED_HAIR_FIT.scaleX,
+        cfg.sy * SKINNED_SCULPTED_HAIR_FIT.scaleY,
+        cfg.sz * SKINNED_SCULPTED_HAIR_FIT.scaleZ
+      )
+    );
+    sculpted.position.set(
+      0,
+      SKINNED_SCULPTED_HAIR_FIT.mountY + cfg.oy * SKINNED_SCULPTED_HAIR_FIT.scaleY,
+      cfg.oz * SKINNED_SCULPTED_HAIR_FIT.scaleZ
+    );
     sculpted.visible = true;
     rig.headSlot.add(sculpted);
     slot.group = sculpted;
@@ -1037,6 +1055,12 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
     courtMesh.rotation.x = -Math.PI / 2;
     courtMesh.receiveShadow = true;
     scene.add(courtMesh);
+
+    // 1-Draw-Call 20-foot instanced soft contact shadow pool (zero per-frame GC)
+    const footContactShadows = createFootContactShadowPool(20);
+    scene.add(footContactShadows.mesh);
+    const scratchLeftToeWorld = new THREE.Vector3();
+    const scratchRightToeWorld = new THREE.Vector3();
 
     const apron = new THREE.Mesh(
       new THREE.PlaneGeometry(64, 42),
@@ -1381,8 +1405,8 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         : createHeroSkinnedRigFromAsset(template, { castShadow });
       rig.root.visible = false;
 
-      // Fit modular 0.185m-sphere head accessories (beards, headband, goggles, fallback hair) around head center y=+0.215
-      // onto the slimmer HeroHead / Lod1Head anatomical ellipsoid (0.128 × 0.168 × 0.146)
+      // Fit legacy 0.185m-sphere head accessories (beards, goggles, fallback hair) around NBA_HEAD_ELLIPSOID
+      // (0.088 × 0.122 × 0.102, centered at y=+0.132 on Head bone)
       const accessoryFitMount = new THREE.Group();
       accessoryFitMount.name = 'HeadAccessoryFitMount';
       accessoryFitMount.scale.set(
@@ -1397,13 +1421,15 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         accessoryFitMount,
         sharedRigGeos.appearanceGeos
       );
+      // sharedRigGeos.headband is already calibrated to 8.1-head NBA_HEAD_ELLIPSOID (r=0.094),
+      // so mount directly on headAccessoryMount matching ArticulatedRig forehead alignment
       const headbandMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 });
       const headbandMesh = new THREE.Mesh(sharedRigGeos.headband, headbandMat);
       headbandMesh.rotation.x = Math.PI / 2;
-      headbandMesh.position.y = 0.26;
-      headbandMesh.scale.set(0.92, 0.92, 1);
+      headbandMesh.scale.set(1, NBA_HEAD_ELLIPSOID.rz / NBA_HEAD_ELLIPSOID.rx, 1);
+      headbandMesh.position.y = NBA_HEAD_ELLIPSOID.centerY + 0.044;
       headbandMesh.visible = false;
-      accessoryFitMount.add(headbandMesh);
+      rig.headAccessoryMount.add(headbandMesh);
 
       const sculptedHairMount = new THREE.Group();
       sculptedHairMount.name = 'SculptedHairFitMount';
@@ -1771,9 +1797,16 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           faceMat: ent.rig.faceMat,
           browMat: ent.rig.appearance.hairMat,
         });
+        modHead.group.scale.multiply(
+          SCRATCH_HAIR_SCALE.set(
+            SKINNED_SCULPTED_HAIR_FIT.scaleX,
+            SKINNED_SCULPTED_HAIR_FIT.scaleY,
+            SKINNED_SCULPTED_HAIR_FIT.scaleZ
+          )
+        );
+        modHead.group.position.y = 0.004;
         ent.rig.headSlot.add(modHead.group);
         ent.rig.appearance.lipMeshes = modHead.lipMeshes;
-        ent.rig.headbandMesh.scale.set(0.92, 0.92, 1);
 
         // 3. 模块化雕塑双臂（三角肌上臂 + 肱桡肌前臂 + 5 指独立抓球手掌！）
         detachFallbackSlotChildren(ent.rig.leftUpperArmSlot, protectedEntMats);
@@ -1873,7 +1906,16 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         instantiateModularTorso(pack, refRig.torsoMat, refRig.skinMat, refTrimCol, pbr).group
       );
       detachFallbackSlotChildren(refRig.headSlot, protectedRefMats);
-      refRig.headSlot.add(instantiateHead(pack, refRig.skinMat).group);
+      const refHead = instantiateHead(pack, refRig.skinMat).group;
+      refHead.scale.multiply(
+        SCRATCH_HAIR_SCALE.set(
+          SKINNED_SCULPTED_HAIR_FIT.scaleX,
+          SKINNED_SCULPTED_HAIR_FIT.scaleY,
+          SKINNED_SCULPTED_HAIR_FIT.scaleZ
+        )
+      );
+      refHead.position.y = 0.004;
+      refRig.headSlot.add(refHead);
       detachFallbackSlotChildren(refRig.leftUpperArmSlot, protectedRefMats);
       detachFallbackSlotChildren(refRig.rightUpperArmSlot, protectedRefMats);
       refRig.leftUpperArmSlot.add(instantiateModularUpperArm(pack, 'left', refRig.skinMat).group);
@@ -3971,12 +4013,15 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       // 3) Modular ArticulatedRig fallback (graceful fallback before LOD1 GLB resolves or on fetch failure)
       let heroActiveCount = 0;
       let lod1ActiveCount = 0;
+      footContactShadows.beginFrame();
       for (let ei = 0; ei < allEntities.length; ei++) {
         const ent = allEntities[ei];
         const heroSlotIdx = entityHeroSlotIdx[ei];
         const heroSlot = heroSlotIdx >= 0 ? heroPool[heroSlotIdx] : null;
         const lod1Slot = loadedLod1Template ? ensureLod1PoolSlot(ei) : null;
         const tier = resolveEntityRenderTier(heroSlot !== null, lod1Slot !== null);
+        const renderYaw = entityRenderFacingYaw[ei] + entitySpinOverlayYaw[ei];
+        const maxHipFlex = Math.max(Math.abs(ent.curPose.lHipX), Math.abs(ent.curPose.rHipX));
 
         if (tier === 'hero-lod0' && heroSlot) {
           bindSkinnedSlotToEntity(heroSlot, ent, ei);
@@ -3988,6 +4033,9 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           // M4b: O(1) 零 GC 动态面部表情（celebrate / frustrated / intense / focus / neutral）
           applyHeroExpression(heroSlot.rig, deriveHeroExpressionMood(ent.action));
 
+          // 动态球衣/短裤褶皱张力调制（零 GC，随俯身与深蹲平滑增强布料法线褶皱）
+          applyHeroWrinkleFlex(heroSlot.rig, ent.curPose.spinePitch, maxHipFlex);
+
           // M4b: 零 GC 球衣/短裤次级惯性摆动（<= 0.04 rad / <= 0.012 m，零脚滑零手球穿透）
           applyHeroClothInertia(
             heroSlot.rig,
@@ -3998,8 +4046,10 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           );
 
           heroSlot.rig.root.position.set(ent.pos.x, ent.jumpY, ent.pos.z);
-          heroSlot.rig.root.rotation.set(0, entityRenderFacingYaw[ei] + entitySpinOverlayYaw[ei], 0);
+          heroSlot.rig.root.rotation.set(0, renderYaw, 0);
           heroSlot.rig.root.updateMatrixWorld(true);
+          heroSlot.rig.bones.L_Toe.getWorldPosition(scratchLeftToeWorld);
+          heroSlot.rig.bones.R_Toe.getWorldPosition(scratchRightToeWorld);
 
           // 解析式 5 指篮球包络（持球 / 投篮口袋 / 鹅颈压腕 / 运球下压 / 抢板抓扣）
           resolveFiveFingerWrapPlan(
@@ -4039,10 +4089,13 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           // Lightweight 23-bone post-IK sync (null fingers -> zero finger work; omits heavy 5-finger wrap & cloth inertia)
           syncHeroRigFromArticulatedRig(lod1Slot.rig, ent.rig, ent.curPose, null);
           applyHeroExpression(lod1Slot.rig, deriveHeroExpressionMood(ent.action));
+          applyHeroWrinkleFlex(lod1Slot.rig, ent.curPose.spinePitch, maxHipFlex);
 
           lod1Slot.rig.root.position.set(ent.pos.x, ent.jumpY, ent.pos.z);
-          lod1Slot.rig.root.rotation.set(0, entityRenderFacingYaw[ei] + entitySpinOverlayYaw[ei], 0);
+          lod1Slot.rig.root.rotation.set(0, renderYaw, 0);
           lod1Slot.rig.root.updateMatrixWorld(true);
+          lod1Slot.rig.bones.L_Toe.getWorldPosition(scratchLeftToeWorld);
+          lod1Slot.rig.bones.R_Toe.getWorldPosition(scratchRightToeWorld);
 
           lod1Slot.rig.root.visible = true;
           ent.rig.pelvisPivot.visible = false;
@@ -4050,8 +4103,30 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         } else {
           if (lod1Slot) lod1Slot.rig.root.visible = false;
           ent.rig.pelvisPivot.visible = true;
+          ent.root.updateMatrixWorld(true);
+          ent.rig.leftToePivot.getWorldPosition(scratchLeftToeWorld);
+          ent.rig.rightToePivot.getWorldPosition(scratchRightToeWorld);
         }
+
+        const footScale = ent.appearanceDNA.heightScale;
+        footContactShadows.setFootShadow(
+          ei * 2,
+          scratchLeftToeWorld.x,
+          scratchLeftToeWorld.z,
+          Math.max(0, scratchLeftToeWorld.y - NBA_TOE_GROUND_OFFSET),
+          renderYaw,
+          footScale
+        );
+        footContactShadows.setFootShadow(
+          ei * 2 + 1,
+          scratchRightToeWorld.x,
+          scratchRightToeWorld.z,
+          Math.max(0, scratchRightToeWorld.y - NBA_TOE_GROUND_OFFSET),
+          renderYaw,
+          footScale
+        );
       }
+      footContactShadows.commitFrame();
 
       renderer.render(scene, camera);
 
@@ -4327,6 +4402,8 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         lod1Pool[ei] = null;
       }
       heroLodManager.reset();
+      footContactShadows.mesh.removeFromParent();
+      footContactShadows.dispose();
       const disposedGeos = new Set<THREE.BufferGeometry>(disposedGeosOnHotSwap);
       const disposedMats = new Set<THREE.Material>(disposedMatsOnHotSwap);
       scene.traverse((obj) => {

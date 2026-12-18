@@ -346,18 +346,18 @@ class SkinnedGeoBuilder {
 function buildHeroBodySkinGeometry(bi) {
   const b = new SkinnedGeoBuilder();
 
-  // --- 1A. Continuous Upper Chest / Trapezius / Athletic Neck Under-Shell (y = 1.38 .. 1.755) ---
-  // Tucked cleanly inside jersey upper torso and rising smoothly through collar into base of HeroHead (chin y=1.725)
+  // --- 1A. Continuous Upper Chest / Broad Athletic Trapezius / Muscular Neck Under-Shell (y = 1.38 .. 1.755) ---
+  // Tucked cleanly inside jersey upper torso, rising with fuller trapezius slope up to y ~1.645m into muscular NBA neck
   const neckTorsoSpec = [
     // [y, rx, rz, zOff]
     [1.380, 0.162, 0.106, 0.002],
     [1.460, 0.172, 0.110, 0.004],
-    [1.530, 0.158, 0.100, 0.003],
-    [1.575, 0.122, 0.084, 0.002],
-    [1.615, 0.076, 0.066, 0.002], // trapezius-to-neck base (Neck bone y = 1.615)
-    [1.655, 0.058, 0.059, 0.004], // mid athletic neck (sternocleidomastoid)
-    [1.705, 0.055, 0.057, 0.005], // upper neck (Head bone y = 1.715)
-    [1.755, 0.053, 0.055, 0.006], // tucked cleanly inside chin/jaw base
+    [1.535, 0.162, 0.102, 0.003],
+    [1.585, 0.138, 0.090, 0.002], // broad upper trapezius shelf
+    [1.628, 0.100, 0.078, 0.002], // fuller trapezius slope into neck base
+    [1.658, 0.071, 0.068, 0.003], // thick athletic neck base (sternocleidomastoid)
+    [1.705, 0.067, 0.066, 0.004], // muscular mid-upper neck (Head bone y = 1.715)
+    [1.755, 0.065, 0.065, 0.005], // tucked cleanly inside chin/jaw base
   ];
   const neckFrames = neckTorsoSpec.map(([y, rx, rz, zOff], idx) => ({
     pos: [0, y, zOff],
@@ -837,9 +837,9 @@ function buildHeroShortsGeometry(bi) {
   const hipSegs = 24;
   const hipSpec = [
     // [y, rx, rz, crotchPinch, v]
-    [0.865, 0.194, 0.136, 0.36, 0.54],
-    [0.905, 0.195, 0.139, 0.20, 0.62],
-    [0.945, 0.190, 0.136, 0.07, 0.71],
+    [0.865, 0.194, 0.136, 0.16, 0.54],
+    [0.905, 0.195, 0.139, 0.09, 0.62],
+    [0.945, 0.190, 0.136, 0.03, 0.71],
     [0.985, 0.178, 0.128, 0.01, 0.80],
     [1.028, 0.164, 0.118, 0.00, 0.88],
     [1.055, 0.157, 0.112, 0.00, 0.94],
@@ -885,7 +885,7 @@ function buildHeroShortsGeometry(bi) {
 
   b.addLoft(hipRings, {
     flipWinding: false,
-    capStart: { x: 0, y: 0.865, z: 0, u: 0.25, v: 0.54, weights: [[bi.Pelvis, 1]] },
+    capStart: { x: 0, y: 0.850, z: 0, u: 0.25, v: 0.52, weights: [[bi.Pelvis, 1]] },
     capEnd: { x: 0, y: 1.080, z: 0, u: 0.25, v: 1.0, weights: [[bi.Pelvis, 0.85], [bi.Spine, 0.15]] },
   });
 

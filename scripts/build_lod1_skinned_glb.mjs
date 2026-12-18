@@ -322,14 +322,14 @@ class SkinnedGeoBuilder {
 function buildLod1BodySkinGeometry(bi) {
   const b = new SkinnedGeoBuilder();
 
-  // --- 1A. Continuous Upper Chest / Trapezius / Neck under-shell ---
+  // --- 1A. Continuous Upper Chest / Broad Athletic Trapezius / Muscular Neck under-shell ---
   const neckTorsoSpec = [
     [1.380, 0.162, 0.106, 0.002],
-    [1.480, 0.170, 0.108, 0.004],
-    [1.555, 0.142, 0.092, 0.002],
-    [1.615, 0.076, 0.066, 0.002],
-    [1.685, 0.056, 0.058, 0.005],
-    [1.755, 0.053, 0.055, 0.006],
+    [1.485, 0.171, 0.109, 0.004],
+    [1.575, 0.146, 0.094, 0.002], // broad upper trapezius shelf
+    [1.635, 0.094, 0.076, 0.002], // fuller trapezius slope up to y ~1.645m
+    [1.685, 0.068, 0.066, 0.004], // thick muscular athletic neck
+    [1.755, 0.065, 0.065, 0.005], // tucked cleanly inside jaw/skull base
   ];
   const neckFrames = neckTorsoSpec.map(([y, rx, rz, zOff], idx) => ({
     pos: [0, y, zOff],
@@ -732,8 +732,8 @@ function buildLod1ShortsGeometry(bi) {
   const hipSegs = 16;
   const hipSpec = [
     // [y, rx, rz, crotchPinch, v]
-    [0.865, 0.194, 0.136, 0.36, 0.54],
-    [0.920, 0.193, 0.138, 0.14, 0.66],
+    [0.865, 0.194, 0.136, 0.16, 0.54],
+    [0.920, 0.193, 0.138, 0.06, 0.66],
     [0.985, 0.178, 0.128, 0.01, 0.80],
     [1.038, 0.161, 0.115, 0.00, 0.90],
     [1.080, 0.153, 0.108, 0.00, 1.00],
@@ -778,7 +778,7 @@ function buildLod1ShortsGeometry(bi) {
 
   b.addLoft(hipRings, {
     flipWinding: false,
-    capStart: { x: 0, y: 0.865, z: 0, u: 0.25, v: 0.54, weights: [[bi.Pelvis, 1]] },
+    capStart: { x: 0, y: 0.850, z: 0, u: 0.25, v: 0.52, weights: [[bi.Pelvis, 1]] },
     capEnd: { x: 0, y: 1.080, z: 0, u: 0.25, v: 1.0, weights: [[bi.Pelvis, 0.85], [bi.Spine, 0.15]] },
   });
 

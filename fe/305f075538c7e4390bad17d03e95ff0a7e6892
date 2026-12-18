@@ -1,0 +1,16 @@
+src/features/simcast/SimCastCourt3D.tsx
+  h_6984196a933a03 436-499,1384-1395,1397,1406,1409-1415,1551,2760-2761,3661-3677,3681-3682,4244
+src/features/simcast/__tests__/lod1CourtIntegration.test.ts
+  h_6984196a933a03 2,6-8,14-15,46,263-427
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "fe305f075538c7e4390bad17d03e95ff0a7e6892",
+  "prompts": {},
+  "humans": {
+    "h_6984196a933a03": {
+      "author": "qiyi <1724747604@qq.com>"
+    }
+  }
+}

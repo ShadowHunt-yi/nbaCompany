@@ -22,6 +22,7 @@ import {
 import {
   SPATIAL_DT,
   SPATIAL_HZ,
+  type SpatialCalloutCue,
   type SpatialPossessionTimeline,
 } from '@/engine/spatialMatchEngine';
 import { resolveCanonicalBadgeId, TRAIT_CATALOG } from '@/data/cbaConstants';
@@ -88,7 +89,9 @@ import {
   applyHeroExpression,
   applyHeroTeamUniform,
   createHeroSkinnedRigFromAsset,
+  createLod1SkinnedRigFromAsset,
   preloadHeroAthleteAsset,
+  preloadLod1AthleteAsset,
   setHeroShadowCasting,
   type FiveFingerBallWrapOpts,
   type HeroExpressionMood,
@@ -273,6 +276,85 @@ const PLAY_CALL_LABELS: Record<SimPlayCall, string> = {
 interface BroadcastCallout {
   text: string;
   tone: 'gold' | 'green' | 'red' | 'cyan' | 'orange' | 'purple';
+}
+
+export type EntityRenderTier = 'hero-lod0' | 'lod1' | 'modular';
+
+export interface EntityRenderVisibilityPlan {
+  readonly tier: EntityRenderTier;
+  readonly heroVisible: boolean;
+  readonly lod1Visible: boolean;
+  readonly modularVisible: boolean;
+}
+
+/**
+ * Pure 3-tier mutual-exclusivity resolver for on-court athlete rendering:
+ * - `'hero-lod0'`: Promoted focus/ball-handler entity with active 43-bone Hero LOD0 slot
+ * - `'lod1'`: Lightweight 23-bone Court LOD1 continuous SkinnedMesh (`court-athlete-lod1.glb`)
+ * - `'modular'`: Graceful ArticulatedRig fallback before LOD1 resolves or on fetch failure
+ */
+export function resolveEntityRenderTier(
+  hasHeroSlot: boolean,
+  hasLod1Rig: boolean
+): EntityRenderTier {
+  if (hasHeroSlot) return 'hero-lod0';
+  if (hasLod1Rig) return 'lod1';
+  return 'modular';
+}
+
+/**
+ * Strict visibility flags derived from `EntityRenderTier` (exact 1 of 3 visible, zero double rendering).
+ */
+export function resolveEntityVisibilityFlags(
+  tier: EntityRenderTier
+): EntityRenderVisibilityPlan {
+  return {
+    tier,
+    heroVisible: tier === 'hero-lod0',
+    lod1Visible: tier === 'lod1',
+    modularVisible: tier === 'modular',
+  };
+}
+
+/**
+ * Check whether a `SpatialCalloutCue` has expired at `playbackSec` via `endSec` or `durationSec`.
+ */
+export function isCalloutCueExpired(
+  cue: SpatialCalloutCue,
+  playbackSec: number
+): boolean {
+  if (cue.endSec !== undefined && playbackSec > cue.endSec) {
+    return true;
+  }
+  if (cue.durationSec !== undefined && playbackSec > cue.timeSec + cue.durationSec) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Resolve the currently active broadcast callout cue at `playbackSec` (zero-GC).
+ * Returns `null` when no cue has started yet or when the latest triggered cue has expired
+ * (`endSec` or `timeSec + durationSec`), ensuring dead-ball banners clear before live shots.
+ */
+export function resolveActiveCalloutCue(
+  cues: readonly SpatialCalloutCue[],
+  playbackSec: number
+): SpatialCalloutCue | null {
+  if (!cues || cues.length === 0 || !Number.isFinite(playbackSec)) {
+    return null;
+  }
+  let latestCue: SpatialCalloutCue | null = null;
+  for (let i = 0; i < cues.length; i++) {
+    const cue = cues[i];
+    if (playbackSec >= cue.timeSec) {
+      if (!latestCue || cue.timeSec >= latestCue.timeSec) {
+        latestCue = cue;
+      }
+    }
+  }
+  if (!latestCue) return null;
+  return isCalloutCueExpired(latestCue, playbackSec) ? null : latestCue;
 }
 
 export interface SimCastAuditControlApi {
@@ -1121,17 +1203,25 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
     let loadedScultaPack: ScultaAssetPack | null = null;
     let loadedPbrPack: PbrTexturePack | null = null;
     let loadedHeroTemplate: THREE.Group | null = null;
+    let loadedLod1Template: THREE.Group | null = null;
     const entityActiveHairSlots: ActiveSculptedHairSlot[] = allEntities.map(() => ({
       style: null,
       group: null,
       fallbackDetached: false,
     }));
 
-    // 2-Slot Pooled Continuous Hero SkinnedMesh LOD (M2b: strict <= 2 Hero instances, zero per-frame GC)
-    interface HeroPoolSlot {
+    // Unified Continuous SkinnedMesh Pool Slot:
+    // - Hero LOD0 pool (<= 2 focus slots, 43-bone hero-athlete.glb)
+    // - Court LOD1 pool (10 entity slots, 23-bone court-athlete-lod1.glb, 2,436 tris shared geometry buffer)
+    interface SkinnedPoolSlot {
       rig: HeroSkinnedRig;
+      isLod1: boolean;
       boundEntityIdx: number;
-      boundSignatureKey: string;
+      boundPlayerId: string;
+      boundAppearanceKey: string;
+      boundJerseyTexKey: string;
+      boundScultaReady: boolean;
+      boundPbrReady: boolean;
       hairMat: THREE.MeshStandardMaterial;
       beardMat: THREE.MeshStandardMaterial;
       headbandMat: THREE.MeshStandardMaterial;
@@ -1143,10 +1233,15 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       sculptedHairSlot: ActiveSculptedHairSlot;
       pbrApplied: boolean;
     }
-    const heroPool: Array<HeroPoolSlot | null> = Array.from(
+    const heroPool: Array<SkinnedPoolSlot | null> = Array.from(
       { length: MAX_HERO_LOD_SLOTS },
       () => null
     );
+    const lod1Pool: Array<SkinnedPoolSlot | null> = Array.from(
+      { length: allEntities.length },
+      () => null
+    );
+    const entityHeroSlotIdx = new Int8Array(allEntities.length);
     const heroLodManager = new HeroLodManager();
     const heroLodCandidates: HeroLodCandidateInput[] = allEntities.map((_, idx) => ({
       entityIndex: idx,
@@ -1202,14 +1297,24 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
     };
     let pendingHeroLodCut = false;
 
-    const ensureHeroPoolSlot = (slotIdx: number): HeroPoolSlot | null => {
-      if (slotIdx < 0 || slotIdx >= MAX_HERO_LOD_SLOTS || !loadedHeroTemplate) return null;
-      const existing = heroPool[slotIdx];
-      if (existing) return existing;
-
-      const rig = createHeroSkinnedRigFromAsset(loadedHeroTemplate, {
-        castShadow: SIM_QUALITY_PRESETS[appliedQualityTier].enableShadows,
+    const disableShadowCastingOnSubtree = (obj: THREE.Object3D) => {
+      obj.traverse((child) => {
+        const mesh = child as THREE.Mesh;
+        if (mesh.isMesh) {
+          mesh.castShadow = false;
+          mesh.receiveShadow = false;
+        }
       });
+    };
+
+    const createSkinnedPoolSlot = (
+      template: THREE.Group,
+      isLod1: boolean
+    ): SkinnedPoolSlot => {
+      const castShadow = SIM_QUALITY_PRESETS[appliedQualityTier].enableShadows;
+      const rig = isLod1
+        ? createLod1SkinnedRigFromAsset(template, { castShadow })
+        : createHeroSkinnedRigFromAsset(template, { castShadow });
       rig.root.visible = false;
 
       const headApp = attachHeadAppearanceNodes(
@@ -1228,12 +1333,20 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       sculptedHairMount.position.set(0, 0.032, 0);
       rig.headAccessoryMount.add(sculptedHairMount);
 
+      // Keep tiny head accessories shadow-free so hair/headband/beard/goggles never inflate shadow-pass draw calls
+      disableShadowCastingOnSubtree(rig.headAccessoryMount);
+
       scene.add(rig.root);
 
-      const slot: HeroPoolSlot = {
+      return {
         rig,
+        isLod1,
         boundEntityIdx: -1,
-        boundSignatureKey: '',
+        boundPlayerId: '',
+        boundAppearanceKey: '',
+        boundJerseyTexKey: '',
+        boundScultaReady: false,
+        boundPbrReady: false,
         hairMat: headApp.hairMat,
         beardMat: headApp.beardMat,
         headbandMat,
@@ -1249,21 +1362,45 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         },
         pbrApplied: false,
       };
+    };
+
+    const ensureHeroPoolSlot = (slotIdx: number): SkinnedPoolSlot | null => {
+      if (slotIdx < 0 || slotIdx >= MAX_HERO_LOD_SLOTS || !loadedHeroTemplate) return null;
+      const existing = heroPool[slotIdx];
+      if (existing) return existing;
+      const slot = createSkinnedPoolSlot(loadedHeroTemplate, false);
       heroPool[slotIdx] = slot;
       return slot;
     };
 
-    const bindHeroSlotToEntity = (
-      slot: HeroPoolSlot,
+    const ensureLod1PoolSlot = (entityIdx: number): SkinnedPoolSlot | null => {
+      if (entityIdx < 0 || entityIdx >= lod1Pool.length || !loadedLod1Template) return null;
+      const existing = lod1Pool[entityIdx];
+      if (existing) return existing;
+      const slot = createSkinnedPoolSlot(loadedLod1Template, true);
+      lod1Pool[entityIdx] = slot;
+      return slot;
+    };
+
+    const bindSkinnedSlotToEntity = (
+      slot: SkinnedPoolSlot,
       ent: PersistentPlayer3D,
       entityIdx: number
     ) => {
-      const sigKey = `${ent.playerId}|${ent.lastAppearanceKey}|${ent.lastJerseyTexKey}|${loadedScultaPack ? 1 : 0}|${loadedPbrPack ? 1 : 0}`;
-      if (slot.boundEntityIdx === entityIdx && slot.boundSignatureKey === sigKey) {
+      const scultaReady = loadedScultaPack !== null;
+      const pbrReady = loadedPbrPack !== null;
+      if (
+        slot.boundEntityIdx === entityIdx &&
+        slot.boundPlayerId === ent.playerId &&
+        slot.boundAppearanceKey === ent.lastAppearanceKey &&
+        slot.boundJerseyTexKey === ent.lastJerseyTexKey &&
+        slot.boundScultaReady === scultaReady &&
+        slot.boundPbrReady === pbrReady
+      ) {
         return;
       }
 
-      if (slot.boundEntityIdx !== entityIdx) {
+      if (!slot.isLod1 && slot.boundEntityIdx !== entityIdx) {
         resetHeroClothInertiaState(slot.rig);
       }
 
@@ -1300,7 +1437,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       );
       setHeroShadowCasting(slot.rig, SIM_QUALITY_PRESETS[appliedQualityTier].enableShadows);
 
-      // Hair / Headband / Beard / Goggles parity on Hero headAccessoryMount
+      // Hair / Headband / Beard / Goggles parity on headAccessoryMount (only active accessories visible, castShadow = false)
       const dna = ent.appearanceDNA;
       slot.hairMat.color.setHex(dna.hairHex);
       slot.beardMat.color.setHex(dna.hairHex);
@@ -1334,6 +1471,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
             sculpted.scale.multiply(SCRATCH_HAIR_SCALE.set(cfg.sx, cfg.sy, cfg.sz));
             sculpted.position.set(0, cfg.oy, cfg.oz);
             sculpted.visible = true;
+            disableShadowCastingOnSubtree(sculpted);
             slot.sculptedHairMount.add(sculpted);
             slot.sculptedHairSlot.group = sculpted;
           }
@@ -1346,7 +1484,11 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       }
 
       slot.boundEntityIdx = entityIdx;
-      slot.boundSignatureKey = sigKey;
+      slot.boundPlayerId = ent.playerId;
+      slot.boundAppearanceKey = ent.lastAppearanceKey;
+      slot.boundJerseyTexKey = ent.lastJerseyTexKey;
+      slot.boundScultaReady = scultaReady;
+      slot.boundPbrReady = pbrReady;
     };
     const disposedGeosOnHotSwap = new Set<THREE.BufferGeometry>();
     const disposedMatsOnHotSwap = new Set<THREE.Material>();
@@ -1444,10 +1586,18 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
     // 异步懒加载双源离线编译动捕库（Rokoko FBX 精选 + SkillMimic BallPlay-M，首屏零预载，缺失优雅降级）
     void loadMocapLibraries();
 
-    // 非阻塞预加载 M2a 连续蒙皮 Hero 球员资产（最多按需实例化 2 个池化槽位，加载完成前平滑保持模块化 LOD）
+    // 非阻塞并行预加载 M2a 连续蒙皮 Hero LOD0（最多 2 槽位）与 10 人轻量 23 骨 Court LOD1（2,436 tris 共享几何）
     void preloadHeroAthleteAsset().then((tpl) => {
       if (disposed || !tpl) return;
       loadedHeroTemplate = tpl;
+      dirtyAuditSample = true;
+    });
+    void preloadLod1AthleteAsset().then((tpl) => {
+      if (disposed || !tpl) return;
+      loadedLod1Template = tpl;
+      for (let ei = 0; ei < allEntities.length; ei++) {
+        ensureLod1PoolSlot(ei);
+      }
       dirtyAuditSample = true;
     });
 
@@ -1969,6 +2119,8 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
     let lastReplayNonce = replayNonceRef.current;
     let playbackSec = 0;
     let firedCueIdx = 0;
+    let lastCalloutText: string | null = null;
+    let lastCalloutTone: BroadcastCallout['tone'] | null = null;
     let impactFired = false;
     let completeFired = false;
     let refWhistleFired = false;
@@ -2266,6 +2418,12 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           setHeroShadowCasting(slot.rig, preset.enableShadows);
         }
       }
+      for (let ei = 0; ei < lod1Pool.length; ei++) {
+        const slot = lod1Pool[ei];
+        if (slot) {
+          setHeroShadowCasting(slot.rig, preset.enableShadows);
+        }
+      }
       visualAudit.resetFrameWindow();
       autoDowngradeState.warmupSecRemaining = 1.5;
       autoDowngradeState.evalElapsedSec = 0;
@@ -2396,6 +2554,8 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           dribbleRippleCooldown = 0;
           dribbleRippleMat.opacity = 0;
         }
+        lastCalloutText = null;
+        lastCalloutTone = null;
         setCallout(null);
         syncEntitiesAppearance(pos, !isConsecutive);
 
@@ -3305,11 +3465,10 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         );
       }
 
-      // 6. 精确触发 24Hz 权威离散事件（吹哨/一罚/晃倒/命中/字幕/特效 —— 仅播放态触发，暂停预览严禁提前吹哨或剧透！）
+      // 6. 精确触发权威离散事件（吹哨/一罚/晃倒/命中/字幕/特效 —— 仅播放态触发，暂停预览严禁提前吹哨或剧透！）
       if (playingRef.current) {
         while (firedCueIdx < pos.cues.length && playbackSec >= pos.cues[firedCueIdx].timeSec) {
           const cue = pos.cues[firedCueIdx++];
-          setCallout({ text: cue.text, tone: cue.tone });
           if (cue.shockRing) {
             shockRing.position.set(cue.shockRing.x, 0.06, cue.shockRing.z);
             shockMat.color.setHex(cue.shockRing.colorHex);
@@ -3342,6 +3501,20 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
             blockSlashMesh.scale.set(0.65, 0.65, 0.65);
             blockSlashLife = 1.0;
           }
+        }
+
+        // Honor SpatialCalloutCue.endSec / durationSec expiry so dead-ball banners clear cleanly before live shots
+        const activeCalloutCue = resolveActiveCalloutCue(pos.cues, playbackSec);
+        const nextCalloutText = activeCalloutCue ? activeCalloutCue.text : null;
+        const nextCalloutTone = activeCalloutCue ? activeCalloutCue.tone : null;
+        if (nextCalloutText !== lastCalloutText || nextCalloutTone !== lastCalloutTone) {
+          lastCalloutText = nextCalloutText;
+          lastCalloutTone = nextCalloutTone;
+          setCallout(
+            activeCalloutCue
+              ? { text: activeCalloutCue.text, tone: activeCalloutCue.tone }
+              : null
+          );
         }
 
         if (!refWhistleFired && pos.tWhistleSec !== null && playbackSec >= pos.tWhistleSec) {
@@ -3417,6 +3590,10 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
             else leftRimFlex = 0.85;
           }
         }
+      } else if (lastCalloutText !== null && resolveActiveCalloutCue(pos.cues, playbackSec) === null) {
+        lastCalloutText = null;
+        lastCalloutTone = null;
+        setCallout(null);
       }
 
       // 7. 场边主裁判、观众席人浪、LED 灯带、聚光灯、篮筐/篮网与粒子动画
@@ -3692,73 +3869,106 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
 
       const heroLodRes = heroLodManager.evaluate(scratchHeroLodInput);
 
-      // 默认所有球员维持模块化 LOD，仅对晋升至 Hero 槽位（0..2 名）的球员无缝隐藏模块化主体并接管连续蒙皮！
-      for (let ei = 0; ei < allEntities.length; ei++) {
-        allEntities[ei].rig.pelvisPivot.visible = true;
-      }
+      // Hide all Hero slots first & map promoted entity -> Hero slot index (zero-GC)
+      entityHeroSlotIdx.fill(-1);
       for (let s = 0; s < MAX_HERO_LOD_SLOTS; s++) {
+        const existingHero = heroPool[s];
+        if (existingHero) existingHero.rig.root.visible = false;
         const ei = heroLodRes.slotToEntity[s];
-        if (ei < 0) {
-          const idleSlot = heroPool[s];
-          if (idleSlot) idleSlot.rig.root.visible = false;
-          continue;
+        if (ei >= 0 && ei < allEntities.length) {
+          const slot = ensureHeroPoolSlot(s);
+          if (slot) {
+            entityHeroSlotIdx[ei] = s;
+          }
         }
-        const slot = ensureHeroPoolSlot(s);
-        if (!slot) continue;
+      }
 
+      // Strict 3-tier mutual exclusivity across all 10 on-court players (zero double rendering):
+      // 1) Hero LOD0 (43-bone continuous SkinnedMesh + 5-finger wrap + cloth inertia)
+      // 2) Court LOD1 (23-bone continuous SkinnedMesh, 2,436 tris shared geometry, 5 SkinnedMeshes/player)
+      // 3) Modular ArticulatedRig fallback (graceful fallback before LOD1 GLB resolves or on fetch failure)
+      let heroActiveCount = 0;
+      let lod1ActiveCount = 0;
+      for (let ei = 0; ei < allEntities.length; ei++) {
         const ent = allEntities[ei];
-        bindHeroSlotToEntity(slot, ent, ei);
+        const heroSlotIdx = entityHeroSlotIdx[ei];
+        const heroSlot = heroSlotIdx >= 0 ? heroPool[heroSlotIdx] : null;
+        const lod1Slot = loadedLod1Template ? ensureLod1PoolSlot(ei) : null;
+        const tier = resolveEntityRenderTier(heroSlot !== null, lod1Slot !== null);
 
-        // B.5: 单一运动真相源同步 46 通道姿态 + SO(3) 惯性化 + M4a/M3a + 双脚接地 IK + 球面手臂 IK + 10 指手势
-        const meta = entityMocapMetas[ei];
-        syncHeroRigFromArticulatedRig(slot.rig, ent.rig, ent.curPose, entityFingers10[ei]);
+        if (tier === 'hero-lod0' && heroSlot) {
+          bindSkinnedSlotToEntity(heroSlot, ent, ei);
 
-        // M4b: O(1) 零 GC 动态面部表情（celebrate / frustrated / intense / focus / neutral）
-        applyHeroExpression(slot.rig, deriveHeroExpressionMood(ent.action));
+          // B.5: 单一运动真相源同步 46 通道姿态 + SO(3) 惯性化 + M4a/M3a + 双脚接地 IK + 球面手臂 IK + 10 指手势
+          const meta = entityMocapMetas[ei];
+          syncHeroRigFromArticulatedRig(heroSlot.rig, ent.rig, ent.curPose, entityFingers10[ei]);
 
-        // M4b: 零 GC 球衣/短裤次级惯性摆动（<= 0.04 rad / <= 0.012 m，零脚滑零手球穿透）
-        applyHeroClothInertia(
-          slot.rig,
-          entityAccelLocalLat[ei],
-          entityAccelLocalFwd[ei],
-          entityVelLocalY[ei],
-          bioDt
-        );
+          // M4b: O(1) 零 GC 动态面部表情（celebrate / frustrated / intense / focus / neutral）
+          applyHeroExpression(heroSlot.rig, deriveHeroExpressionMood(ent.action));
 
-        slot.rig.root.position.set(ent.pos.x, ent.jumpY, ent.pos.z);
-        slot.rig.root.rotation.set(0, entityRenderFacingYaw[ei] + entitySpinOverlayYaw[ei], 0);
-        slot.rig.root.updateMatrixWorld(true);
+          // M4b: 零 GC 球衣/短裤次级惯性摆动（<= 0.04 rad / <= 0.012 m，零脚滑零手球穿透）
+          applyHeroClothInertia(
+            heroSlot.rig,
+            entityAccelLocalLat[ei],
+            entityAccelLocalFwd[ei],
+            entityVelLocalY[ei],
+            bioDt
+          );
 
-        // 解析式 5 指篮球包络（持球 / 投篮口袋 / 鹅颈压腕 / 运球下压 / 抢板抓扣）
-        resolveFiveFingerWrapPlan(
-          ent.action,
-          ent.actionPhase,
-          ent.ikMode,
-          meta.contactMask,
-          ei === activeCarrierIdx,
-          isBallFlightLocked,
-          bCur.mode,
-          scratchHeroWrapPlan
-        );
-        if (scratchHeroWrapPlan.leftMode) {
-          scratchHeroWrapOpts.hand = 'left';
-          scratchHeroWrapOpts.ballWorldPos = ballMesh.position;
-          scratchHeroWrapOpts.ballRadius = BALL_RADIUS;
-          scratchHeroWrapOpts.mode = scratchHeroWrapPlan.leftMode;
-          scratchHeroWrapOpts.releaseProgress = scratchHeroWrapPlan.releaseProgress;
-          applyFiveFingerBallWrap(slot.rig, scratchHeroWrapOpts);
+          heroSlot.rig.root.position.set(ent.pos.x, ent.jumpY, ent.pos.z);
+          heroSlot.rig.root.rotation.set(0, entityRenderFacingYaw[ei] + entitySpinOverlayYaw[ei], 0);
+          heroSlot.rig.root.updateMatrixWorld(true);
+
+          // 解析式 5 指篮球包络（持球 / 投篮口袋 / 鹅颈压腕 / 运球下压 / 抢板抓扣）
+          resolveFiveFingerWrapPlan(
+            ent.action,
+            ent.actionPhase,
+            ent.ikMode,
+            meta.contactMask,
+            ei === activeCarrierIdx,
+            isBallFlightLocked,
+            bCur.mode,
+            scratchHeroWrapPlan
+          );
+          if (scratchHeroWrapPlan.leftMode) {
+            scratchHeroWrapOpts.hand = 'left';
+            scratchHeroWrapOpts.ballWorldPos = ballMesh.position;
+            scratchHeroWrapOpts.ballRadius = BALL_RADIUS;
+            scratchHeroWrapOpts.mode = scratchHeroWrapPlan.leftMode;
+            scratchHeroWrapOpts.releaseProgress = scratchHeroWrapPlan.releaseProgress;
+            applyFiveFingerBallWrap(heroSlot.rig, scratchHeroWrapOpts);
+          }
+          if (scratchHeroWrapPlan.rightMode) {
+            scratchHeroWrapOpts.hand = 'right';
+            scratchHeroWrapOpts.ballWorldPos = ballMesh.position;
+            scratchHeroWrapOpts.ballRadius = BALL_RADIUS;
+            scratchHeroWrapOpts.mode = scratchHeroWrapPlan.rightMode;
+            scratchHeroWrapOpts.releaseProgress = scratchHeroWrapPlan.releaseProgress;
+            applyFiveFingerBallWrap(heroSlot.rig, scratchHeroWrapOpts);
+          }
+
+          heroSlot.rig.root.visible = true;
+          if (lod1Slot) lod1Slot.rig.root.visible = false;
+          ent.rig.pelvisPivot.visible = false;
+          heroActiveCount += 1;
+        } else if (tier === 'lod1' && lod1Slot) {
+          bindSkinnedSlotToEntity(lod1Slot, ent, ei);
+
+          // Lightweight 23-bone post-IK sync (null fingers -> zero finger work; omits heavy 5-finger wrap & cloth inertia)
+          syncHeroRigFromArticulatedRig(lod1Slot.rig, ent.rig, ent.curPose, null);
+          applyHeroExpression(lod1Slot.rig, deriveHeroExpressionMood(ent.action));
+
+          lod1Slot.rig.root.position.set(ent.pos.x, ent.jumpY, ent.pos.z);
+          lod1Slot.rig.root.rotation.set(0, entityRenderFacingYaw[ei] + entitySpinOverlayYaw[ei], 0);
+          lod1Slot.rig.root.updateMatrixWorld(true);
+
+          lod1Slot.rig.root.visible = true;
+          ent.rig.pelvisPivot.visible = false;
+          lod1ActiveCount += 1;
+        } else {
+          if (lod1Slot) lod1Slot.rig.root.visible = false;
+          ent.rig.pelvisPivot.visible = true;
         }
-        if (scratchHeroWrapPlan.rightMode) {
-          scratchHeroWrapOpts.hand = 'right';
-          scratchHeroWrapOpts.ballWorldPos = ballMesh.position;
-          scratchHeroWrapOpts.ballRadius = BALL_RADIUS;
-          scratchHeroWrapOpts.mode = scratchHeroWrapPlan.rightMode;
-          scratchHeroWrapOpts.releaseProgress = scratchHeroWrapPlan.releaseProgress;
-          applyFiveFingerBallWrap(slot.rig, scratchHeroWrapOpts);
-        }
-
-        ent.rig.pelvisPivot.visible = false;
-        slot.rig.root.visible = true;
       }
 
       renderer.render(scene, camera);
@@ -3865,9 +4075,11 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           drawCalls: renderer.info.render.calls,
           triangles: renderer.info.render.triangles,
           pixelMetrics: latestPixelMetrics,
-          heroLodActiveCount: heroLodRes.activeCount,
+          heroLodActiveCount: heroActiveCount,
           heroLodPlayerIds: heroLodRes.activePlayerIds.slice(),
           heroAssetLoaded: loadedHeroTemplate !== null,
+          lod1AssetLoaded: loadedLod1Template !== null,
+          lod1ActiveCount,
         });
       }
 
@@ -4004,10 +4216,8 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       stadium.ledTex.dispose();
       stadium.jumbotronTex.dispose();
       stadium.rafterTextures.forEach((tex) => tex.dispose());
-      // 先安全销毁池化 Hero 连续蒙皮实例（保留全局共享 heroSharedGeo 与 sharedRigGeos），避免被下方 scene.traverse 误伤
-      for (let s = 0; s < heroPool.length; s++) {
-        const slot = heroPool[s];
-        if (!slot) continue;
+      // 先安全销毁池化 Hero LOD0 与 10 人 Court LOD1 连续蒙皮实例（保留全局共享 heroSharedGeo 与 sharedRigGeos），避免被下方 scene.traverse 误伤
+      const disposeSkinnedPoolSlot = (slot: SkinnedPoolSlot) => {
         slot.rig.root.removeFromParent();
         slot.hairMat.dispose();
         slot.beardMat.dispose();
@@ -4020,7 +4230,18 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           }
         });
         slot.rig.dispose();
+      };
+      for (let s = 0; s < heroPool.length; s++) {
+        const slot = heroPool[s];
+        if (!slot) continue;
+        disposeSkinnedPoolSlot(slot);
         heroPool[s] = null;
+      }
+      for (let ei = 0; ei < lod1Pool.length; ei++) {
+        const slot = lod1Pool[ei];
+        if (!slot) continue;
+        disposeSkinnedPoolSlot(slot);
+        lod1Pool[ei] = null;
       }
       heroLodManager.reset();
       const disposedGeos = new Set<THREE.BufferGeometry>(disposedGeosOnHotSwap);

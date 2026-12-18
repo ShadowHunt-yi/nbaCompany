@@ -47,6 +47,8 @@ export interface SimCastVisualAuditSnapshot {
   readonly heroLodActiveCount?: number;
   readonly heroLodPlayerIds?: readonly string[];
   readonly heroAssetLoaded?: boolean;
+  readonly lod1AssetLoaded?: boolean;
+  readonly lod1ActiveCount?: number;
 }
 
 declare global {

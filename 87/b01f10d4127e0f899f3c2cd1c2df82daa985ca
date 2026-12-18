@@ -1,0 +1,20 @@
+src/features/simcast/SimCastModal.tsx
+  h_6984196a933a03 37,63,66-69,1063,1069-1076,1078-1094,1096,1098-1105,2229
+src/worker/__tests__/spatialWorkerClient.test.ts
+  h_6984196a933a03 1-337
+src/worker/spatialCompile.worker.ts
+  h_6984196a933a03 1-115
+src/worker/spatialWorkerClient.ts
+  h_6984196a933a03 1-372
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "87b01f10d4127e0f899f3c2cd1c2df82daa985ca",
+  "prompts": {},
+  "humans": {
+    "h_6984196a933a03": {
+      "author": "qiyi <1724747604@qq.com>"
+    }
+  }
+}

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   HERO_EXPRESSION_MOODS,
   HERO_MESH_NAMES,
+  HERO_PELVIS_Y,
   HERO_SPINE_Y,
   LOD1_ATHLETE_GLB_URL,
   LOD1_BONE_NAMES,
@@ -11,17 +12,23 @@ import {
   applyHeroClothInertia,
   applyHeroExpression,
   applyHeroTeamUniform,
+  applyHeroWrinkleFlex,
   applyPoseToHeroRig,
+  createHeroSkinnedRigFromAsset,
   createLod1SkinnedRigFromAsset,
-  getHeroFabricWeaveTexture,
   getHeroFaceTexture,
+  getHeroJerseyWrinkleTexture,
   getHeroShortsTexture,
+  getHeroShortsWrinkleTexture,
   getHeroShoeTexture,
   getHeroSkinMicroTexture,
+  groundHeroRigToFloor,
+  parseHeroAthleteGlbBuffer,
   parseLod1AthleteGlbBuffer,
   preloadLod1AthleteAsset,
   setHeroShadowCasting,
 } from '../heroSkinnedRig';
+import { NBA_HEAD_ELLIPSOID, NBA_WORLD_PIVOTS } from '../nbaSkeletonSpec';
 import {
   applyPoseToRig,
   buildArticulatedRig,
@@ -182,58 +189,58 @@ describe('Lightweight 10-Player Court LOD1 Continuous SkinnedMesh GLB & Runtime'
       expect(inverted, `${meshName} inverted normals`).toBe(0);
     };
 
-    // HeroHead: outward from head center (0, 1.685, 0) for cranium, from eyeball centers for eyes, and outward +X/-X for ears
+    // HeroHead: outward from head center (0, 1.847, 0) for cranium, from eyeball centers for eyes, and outward +X/-X for ears
     checkOutward('HeroHead', (x, y, z) => {
       const side = x < 0 ? -1 : 1;
-      // Eyeball domes centered at (±0.0375, 1.695, 0.1285), radius 0.015
-      const dEye = Math.hypot(x - side * 0.0375, y - 1.695, z - 0.1285);
-      if (Math.abs(dEye - 0.015) < 0.0025) {
-        return [x - side * 0.0375, y - 1.695, z - 0.1285];
+      // Eyeball domes centered at (±0.0232, 1.8543, 0.0900), radius 0.0105
+      const dEye = Math.hypot(x - side * 0.0232, y - 1.8543, z - 0.0900);
+      if (Math.abs(dEye - 0.0105) < 0.0022) {
+        return [x - side * 0.0232, y - 1.8543, z - 0.0900];
       }
-      // Ears protruding laterally around (±0.13, 1.677, -0.015)
-      if (Math.abs(x) > 0.121 && Math.abs(y - 1.677) < 0.028 && z < 0.015 && z > -0.04) {
-        return [side * 0.02, y - 1.677, z + 0.015];
+      // Ears protruding laterally around (±0.092, 1.841, -0.011)
+      if (Math.abs(x) > 0.084 && Math.abs(y - 1.841) < 0.022 && z < 0.010 && z > -0.032) {
+        return [side * 0.02, y - 1.841, z + 0.011];
       }
-      return [x, y - 1.685, z];
+      return [x, y - 1.847, z];
     });
 
-    // HeroJersey: outer torso wall (y in [0.80, 1.38]) radial outward in XZ
+    // HeroJersey: outer torso wall (y in [1.08, 1.56]) radial outward in XZ
     checkOutward('HeroJersey', (x, y, z) => {
-      if (y < 0.80 || y > 1.38) return null;
+      if (y < 1.08 || y > 1.56) return null;
       return [x, 0, z - 0.005];
     });
 
-    // HeroShorts: outer hip (y > 0.71) radial from (0, z) & leg sleeves (y in [0.47, 0.59]) radial from (±0.132, 0)
+    // HeroShorts: outer hip (y > 0.99) radial from (0, z) & leg sleeves (y in [0.66, 0.85], strictly below hip skirt y=0.865) radial from (±0.098, 0)
     checkOutward('HeroShorts', (x, y, z) => {
-      if (y > 0.72 && y < 0.81) return [x, 0, z];
-      if (y >= 0.47 && y <= 0.59) {
-        const cx = x < 0 ? -0.132 : 0.132;
+      if (y > 0.99 && y < 1.07) return [x, 0, z];
+      if (y >= 0.66 && y <= 0.85) {
+        const cx = x < 0 ? -0.098 : 0.098;
         return [x - cx, 0, z];
       }
       return null;
     });
 
-    // HeroBodySkin: vertical forearm/bicep (y in [0.78, 1.24], |x| > 0.21) & legs (y in [0.08, 0.50])
+    // HeroBodySkin: vertical forearm/bicep (y in [1.00, 1.46], |x| > 0.145) & legs (y in [0.12, 0.70])
     checkOutward('HeroBodySkin', (x, y, z) => {
-      if (y >= 0.08 && y <= 0.50 && Math.abs(x) < 0.22) {
-        const cx = x < 0 ? -0.132 : 0.132;
+      if (y >= 0.12 && y <= 0.70 && Math.abs(x) < 0.18) {
+        const cx = x < 0 ? -0.098 : 0.098;
         return [x - cx, 0, z];
       }
-      if (y >= 0.78 && y <= 1.24 && Math.abs(x) > 0.21) {
-        const cx = x < 0 ? -0.278 : 0.278;
+      if (y >= 1.00 && y <= 1.36 && Math.abs(x) > 0.145) {
+        const cx = x < 0 ? -0.192 : 0.192;
         return [x - cx, 0, z];
       }
-      if (y >= 1.44 && y <= 1.54 && Math.abs(x) < 0.10) {
+      if (y >= 1.63 && y <= 1.73 && Math.abs(x) < 0.07) {
         return [x, 0, z - 0.004];
       }
       return null;
     });
 
-    // HeroShoes: crew sock outer wall (y in [0.08, 0.145]) & sneaker outer walls (z in [-0.05, 0.14], y < 0.06)
+    // HeroShoes: crew sock outer wall (y in [0.11, 0.22]) & sneaker outer walls (z in [-0.04, 0.15], y < 0.08)
     checkOutward('HeroShoes', (x, y, z) => {
-      const cx = x < 0 ? -0.132 : 0.132;
-      if (y >= 0.08 && y <= 0.145) return [x - cx, 0, z + 0.006];
-      if (z >= -0.05 && z <= 0.14 && y <= 0.055) return [x - cx, y - 0.015, 0];
+      const cx = x < 0 ? -0.098 : 0.098;
+      if (y >= 0.11 && y <= 0.22) return [x - cx, 0, z + 0.006];
+      if (z >= -0.04 && z <= 0.15 && y <= 0.075) return [x - cx, y - 0.032, 0];
       return null;
     });
 
@@ -250,11 +257,11 @@ describe('Lightweight 10-Player Court LOD1 Continuous SkinnedMesh GLB & Runtime'
       const y = jPos.getY(i);
       const z = jPos.getZ(i);
       const u = jUv.getX(i);
-      if (y > 1.0 && y < 1.3) {
-        if (z > 0.12 && Math.abs(x) < 0.03) frontCenterU.push(u);
-        if (z < -0.10 && Math.abs(x) < 0.03) backCenterU.push(u);
-        if (z > 0.08 && x < -0.05 && x > -0.17) frontLeftU.push(u);
-        if (z > 0.08 && x > 0.05 && x < 0.17) frontRightU.push(u);
+      if (y > 1.20 && y < 1.50) {
+        if (z > 0.10 && Math.abs(x) < 0.03) frontCenterU.push(u);
+        if (z < -0.09 && Math.abs(x) < 0.03) backCenterU.push(u);
+        if (z > 0.06 && x < -0.04 && x > -0.16) frontLeftU.push(u);
+        if (z > 0.06 && x > 0.04 && x < 0.16) frontRightU.push(u);
       }
     }
     const mean = (arr: number[]) => arr.reduce((a, b) => a + b, 0) / arr.length;
@@ -276,10 +283,10 @@ describe('Lightweight 10-Player Court LOD1 Continuous SkinnedMesh GLB & Runtime'
       const y = hPos.getY(i);
       const z = hPos.getZ(i);
       const u = hUv.getX(i);
-      if (z > 0.09 && y > 1.58 && y < 1.79) {
-        if (Math.abs(x) < 0.015) hCenterU.push(u);
-        if (x < -0.025 && x > -0.10) hLeftU.push(u);
-        if (x > 0.025 && x < 0.10) hRightU.push(u);
+      if (z > 0.065 && y > 1.77 && y < 1.92) {
+        if (Math.abs(x) < 0.012) hCenterU.push(u);
+        if (x < -0.018 && x > -0.075) hLeftU.push(u);
+        if (x > 0.018 && x < 0.075) hRightU.push(u);
       }
     }
     expect(hCenterU.length).toBeGreaterThan(0);
@@ -376,7 +383,7 @@ describe('Lightweight 10-Player Court LOD1 Continuous SkinnedMesh GLB & Runtime'
     for (let i = 0; i < shortsPos.count; i++) {
       const by = shortsPos.getY(i);
       const bx = shortsPos.getX(i);
-      if (by < 0.46 || by > 0.70 || Math.abs(bx) < 0.03) continue;
+      if (by < 0.65 || by > 0.98 || Math.abs(bx) < 0.02) continue;
       skinVertex(shortsGeo, i, skinned);
       const isLeft = bx < 0;
       const { r, t } = radialDistFromAxis(
@@ -384,8 +391,8 @@ describe('Lightweight 10-Player Court LOD1 Continuous SkinnedMesh GLB & Runtime'
         isLeft ? hipPosL : hipPosR,
         isLeft ? kneePosL : kneePosR
       );
-      if (t >= 0.08 && t <= 0.78) {
-        const bin = Math.min(5, Math.floor(((t - 0.08) / 0.70) * 6));
+      if (t >= 0.08 && t <= 0.84) {
+        const bin = Math.min(5, Math.floor(((t - 0.08) / 0.76) * 6));
         if (isLeft) minShortsRadiusL[bin] = Math.min(minShortsRadiusL[bin], r);
         else minShortsRadiusR[bin] = Math.min(minShortsRadiusR[bin], r);
       }
@@ -410,10 +417,10 @@ describe('Lightweight 10-Player Court LOD1 Continuous SkinnedMesh GLB & Runtime'
       if (!legBoneIndices.has(skinSi.getX(i))) continue;
       const by = skinPos.getY(i);
       const bx = skinPos.getX(i);
-      if (by > 0.55 && by < 0.72) {
+      if (by > 0.75 && by < 0.99) {
         hipCreaseSkinVerts++;
       }
-      if (by < 0.45 || by > 0.55) continue;
+      if (by < 0.64 || by > 0.74) continue;
       skinVertex(skinGeo, i, skinned);
       const isLeft = bx < 0;
       const { r, t } = radialDistFromAxis(
@@ -421,8 +428,8 @@ describe('Lightweight 10-Player Court LOD1 Continuous SkinnedMesh GLB & Runtime'
         isLeft ? hipPosL : hipPosR,
         isLeft ? kneePosL : kneePosR
       );
-      if (t >= 0.08 && t <= 0.78) {
-        const bin = Math.min(5, Math.floor(((t - 0.08) / 0.70) * 6));
+      if (t >= 0.08 && t <= 0.84) {
+        const bin = Math.min(5, Math.floor(((t - 0.08) / 0.76) * 6));
         const shortsR = isLeft ? minShortsRadiusL[bin] : minShortsRadiusR[bin];
         if (Number.isFinite(shortsR)) {
           checkedConcealedThighVerts++;
@@ -481,10 +488,10 @@ describe('Lightweight 10-Player Court LOD1 Continuous SkinnedMesh GLB & Runtime'
       expect(p.leftPalmSocket.parent).toBe(p.bones.L_Wrist);
       expect(p.rightPalmSocket.parent).toBe(p.bones.R_Wrist);
 
-      // Reuses cached shared procedural textures
+      // Reuses cached shared procedural textures (including dynamic jersey/shorts wrinkle maps)
       expect(p.materials.skinMat.bumpMap).toBe(getHeroSkinMicroTexture());
-      expect(p.materials.jerseyMat.bumpMap).toBe(getHeroFabricWeaveTexture());
-      expect(p.materials.shortsMat.bumpMap).toBe(getHeroFabricWeaveTexture());
+      expect(p.materials.jerseyMat.bumpMap).toBe(getHeroJerseyWrinkleTexture());
+      expect(p.materials.shortsMat.bumpMap).toBe(getHeroShortsWrinkleTexture());
       expect(p.materials.headMat.map).toBe(
         getHeroFaceTexture(i % 2 === 0 ? 0x9c6844 : 0xbe8960, 'neutral')
       );
@@ -576,14 +583,24 @@ describe('Lightweight 10-Player Court LOD1 Continuous SkinnedMesh GLB & Runtime'
 
       const pairs: Array<[string, THREE.Object3D, THREE.Object3D]> = [
         ['Pelvis', lod1.bones.Pelvis, articulated.pelvisPivot],
+        ['Spine', lod1.bones.Spine, articulated.spinePivot],
+        ['Chest', lod1.bones.Chest, articulated.chestPivot],
+        ['Neck', lod1.bones.Neck, articulated.neckPivot],
+        ['Head', lod1.bones.Head, articulated.headPivot],
+        ['L_Clavicle', lod1.bones.L_Clavicle, articulated.leftClaviclePivot],
+        ['R_Clavicle', lod1.bones.R_Clavicle, articulated.rightClaviclePivot],
         ['L_Shoulder', lod1.bones.L_Shoulder, articulated.leftShoulderPivot],
         ['R_Shoulder', lod1.bones.R_Shoulder, articulated.rightShoulderPivot],
         ['L_Elbow', lod1.bones.L_Elbow, articulated.leftElbowPivot],
         ['R_Elbow', lod1.bones.R_Elbow, articulated.rightElbowPivot],
+        ['L_Forearm', lod1.bones.L_Forearm, articulated.leftForearmTwistPivot],
+        ['R_Forearm', lod1.bones.R_Forearm, articulated.rightForearmTwistPivot],
         ['L_Wrist', lod1.bones.L_Wrist, articulated.leftWristPivot],
         ['R_Wrist', lod1.bones.R_Wrist, articulated.rightWristPivot],
         ['L_PalmSocket', lod1.leftPalmSocket, articulated.leftHandSocket],
         ['R_PalmSocket', lod1.rightPalmSocket, articulated.rightHandSocket],
+        ['L_Hip', lod1.bones.L_Hip, articulated.leftHipPivot],
+        ['R_Hip', lod1.bones.R_Hip, articulated.rightHipPivot],
         ['L_Knee', lod1.bones.L_Knee, articulated.leftKneePivot],
         ['R_Knee', lod1.bones.R_Knee, articulated.rightKneePivot],
         ['L_Ankle', lod1.bones.L_Ankle, articulated.leftAnklePivot],
@@ -670,5 +687,86 @@ describe('Lightweight 10-Player Court LOD1 Continuous SkinnedMesh GLB & Runtime'
 
     lod1.dispose();
     disposeSharedRigGeometries(sharedGeos);
+  });
+
+  it('matches Hero LOD0 across all 23 body bones (< 1e-4), enforces 8.1-head 1.98m proportions, and runs dynamic wrinkle flexion on LOD1', async () => {
+    const fsModName = 'node:fs/promises';
+    const fsPromises = (await import(/* @vite-ignore */ fsModName)) as {
+      readFile: (path: URL) => Promise<Uint8Array>;
+    };
+    const heroBytes = await fsPromises.readFile(
+      new URL('../../../../public/assets/models/hero-athlete.glb', import.meta.url)
+    );
+    const heroTpl = await parseHeroAthleteGlbBuffer(
+      heroBytes.buffer.slice(heroBytes.byteOffset, heroBytes.byteOffset + heroBytes.byteLength) as ArrayBuffer
+    );
+    const lod1Tpl = await loadLod1TemplateFromDisk();
+
+    const hero = createHeroSkinnedRigFromAsset(heroTpl);
+    const lod1 = createLod1SkinnedRigFromAsset(lod1Tpl);
+
+    hero.root.updateMatrixWorld(true);
+    lod1.root.updateMatrixWorld(true);
+
+    const pHero = new THREE.Vector3();
+    const pLod1 = new THREE.Vector3();
+    for (const boneName of LOD1_BONE_NAMES) {
+      hero.bones[boneName].getWorldPosition(pHero);
+      lod1.bones[boneName].getWorldPosition(pLod1);
+      expect(pHero.distanceTo(pLod1), `LOD0 vs LOD1 ${boneName} rest pivot parity`).toBeLessThan(1e-4);
+
+      const expected = NBA_WORLD_PIVOTS[boneName];
+      expect(pLod1.x, `${boneName} x`).toBeCloseTo(expected[0], 4);
+      expect(pLod1.y, `${boneName} y`).toBeCloseTo(expected[1], 4);
+      expect(pLod1.z, `${boneName} z`).toBeCloseTo(expected[2], 4);
+    }
+
+    expect(HERO_PELVIS_Y).toBeCloseTo(1.035, 4);
+
+    // Verify 8.1-head height & head-to-body ratio on LOD1 mesh
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const mesh of [
+      lod1.bodySkinMesh,
+      lod1.jerseyMesh,
+      lod1.shortsMesh,
+      lod1.headMesh,
+      lod1.shoesMesh,
+    ]) {
+      const pos = mesh.geometry.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < pos.count; i++) {
+        const y = pos.getY(i);
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+    const hPos = lod1.headMesh.geometry.attributes.position as THREE.BufferAttribute;
+    let headMinY = Infinity;
+    let headMaxY = -Infinity;
+    for (let i = 0; i < hPos.count; i++) {
+      const y = hPos.getY(i);
+      if (y < headMinY) headMinY = y;
+      if (y > headMaxY) headMaxY = y;
+    }
+    const totalHeight = maxY - minY;
+    const headHeight = headMaxY - headMinY;
+    expect(totalHeight).toBeGreaterThanOrEqual(1.94);
+    expect(totalHeight).toBeLessThanOrEqual(2.02);
+    expect(headHeight).toBeCloseTo(NBA_HEAD_ELLIPSOID.ry * 2, 2);
+    expect(totalHeight / headHeight).toBeGreaterThanOrEqual(7.5);
+
+    // Grounding & wrinkle flexion on LOD1
+    lod1.root.position.y = 0.12;
+    groundHeroRigToFloor(lod1, 0);
+    expect(lod1.root.position.y).toBeCloseTo(0.0, 3);
+
+    applyHeroWrinkleFlex(lod1, 0.48, 1.15);
+    expect(lod1.materials.jerseyMat.bumpScale).toBeGreaterThan(0.008);
+    expect(lod1.materials.jerseyMat.bumpScale).toBeLessThanOrEqual(0.011 + 1e-6);
+    expect(lod1.materials.shortsMat.bumpScale).toBeGreaterThan(0.009);
+    expect(lod1.materials.shortsMat.bumpScale).toBeLessThanOrEqual(0.012 + 1e-6);
+
+    hero.dispose();
+    lod1.dispose();
   });
 });

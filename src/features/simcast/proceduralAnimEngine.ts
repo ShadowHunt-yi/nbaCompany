@@ -58,6 +58,32 @@ import {
   sampleCompiledMocapClip,
   type MocapSampleMeta,
 } from './mocapClipRuntime';
+import {
+  NBA_ANKLE_DY,
+  NBA_ANKLE_GROUND_OFFSET,
+  NBA_CALF_LEN,
+  NBA_CHEST_DY,
+  NBA_CLAVICLE_DY,
+  NBA_CLAVICLE_X,
+  NBA_FOREARM_MID_DY,
+  NBA_FORE_ARM_LEN,
+  NBA_HEAD_DY,
+  NBA_HEAD_ELLIPSOID,
+  NBA_HIP_DY,
+  NBA_HIP_X,
+  NBA_NECK_DY,
+  NBA_PALM_SOCKET_OFFSET,
+  NBA_PELVIS_Y,
+  NBA_SHOULDER_DX,
+  NBA_SHOULDER_DY,
+  NBA_SPINE_DY,
+  NBA_THIGH_LEN,
+  NBA_TOE_DY,
+  NBA_TOE_DZ,
+  NBA_TOE_GROUND_OFFSET,
+  NBA_UPPER_ARM_LEN,
+  NBA_WRIST_FROM_FOREARM_DY,
+} from './nbaSkeletonSpec';
 
 export { POSE_KEYS, createZeroPose, resetPose, type BasketballAction, type RigPose };
 
@@ -241,10 +267,10 @@ export interface ArticulatedRig {
   foreArmLen: number;
 }
 
-export const UPPER_ARM_LEN = 0.31;
-export const FORE_ARM_LEN = 0.29;
-export const THIGH_LEN = 0.34;
-export const CALF_LEN = 0.36;
+export const UPPER_ARM_LEN = NBA_UPPER_ARM_LEN;
+export const FORE_ARM_LEN = NBA_FORE_ARM_LEN;
+export const THIGH_LEN = NBA_THIGH_LEN;
+export const CALF_LEN = NBA_CALF_LEN;
 
 /**
  * 共享静态几何体缓存（10 名球员复用同一份骨骼网格缓冲，大幅降低 WebGL 显存与构建开销）
@@ -289,71 +315,71 @@ function createAnatomicalLimbGeo(
 
 export function createSharedRigGeometries(): SharedRigGeometries {
   return {
-    // 股四头肌大腿轮廓（顶部球裤口略蓬松，向下自然收窄衔接到护膝/膝盖）
+    // 8.1-Head NBA 真实比例股四头肌大腿轮廓（顶部球裤口略蓬松，向下修长收窄衔接膝盖）
     thigh: createAnatomicalLimbGeo(
       [
-        [0.0, 0.082],
-        [0.14, 0.088],
-        [0.42, 0.102],
-        [0.72, 0.114],
-        [0.92, 0.116],
-        [1.0, 0.102],
+        [0.0, 0.062],
+        [0.16, 0.068],
+        [0.44, 0.078],
+        [0.74, 0.086],
+        [0.92, 0.088],
+        [1.0, 0.080],
       ],
-      THIGH_LEN + 0.04,
+      THIGH_LEN + 0.03,
       12
     ),
-    kneeCap: new THREE.SphereGeometry(0.080, 10, 10),
-    // 腓肠肌小腿轮廓（上段微隆、跟腱处平滑收细衔接球袜）
+    kneeCap: new THREE.SphereGeometry(0.058, 10, 10),
+    // 8.1-Head 修长腓肠肌小腿轮廓（高位爆发力小腿峰，平滑收细至窄跟腱衔接 NBA 球袜）
     calf: createAnatomicalLimbGeo(
       [
-        [0.0, 0.052],
-        [0.24, 0.056],
-        [0.58, 0.074],
-        [0.82, 0.076],
-        [1.0, 0.068],
+        [0.0, 0.036],
+        [0.24, 0.042],
+        [0.62, 0.062],
+        [0.82, 0.064],
+        [1.0, 0.054],
       ],
-      0.25,
+      0.30,
       12
     ),
-    sock: new THREE.CylinderGeometry(0.057, 0.053, 0.14, 10),
-    shoe: new THREE.BoxGeometry(0.13, 0.09, 0.26),
-    sole: new THREE.BoxGeometry(0.138, 0.028, 0.27),
-    hipShorts: new THREE.CylinderGeometry(0.235, 0.255, 0.24, 14),
-    torso: new THREE.CylinderGeometry(0.268, 0.228, 0.64, 14),
-    collar: new THREE.TorusGeometry(0.17, 0.025, 8, 18),
-    neck: new THREE.CylinderGeometry(0.074, 0.086, 0.13, 10),
-    head: new THREE.SphereGeometry(0.185, 14, 14),
-    hairCap: new THREE.SphereGeometry(0.193, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.52),
-    headband: new THREE.TorusGeometry(0.185, 0.024, 6, 18),
-    // 广播视角英雄比例手臂：适度加厚三角肌、上臂与前臂轮廓，杜绝远景中手臂细成 2px 断线！
-    shoulderBall: new THREE.SphereGeometry(0.102, 10, 10),
+    sock: new THREE.CylinderGeometry(0.046, 0.041, 0.16, 10),
+    shoe: new THREE.BoxGeometry(0.112, 0.084, 0.265),
+    sole: new THREE.BoxGeometry(0.120, 0.025, 0.275),
+    hipShorts: new THREE.CylinderGeometry(0.162, 0.196, 0.22, 14),
+    torso: new THREE.CylinderGeometry(0.205, 0.156, 0.56, 14),
+    collar: new THREE.TorusGeometry(0.112, 0.018, 8, 18),
+    neck: new THREE.CylinderGeometry(0.055, 0.062, 0.12, 10),
+    head: new THREE.SphereGeometry(NBA_HEAD_ELLIPSOID.ry, 14, 14),
+    hairCap: new THREE.SphereGeometry(NBA_HEAD_ELLIPSOID.ry * 1.04, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.52),
+    headband: new THREE.TorusGeometry(0.094, 0.015, 6, 18),
+    // 8.1-Head NBA 倒三角肩臂轮廓（饱满三角肌 + 二头/三头肌峰 + 前臂收细至纤长手腕）
+    shoulderBall: new THREE.SphereGeometry(0.068, 10, 10),
     upperArm: createAnatomicalLimbGeo(
       [
-        [0.0, 0.064],
-        [0.25, 0.074],
-        [0.58, 0.082],
-        [0.85, 0.084],
-        [1.0, 0.074],
+        [0.0, 0.046],
+        [0.25, 0.052],
+        [0.58, 0.058],
+        [0.84, 0.062],
+        [1.0, 0.056],
       ],
-      UPPER_ARM_LEN + 0.03,
+      UPPER_ARM_LEN + 0.025,
       12
     ),
-    elbowBall: new THREE.SphereGeometry(0.068, 10, 10),
+    elbowBall: new THREE.SphereGeometry(0.048, 10, 10),
     foreArm: createAnatomicalLimbGeo(
       [
-        [0.0, 0.052],
-        [0.25, 0.058],
-        [0.62, 0.068],
-        [0.88, 0.070],
-        [1.0, 0.064],
+        [0.0, 0.034],
+        [0.25, 0.040],
+        [0.64, 0.050],
+        [0.88, 0.052],
+        [1.0, 0.046],
       ],
-      FORE_ARM_LEN + 0.03,
+      FORE_ARM_LEN + 0.025,
       12
     ),
     // 三子网格“宽掌面 + 独立可弯 4 指簇 + 外张大拇指”握球手型（鹅颈拨指与挑篮旋掌清晰可读！）
-    hand: new THREE.BoxGeometry(0.092, 0.082, 0.042),
-    fingers: new THREE.BoxGeometry(0.088, 0.072, 0.026),
-    thumb: new THREE.BoxGeometry(0.032, 0.068, 0.030),
+    hand: new THREE.BoxGeometry(0.084, 0.078, 0.034),
+    fingers: new THREE.BoxGeometry(0.080, 0.068, 0.022),
+    thumb: new THREE.BoxGeometry(0.028, 0.062, 0.026),
     appearanceGeos: createCombinatorialAppearanceGeometries(),
   };
 }
@@ -391,7 +417,7 @@ export function buildArticulatedRig(
   skinHex: number
 ): ArticulatedRig {
   const pelvisPivot = new THREE.Group();
-  pelvisPivot.position.set(0, 0.74, 0);
+  pelvisPivot.position.set(0, NBA_PELVIS_Y, 0);
 
   const skinMat = new THREE.MeshStandardMaterial({
     color: skinHex,
@@ -448,7 +474,7 @@ export function buildArticulatedRig(
   // 2. 四关节双腿（髋 -> 大腿模块槽 -> 膝关节 -> 小腿/球袜模块槽 -> 踝关节 -> 脚掌球鞋槽位）
   const buildLeg = (xOff: number) => {
     const hipPivot = new THREE.Group();
-    hipPivot.position.set(xOff, -0.04, 0);
+    hipPivot.position.set(xOff, NBA_HIP_DY, 0);
 
     const thighSlot = new THREE.Group();
     const thigh = new THREE.Mesh(geos.thigh, shortsMat);
@@ -462,36 +488,39 @@ export function buildArticulatedRig(
     const calfSlot = new THREE.Group();
     const kneeCap = new THREE.Mesh(geos.kneeCap, skinMat);
     const calf = new THREE.Mesh(geos.calf, skinMat);
-    calf.position.y = -0.115;
+    calf.position.y = -0.155;
 
     // 组合式腿部压缩紧身裤（全长 / 七分，降级模式可见）
     const tightsFull = new THREE.Mesh(geos.appearanceGeos.tightsLegFull, tightsMat);
-    tightsFull.position.y = -0.14;
+    tightsFull.position.y = -0.19;
+    tightsFull.scale.set(0.84, 1.25, 0.84);
     tightsFull.visible = false;
     const tightsThreeQtr = new THREE.Mesh(geos.appearanceGeos.tightsLegThreeQtr, tightsMat);
-    tightsThreeQtr.position.y = -0.08;
+    tightsThreeQtr.position.y = -0.11;
+    tightsThreeQtr.scale.set(0.84, 1.2, 0.84);
     tightsThreeQtr.visible = false;
 
     const sock = new THREE.Mesh(geos.sock, sockMat);
-    sock.position.y = -0.255;
+    sock.position.y = -0.35;
     calfSlot.add(kneeCap, calf, tightsFull, tightsThreeQtr, sock);
 
-    // 独立踝关节（俯仰+侧倾） -> 前脚掌蹬离节点 toePivot -> 球鞋槽位（支持欧洲步急停侧蹬与后仰起跳脚尖提踵！）
+    // 独立踝关节（俯仰+侧倾） -> 前脚掌蹬离节点 toePivot -> 球鞋槽位（鞋底原点严格落于 y = 0.000m！）
     const anklePivot = new THREE.Group();
-    anklePivot.position.set(0, -0.325, 0);
+    anklePivot.position.set(0, NBA_ANKLE_DY, 0);
 
     const toePivot = new THREE.Group();
-    toePivot.position.set(0, -0.057, 0.068);
+    toePivot.position.set(0, NBA_TOE_DY, NBA_TOE_DZ);
 
     const shoeSlot = new THREE.Group();
-    shoeSlot.position.set(0, 0, -0.068);
+    shoeSlot.position.set(0, -NBA_TOE_GROUND_OFFSET, -NBA_TOE_DZ);
     const shoe = new THREE.Mesh(geos.shoe, shoeMat);
-    shoe.position.set(0, 0.057, 0.048);
+    shoe.position.set(0, 0.055, 0.048);
     const highCollar = new THREE.Mesh(geos.appearanceGeos.shoeHighCollar, shoeMat);
-    highCollar.position.set(0, 0.095, 0.01);
+    highCollar.position.set(0, 0.095, 0.008);
+    highCollar.scale.set(0.84, 1, 0.84);
     highCollar.visible = false;
     const sole = new THREE.Mesh(geos.sole, soleMat);
-    sole.position.set(0, 0.012, 0.048);
+    sole.position.set(0, 0.0125, 0.048);
     shoeSlot.add(shoe, highCollar, sole);
 
     toePivot.add(shoeSlot);
@@ -515,16 +544,16 @@ export function buildArticulatedRig(
     };
   };
 
-  const leftLeg = buildLeg(-0.132);
-  const rightLeg = buildLeg(0.132);
+  const leftLeg = buildLeg(-NBA_HIP_X);
+  const rightLeg = buildLeg(NBA_HIP_X);
 
   // 3. 分层双段脊柱（腰椎 spinePivot -> 胸椎 chestPivot），实现突破扭腰与投篮转肩解耦！
   const spinePivot = new THREE.Group();
-  spinePivot.position.set(0, 0.08, 0);
+  spinePivot.position.set(0, NBA_SPINE_DY, 0);
   pelvisPivot.add(spinePivot);
 
   const chestPivot = new THREE.Group();
-  chestPivot.position.set(0, 0.24, 0);
+  chestPivot.position.set(0, NBA_CHEST_DY, 0);
   spinePivot.add(chestPivot);
 
   const torsoSlot = new THREE.Group();
@@ -537,7 +566,7 @@ export function buildArticulatedRig(
     emissiveIntensity: 0.03,
   });
   const torso = new THREE.Mesh(geos.torso, torsoMat);
-  torso.position.y = 0.08;
+  torso.position.y = -0.02;
   // CylinderGeometry U=0.25 位于 +X，绕 Y 轴旋转 -π/2 使其精准朝向正面 +Z（胸前队标/号码朝前、背号朝后）
   torso.rotation.y = -Math.PI / 2;
   torsoSlot.add(torso);
@@ -548,44 +577,73 @@ export function buildArticulatedRig(
     new THREE.MeshStandardMaterial({ color: secondaryColor, metalness: 0.55, roughness: 0.3 })
   );
   collar.rotation.x = Math.PI / 2;
-  collar.position.y = 0.395;
+  collar.position.y = 0.245;
   chestPivot.add(collar);
 
-  // 4. 独立颈关节 neckPivot -> 头关节 headPivot（挂 12 组合发型 + 6 胡须 + 护目镜 + 发带！）
+  // 4. 独立颈关节 neckPivot -> 头关节 headPivot（精确 8.1-Head 0.088×0.122×0.102 解剖头颅 + 组合发型/胡须！）
   const neckPivot = new THREE.Group();
-  neckPivot.position.set(0, 0.41, 0);
+  neckPivot.position.set(0, NBA_NECK_DY, 0);
   chestPivot.add(neckPivot);
 
   const headPivot = new THREE.Group();
-  headPivot.position.set(0, 0.0, 0);
+  headPivot.position.set(0, NBA_HEAD_DY, 0);
   neckPivot.add(headPivot);
 
   const neck = new THREE.Mesh(geos.neck, skinMat);
-  neck.position.y = 0.04;
+  neck.position.y = 0.055;
+  neckPivot.add(neck);
+
   const headSlot = new THREE.Group();
-  headSlot.position.set(0, 0.032, 0);
+  headSlot.position.set(0, 0, 0);
   const head = new THREE.Mesh(geos.head, skinMat);
-  head.position.y = 0.178;
+  head.position.y = NBA_HEAD_ELLIPSOID.centerY;
+  head.scale.set(
+    NBA_HEAD_ELLIPSOID.rx / NBA_HEAD_ELLIPSOID.ry,
+    1,
+    NBA_HEAD_ELLIPSOID.rz / NBA_HEAD_ELLIPSOID.ry
+  );
   headSlot.add(head);
 
   const headbandMesh = new THREE.Mesh(geos.headband, headbandMat);
   headbandMesh.rotation.x = Math.PI / 2;
-  headbandMesh.position.y = 0.26;
+  headbandMesh.scale.set(1, NBA_HEAD_ELLIPSOID.rz / NBA_HEAD_ELLIPSOID.rx, 1);
+  headbandMesh.position.y = NBA_HEAD_ELLIPSOID.centerY + 0.044;
   headbandMesh.visible = slotIndex % 2 === 0;
-  headPivot.add(neck, headSlot, headbandMesh);
+  headPivot.add(headSlot, headbandMesh);
 
+  // Attach modular hair/beard/goggles directly on headPivot (preserving n.parent === headPivot invariant)
+  // and scale each node cleanly onto the real 8.1-head 0.088 × 0.122 × 0.102 head ellipsoid
   const headApp = attachHeadAppearanceNodes(headPivot, geos.appearanceGeos);
+  const appScaleX = NBA_HEAD_ELLIPSOID.rx / 0.185;
+  const appScaleY = NBA_HEAD_ELLIPSOID.ry / 0.185;
+  const appScaleZ = NBA_HEAD_ELLIPSOID.rz / 0.185;
+  const appOffsetY = NBA_HEAD_ELLIPSOID.centerY - 0.21 * appScaleY;
+  const fitHeadAccessory = (node: THREE.Object3D) => {
+    node.scale.set(
+      node.scale.x * appScaleX,
+      node.scale.y * appScaleY,
+      node.scale.z * appScaleZ
+    );
+    node.position.set(
+      node.position.x * appScaleX,
+      node.position.y * appScaleY + appOffsetY,
+      node.position.z * appScaleZ
+    );
+  };
+  Object.values(headApp.hairNodes).forEach(fitHeadAccessory);
+  Object.values(headApp.beardNodes).forEach(fitHeadAccessory);
+  fitHeadAccessory(headApp.gogglesGroup);
   // 默认开启短渐变（随后由 applyPlayerAppearanceDNA 实时按球员真貌精准切换）
   headApp.hairNodes['short-fade'].visible = true;
 
   // 5. 五关节精细双臂（锁骨 -> 肩/上臂模块槽 -> 肘/前臂模块槽 -> 手腕/5指手掌模块槽 + 手掌挂点 socket！）
   const buildArm = (sideSign: -1 | 1, withSleeve: boolean) => {
     const claviclePivot = new THREE.Group();
-    claviclePivot.position.set(sideSign * 0.11, 0.34, 0);
+    claviclePivot.position.set(sideSign * NBA_CLAVICLE_X, NBA_CLAVICLE_DY, 0);
     chestPivot.add(claviclePivot);
 
     const shoulderPivot = new THREE.Group();
-    shoulderPivot.position.set(sideSign * 0.168, -0.05, 0);
+    shoulderPivot.position.set(sideSign * NBA_SHOULDER_DX, NBA_SHOULDER_DY, 0);
     claviclePivot.add(shoulderPivot);
 
     const upperArmSlot = new THREE.Group();
@@ -598,28 +656,31 @@ export function buildArticulatedRig(
     const elbowPivot = new THREE.Group();
     elbowPivot.position.set(0, -UPPER_ARM_LEN, 0);
 
-    // 独立前臂旋前/旋后关节（Forearm Pronation/Supination Twist）：实现挑篮掌心向上、欧洲步绕球与扣篮下压！
+    // 独立前臂旋前/旋后关节（Forearm Pronation/Supination Twist，位于前臂中点 y = -0.135m！）
     const forearmTwistPivot = new THREE.Group();
+    forearmTwistPivot.position.set(0, NBA_FOREARM_MID_DY, 0);
 
     const forearmSlot = new THREE.Group();
     const elbowBall = new THREE.Mesh(geos.elbowBall, withSleeve ? sleeveMat : skinMat);
+    elbowPivot.add(elbowBall);
     const fore = new THREE.Mesh(geos.foreArm, withSleeve ? sleeveMat : skinMat);
-    fore.position.y = -FORE_ARM_LEN * 0.5;
-    forearmSlot.add(elbowBall, fore);
+    fore.position.y = 0;
+    forearmSlot.add(fore);
 
     const wristband = new THREE.Mesh(geos.appearanceGeos.wristband, headbandMat);
-    wristband.position.y = -FORE_ARM_LEN + 0.045;
+    wristband.position.y = NBA_WRIST_FROM_FOREARM_DY + 0.045;
+    wristband.scale.set(0.76, 1, 0.76);
     wristband.visible = false;
 
     const wristPivot = new THREE.Group();
-    wristPivot.position.set(0, -FORE_ARM_LEN, 0);
+    wristPivot.position.set(0, NBA_WRIST_FROM_FOREARM_DY, 0);
 
     const handSlot = new THREE.Group();
     const hand = new THREE.Mesh(geos.hand, skinMat);
     hand.position.set(0, -0.040, 0.010);
 
     const thumb = new THREE.Mesh(geos.thumb, skinMat);
-    thumb.position.set(-sideSign * 0.052, -0.042, 0.028);
+    thumb.position.set(-sideSign * 0.048, -0.040, 0.025);
     thumb.rotation.z = sideSign * 0.58;
     thumb.rotation.x = -0.25;
     handSlot.add(hand, thumb);
@@ -632,7 +693,11 @@ export function buildArticulatedRig(
     fingersPivot.add(fallbackFingers);
 
     const handSocket = new THREE.Object3D();
-    handSocket.position.set(0, -0.068, 0.022);
+    handSocket.position.set(
+      NBA_PALM_SOCKET_OFFSET.x,
+      NBA_PALM_SOCKET_OFFSET.y,
+      NBA_PALM_SOCKET_OFFSET.z
+    );
 
     wristPivot.add(handSlot, fingersPivot, handSocket);
     forearmTwistPivot.add(forearmSlot, wristband, wristPivot);
@@ -776,7 +841,11 @@ export function applyAthleteBuild(
   const headAntiDistort = THREE.MathUtils.clamp(1 / (0.68 + safeHeight * 0.32), 0.86, 1.12);
   rig.headPivot.scale.setScalar(headAntiDistort);
 
-  const shoulderOffset = 0.168 * (0.55 + safeWidth * 0.45);
+  const clavX = NBA_CLAVICLE_X * (0.72 + safeWidth * 0.28);
+  rig.leftClaviclePivot.position.x = -clavX;
+  rig.rightClaviclePivot.position.x = clavX;
+
+  const shoulderOffset = NBA_SHOULDER_DX * (0.55 + safeWidth * 0.45);
   rig.leftShoulderPivot.position.x = -shoulderOffset;
   rig.rightShoulderPivot.position.x = shoulderOffset;
 
@@ -789,6 +858,7 @@ export function applyAthleteBuild(
     upperSlot: THREE.Group,
     upper: THREE.Mesh,
     elbow: THREE.Group,
+    forearmTwist: THREE.Group,
     foreSlot: THREE.Group,
     fore: THREE.Mesh,
     wrist: THREE.Group
@@ -796,15 +866,17 @@ export function applyAthleteBuild(
     upperSlot.scale.set(1, extraArmRatio, 1);
     upper.position.y = -UPPER_ARM_LEN * 0.5;
     elbow.position.y = -l1;
+    forearmTwist.position.y = -l2 * 0.5;
     foreSlot.scale.set(1, extraArmRatio, 1);
-    fore.position.y = -FORE_ARM_LEN * 0.5;
-    wrist.position.y = -l2;
+    fore.position.y = 0;
+    wrist.position.y = -l2 * 0.5;
   };
 
   applyArmLen(
     rig.leftUpperArmSlot,
     rig.leftUpperArmMesh,
     rig.leftElbowPivot,
+    rig.leftForearmTwistPivot,
     rig.leftForearmSlot,
     rig.leftForeArmMesh,
     rig.leftWristPivot
@@ -813,6 +885,7 @@ export function applyAthleteBuild(
     rig.rightUpperArmSlot,
     rig.rightUpperArmMesh,
     rig.rightElbowPivot,
+    rig.rightForearmTwistPivot,
     rig.rightForearmSlot,
     rig.rightForeArmMesh,
     rig.rightWristPivot
@@ -856,7 +929,7 @@ export function applyPlayerAppearanceDNA(
  */
 export function applyPoseToRig(rig: ArticulatedRig, p: RigPose): void {
   rig.pelvisPivot.position.x = p.pelvisX;
-  rig.pelvisPivot.position.y = 0.74 + p.pelvisY;
+  rig.pelvisPivot.position.y = NBA_PELVIS_Y + p.pelvisY;
   rig.pelvisPivot.rotation.set(p.pelvisPitch, p.pelvisYaw, p.pelvisRoll);
 
   // 分层腰椎 + 胸椎：45% 弯曲在腰椎、55% 弯曲叠加独立胸椎，姿态更具人类弹性曲线！
@@ -946,15 +1019,19 @@ export function applyTwoBoneArmIK(
   );
   const shoulderOff = Math.acos(cosShoulderOff);
 
-  // 相对 -Y 基准朝向 (x, y, z) 的球面角（右手坐标系精确闭式解：+X 为右臂外展，+Z 为正前方）
-  const horizYZ = Math.hypot(ikLocalTarget.z, -ikLocalTarget.y);
+  // 相对 -Y 基准朝向 (x, y, z) 的 Three.js 'XYZ' 欧拉角精确闭式解（含屈肘后 R_z -> R_x 耦合补偿！）
   const basePitchX = -Math.atan2(ikLocalTarget.z, -ikLocalTarget.y); // +Z 前伸为 -PI/2，+Y 高举为 -PI
-  const targetShoulderX = basePitchX + shoulderOff;
+  const negYBent = Math.max(0.08, dist * Math.cos(shoulderOff));
   const targetShoulderZ = THREE.MathUtils.clamp(
-    Math.atan2(ikLocalTarget.x, Math.max(0.12, horizYZ)),
+    Math.asin(THREE.MathUtils.clamp(ikLocalTarget.x / negYBent, -0.94, 0.94)),
     -1.25,
     1.25
   );
+  const effShoulderOff = Math.atan2(
+    dist * Math.sin(shoulderOff),
+    Math.max(1e-4, negYBent * Math.cos(targetShoulderZ))
+  );
+  const targetShoulderX = basePitchX + effShoulderOff;
 
   const w = THREE.MathUtils.clamp(blend, 0, 1);
   shoulderPivot.rotation.x = THREE.MathUtils.lerp(shoulderPivot.rotation.x, targetShoulderX, w);
@@ -1012,7 +1089,7 @@ export function applyTwoBoneLegIK(
   legLocalTarget.divideScalar(scaleAvg);
 
   const l1 = THIGH_LEN;
-  const l2 = CALF_LEN + 0.022;
+  const l2 = CALF_LEN + NBA_ANKLE_GROUND_OFFSET;
   const maxReach = (l1 + l2) * 0.99;
   const minReach = Math.abs(l1 - l2) + 0.08;
   const dist = THREE.MathUtils.clamp(legLocalTarget.length(), minReach, maxReach);
@@ -1027,14 +1104,19 @@ export function applyTwoBoneLegIK(
   );
   const hipOff = Math.acos(cosHipOff);
 
-  const horizYZ = Math.hypot(legLocalTarget.z, -legLocalTarget.y);
+  // Three.js 'XYZ' 欧拉角精确闭式腿部解（含屈膝后 R_z -> R_x 耦合补偿，大幅降低支撑脚锁漂移！）
   const basePitchX = -Math.atan2(legLocalTarget.z, -legLocalTarget.y);
-  const targetHipX = basePitchX - hipOff;
+  const negYBent = Math.max(0.10, dist * Math.cos(hipOff));
   const targetHipZ = THREE.MathUtils.clamp(
-    Math.atan2(legLocalTarget.x, Math.max(0.14, horizYZ)),
-    -0.65,
-    0.65
+    Math.asin(THREE.MathUtils.clamp(legLocalTarget.x / negYBent, -0.75, 0.75)),
+    -0.85,
+    0.85
   );
+  const effHipOff = Math.atan2(
+    dist * Math.sin(hipOff),
+    Math.max(1e-4, negYBent * Math.cos(targetHipZ))
+  );
+  const targetHipX = basePitchX - effHipOff;
 
   const w = THREE.MathUtils.clamp(blend, 0, 1);
   hipPivot.rotation.x = THREE.MathUtils.lerp(hipPivot.rotation.x, targetHipX, w);
@@ -1059,17 +1141,18 @@ export function enforceGroundedFootContact(
   rig.rightHipPivot.updateMatrixWorld(true);
   rig.leftShoeSlot.getWorldPosition(footWorldL);
   rig.rightShoeSlot.getWorldPosition(footWorldR);
+  const scaleY = Math.max(0.5, bodyGroup.scale.y);
   let lowestFootY = Math.min(footWorldL.y, footWorldR.y);
   if (Math.abs(rig.leftToePivot.rotation.x) > 0.05 || Math.abs(rig.rightToePivot.rotation.x) > 0.05) {
     rig.leftToePivot.getWorldPosition(toeWorldL);
     rig.rightToePivot.getWorldPosition(toeWorldR);
-    lowestFootY = Math.min(lowestFootY, toeWorldL.y, toeWorldR.y);
+    const toeSoleOffset = NBA_TOE_GROUND_OFFSET * scaleY;
+    lowestFootY = Math.min(lowestFootY, toeWorldL.y - toeSoleOffset, toeWorldR.y - toeSoleOffset);
   }
-  const scaleY = Math.max(0.5, bodyGroup.scale.y);
   // 容忍微小鞋底厚度偏差（0.008m），超出时在局部骨盆空间平滑校正
   const errLocal = (0.004 - lowestFootY) / scaleY;
   if (Math.abs(errLocal) > 0.004) {
-    rig.pelvisPivot.position.y += THREE.MathUtils.clamp(errLocal, -0.22, 0.26);
+    rig.pelvisPivot.position.y += THREE.MathUtils.clamp(errLocal, -0.28, 0.30);
   }
 }
 
@@ -1895,7 +1978,7 @@ export function evaluateBasketballPose(inp: ActionEvalInput, out: RigPose): void
       const dStyle = motionPkg?.dribbleStyle;
       const dCurve = sampleDribbleMocapCurve(dribblePhase);
       const swayMult = dStyle ? THREE.MathUtils.clamp(dStyle.lateralWidth / 0.36, 0.88, 1.32) : 1.08;
-      const crouchBase = (dStyle?.crouchDepth ?? 0.24) + 0.05;
+      const crouchBase = (dStyle?.crouchDepth ?? 0.26) + 0.11;
       const halfPh = dribblePhase * 0.5;
       const crossHip = Math.cos(halfPh);
       const crossSpine = Math.cos(halfPh - 0.18);
@@ -1918,8 +2001,8 @@ export function evaluateBasketballPose(inp: ActionEvalInput, out: RigPose): void
       out.headPitch = -0.26;
       out.lClavicleZ = -crossChest * 0.14;
       out.rClavicleZ = -crossChest * 0.14;
-      out.lHipZ = -0.44;
-      out.rHipZ = 0.44;
+      out.lHipZ = -0.30;
+      out.rHipZ = 0.30;
       out.lKneeX = 1.06 - crossHip * 0.24 + poundLoad * 0.08;
       out.rKneeX = 1.06 + crossHip * 0.24 + poundLoad * 0.08;
       out.lAnkleX = -0.20 + crossHip * 0.22;

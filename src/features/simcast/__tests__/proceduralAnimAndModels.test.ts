@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import {
+  FORE_ARM_LEN,
   POSE_KEYS,
+  UPPER_ARM_LEN,
   applyAthleteBuild,
   applyPoseToRig,
   applyTwoBoneArmIK,
@@ -369,8 +371,8 @@ describe('Procedural 17-Joint Basketball Animation Engine & Sculta Modular Asset
     applyAthleteBuild(rig, bodyGroup, wemby.heightScale, wemby.torsoWidth, wemby.wingspanScale);
 
     expect(bodyGroup.scale.y).toBeCloseTo(wemby.heightScale, 3);
-    expect(rig.upperArmLen).toBeGreaterThan(0.31);
-    expect(rig.foreArmLen).toBeGreaterThan(0.29);
+    expect(rig.upperArmLen).toBeGreaterThan(UPPER_ARM_LEN);
+    expect(rig.foreArmLen).toBeGreaterThan(FORE_ARM_LEN);
 
     const pose = createZeroPose();
     applyPoseToRig(rig, pose);

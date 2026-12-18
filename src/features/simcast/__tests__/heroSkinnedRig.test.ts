@@ -5,22 +5,34 @@ import {
   HERO_BONE_NAMES,
   HERO_EXPRESSION_MOODS,
   HERO_MESH_NAMES,
+  HERO_PELVIS_Y,
   HERO_SPINE_Y,
   applyFiveFingerBallWrap,
   applyHeroAthleteBuild,
   applyHeroClothInertia,
   applyHeroExpression,
   applyHeroTeamUniform,
+  applyHeroWrinkleFlex,
   applyPoseToHeroRig,
   buildProceduralHeroSkinnedRig,
   createHeroSkinnedRigFromAsset,
   getHeroFabricWeaveTexture,
   getHeroFaceTexture,
+  getHeroJerseyWrinkleTexture,
   getHeroShortsTexture,
+  getHeroShortsWrinkleTexture,
   getHeroSkinMicroTexture,
+  groundHeroRigToFloor,
   parseHeroAthleteGlbBuffer,
   setHeroShadowCasting,
 } from '../heroSkinnedRig';
+import {
+  NBA_FORE_ARM_LEN,
+  NBA_HEAD_ELLIPSOID,
+  NBA_PELVIS_Y,
+  NBA_UPPER_ARM_LEN,
+  NBA_WORLD_PIVOTS,
+} from '../nbaSkeletonSpec';
 import {
   applyPoseToRig,
   buildArticulatedRig,
@@ -163,11 +175,11 @@ describe('Hero Continuous SkinnedMesh GLB & Runtime Rig (M2a)', () => {
       const y = jPos.getY(i);
       const z = jPos.getZ(i);
       const u = jUv.getX(i);
-      if (y > 1.0 && y < 1.3) {
-        if (z > 0.12 && Math.abs(x) < 0.03) frontCenterU.push(u);
-        if (z < -0.10 && Math.abs(x) < 0.03) backCenterU.push(u);
-        if (z > 0.08 && x < -0.05 && x > -0.15) frontLeftU.push(u);
-        if (z > 0.08 && x > 0.05 && x < 0.15) frontRightU.push(u);
+      if (y > 1.20 && y < 1.50) {
+        if (z > 0.10 && Math.abs(x) < 0.03) frontCenterU.push(u);
+        if (z < -0.09 && Math.abs(x) < 0.03) backCenterU.push(u);
+        if (z > 0.06 && x < -0.04 && x > -0.15) frontLeftU.push(u);
+        if (z > 0.06 && x > 0.04 && x < 0.15) frontRightU.push(u);
       }
     }
     const mean = (arr: number[]) => arr.reduce((a, b) => a + b, 0) / arr.length;
@@ -312,19 +324,31 @@ describe('Hero Continuous SkinnedMesh GLB & Runtime Rig (M2a)', () => {
         }
       }
 
-      // Check 100% coordinate parity on key joints (Pelvis, Shoulders, Elbows, Wrists, Palms, Knees, Feet)
+      // Check 100% coordinate parity across ALL 23 body bones + palm sockets
       const pairs: Array<[string, THREE.Object3D, THREE.Object3D]> = [
         ['Pelvis', hero.bones.Pelvis, articulated.pelvisPivot],
+        ['Spine', hero.bones.Spine, articulated.spinePivot],
+        ['Chest', hero.bones.Chest, articulated.chestPivot],
+        ['Neck', hero.bones.Neck, articulated.neckPivot],
+        ['Head', hero.bones.Head, articulated.headPivot],
+        ['L_Clavicle', hero.bones.L_Clavicle, articulated.leftClaviclePivot],
+        ['R_Clavicle', hero.bones.R_Clavicle, articulated.rightClaviclePivot],
         ['L_Shoulder', hero.bones.L_Shoulder, articulated.leftShoulderPivot],
         ['R_Shoulder', hero.bones.R_Shoulder, articulated.rightShoulderPivot],
         ['L_Elbow', hero.bones.L_Elbow, articulated.leftElbowPivot],
         ['R_Elbow', hero.bones.R_Elbow, articulated.rightElbowPivot],
+        ['L_Forearm', hero.bones.L_Forearm, articulated.leftForearmTwistPivot],
+        ['R_Forearm', hero.bones.R_Forearm, articulated.rightForearmTwistPivot],
         ['L_Wrist', hero.bones.L_Wrist, articulated.leftWristPivot],
         ['R_Wrist', hero.bones.R_Wrist, articulated.rightWristPivot],
         ['L_PalmSocket', hero.leftPalmSocket, articulated.leftHandSocket],
         ['R_PalmSocket', hero.rightPalmSocket, articulated.rightHandSocket],
+        ['L_Hip', hero.bones.L_Hip, articulated.leftHipPivot],
+        ['R_Hip', hero.bones.R_Hip, articulated.rightHipPivot],
         ['L_Knee', hero.bones.L_Knee, articulated.leftKneePivot],
         ['R_Knee', hero.bones.R_Knee, articulated.rightKneePivot],
+        ['L_Ankle', hero.bones.L_Ankle, articulated.leftAnklePivot],
+        ['R_Ankle', hero.bones.R_Ankle, articulated.rightAnklePivot],
         ['L_Toe', hero.bones.L_Toe, articulated.leftToePivot],
         ['R_Toe', hero.bones.R_Toe, articulated.rightToePivot],
       ];
@@ -384,12 +408,13 @@ describe('Hero Continuous SkinnedMesh GLB & Runtime Rig (M2a)', () => {
       }
     }
 
-    // Wingspan scaling properly updates dynamic arm lengths
+    // Wingspan scaling properly updates dynamic arm lengths (split cleanly across L/R_Forearm & L/R_Wrist)
     applyHeroAthleteBuild(hero, wembyDna, 224, 1.32);
-    expect(hero.upperArmLen).toBeGreaterThan(0.31);
-    expect(hero.foreArmLen).toBeGreaterThan(0.29);
+    expect(hero.upperArmLen).toBeGreaterThan(NBA_UPPER_ARM_LEN);
+    expect(hero.foreArmLen).toBeGreaterThan(NBA_FORE_ARM_LEN);
     expect(hero.bones.R_Elbow.position.y).toBeCloseTo(-hero.upperArmLen, 5);
-    expect(hero.bones.R_Wrist.position.y).toBeCloseTo(-hero.foreArmLen, 5);
+    expect(hero.bones.R_Forearm.position.y).toBeCloseTo(-hero.foreArmLen * 0.5, 5);
+    expect(hero.bones.R_Wrist.position.y).toBeCloseTo(-hero.foreArmLen * 0.5, 5);
 
     hero.dispose();
   });
@@ -560,8 +585,8 @@ describe('Hero Continuous SkinnedMesh GLB & Runtime Rig (M2a)', () => {
     for (let i = 0; i < shortsPos.count; i++) {
       const by = shortsPos.getY(i);
       const bx = shortsPos.getX(i);
-      // Exclude inner hem return lip (by ≈ 0.454, smaller inner radius) and top waistband (by > 0.72)
-      if (by < 0.46 || by > 0.70 || Math.abs(bx) < 0.03) continue;
+      // Exclude inner hem return lip (by ≈ 0.642, smaller inner radius) and top waistband (by > 0.99)
+      if (by < 0.65 || by > 0.98 || Math.abs(bx) < 0.02) continue;
       skinVertex(shortsGeo, i, skinned);
       const isLeft = bx < 0;
       const { r, t } = radialDistFromAxis(
@@ -569,8 +594,8 @@ describe('Hero Continuous SkinnedMesh GLB & Runtime Rig (M2a)', () => {
         isLeft ? hipPosL : hipPosR,
         isLeft ? kneePosL : kneePosR
       );
-      if (t >= 0.08 && t <= 0.78) {
-        const bin = Math.min(5, Math.floor(((t - 0.08) / 0.70) * 6));
+      if (t >= 0.08 && t <= 0.84) {
+        const bin = Math.min(5, Math.floor(((t - 0.08) / 0.76) * 6));
         if (isLeft) minShortsRadiusL[bin] = Math.min(minShortsRadiusL[bin], r);
         else minShortsRadiusR[bin] = Math.min(minShortsRadiusR[bin], r);
       }
@@ -594,12 +619,12 @@ describe('Hero Continuous SkinnedMesh GLB & Runtime Rig (M2a)', () => {
       if (!legBoneIndices.has(skinSi.getX(i))) continue;
       const by = skinPos.getY(i);
       const bx = skinPos.getX(i);
-      // Verify no redundant skin leg geometry sits inside the hip-flexion crease (y ∈ (0.55, 0.72))
-      if (by > 0.55 && by < 0.72) {
+      // Verify no redundant skin leg geometry sits inside the hip-flexion crease (y ∈ (0.75, 0.99))
+      if (by > 0.75 && by < 0.99) {
         hipCreaseSkinVerts++;
       }
-      // Concealed upper-thigh vertices (inside HeroShorts leg sleeves, y ∈ [0.45, 0.55])
-      if (by < 0.45 || by > 0.55) continue;
+      // Concealed upper-thigh vertices (inside HeroShorts leg sleeves, y ∈ [0.64, 0.74])
+      if (by < 0.64 || by > 0.74) continue;
       skinVertex(skinGeo, i, skinned);
       const isLeft = bx < 0;
       const { r, t } = radialDistFromAxis(
@@ -607,8 +632,8 @@ describe('Hero Continuous SkinnedMesh GLB & Runtime Rig (M2a)', () => {
         isLeft ? hipPosL : hipPosR,
         isLeft ? kneePosL : kneePosR
       );
-      if (t >= 0.08 && t <= 0.78) {
-        const bin = Math.min(5, Math.floor(((t - 0.08) / 0.70) * 6));
+      if (t >= 0.08 && t <= 0.84) {
+        const bin = Math.min(5, Math.floor(((t - 0.08) / 0.76) * 6));
         const shortsR = isLeft ? minShortsRadiusL[bin] : minShortsRadiusR[bin];
         if (Number.isFinite(shortsR)) {
           checkedConcealedThighVerts++;
@@ -660,16 +685,16 @@ describe('Hero Continuous SkinnedMesh GLB & Runtime Rig (M2a)', () => {
       const u = uv.getX(i);
       const v = uv.getY(i);
 
-      if (z > 0.10 && y > 1.60 && y < 1.78) {
-        if (Math.abs(x) < 0.015) frontCenterU.push(u);
-        if (x < -0.025 && x > -0.09) frontLeftU.push(u);
-        if (x > 0.025 && x < 0.09) frontRightU.push(u);
+      if (z > 0.075 && y > 1.78 && y < 1.92) {
+        if (Math.abs(x) < 0.012) frontCenterU.push(u);
+        if (x < -0.018 && x > -0.07) frontLeftU.push(u);
+        if (x > 0.018 && x < 0.07) frontRightU.push(u);
       }
 
-      // Eyeball domes centered at (±0.0375, 1.695, 0.1285), radius 0.015
+      // Eyeball domes centered at (±0.0232, 1.8543, 0.0900), radius 0.0105
       const side = x < 0 ? -1 : 1;
-      const distEye = Math.hypot(x - side * 0.0375, y - 1.695, z - 0.1285);
-      if (z > 0.1285 && distEye <= 0.016) {
+      const distEye = Math.hypot(x - side * 0.0232, y - 1.8543, z - 0.0900);
+      if (z > 0.0900 && distEye <= 0.0115) {
         if (side < 0) leftEyeU.push(u);
         else rightEyeU.push(u);
         eyeV.push(v);
@@ -808,14 +833,24 @@ describe('Hero Continuous SkinnedMesh GLB & Runtime Rig (M2a)', () => {
   it('calibrates skin sheen, fabric micro-weave, shorts brightness, and strict anti-overexposure bounds', async () => {
     const skinMicro = getHeroSkinMicroTexture();
     const fabricWeave = getHeroFabricWeaveTexture();
+    const jerseyWrinkle = getHeroJerseyWrinkleTexture();
+    const shortsWrinkle = getHeroShortsWrinkleTexture();
     // Singleton cache guarantee
     expect(getHeroSkinMicroTexture()).toBe(skinMicro);
     expect(getHeroFabricWeaveTexture()).toBe(fabricWeave);
+    expect(getHeroJerseyWrinkleTexture()).toBe(jerseyWrinkle);
+    expect(getHeroShortsWrinkleTexture()).toBe(shortsWrinkle);
     expect(skinMicro.userData.heroSharedTex).toBe(true);
     expect(fabricWeave.userData.heroSharedTex).toBe(true);
+    expect(jerseyWrinkle.userData.heroSharedTex).toBe(true);
+    expect(shortsWrinkle.userData.heroSharedTex).toBe(true);
+    expect(jerseyWrinkle.image.width).toBe(256);
+    expect(jerseyWrinkle.image.height).toBe(256);
+    expect(shortsWrinkle.image.width).toBe(256);
+    expect(shortsWrinkle.image.height).toBe(256);
 
-    // Both micro-detail bump maps must contain non-flat micro-relief variation
-    for (const tex of [skinMicro, fabricWeave]) {
+    // All micro-detail & dynamic wrinkle bump maps must contain rich non-flat micro-relief variation
+    for (const tex of [skinMicro, fabricWeave, jerseyWrinkle, shortsWrinkle]) {
       const bytes = tex.image.data as Uint8Array;
       let minV = 255;
       let maxV = 0;
@@ -849,15 +884,15 @@ describe('Hero Continuous SkinnedMesh GLB & Runtime Rig (M2a)', () => {
     expect(headMat.envMapIntensity).toBeLessThanOrEqual(0.45);
     expect(headMat.emissiveIntensity).toBe(0);
 
-    // Jersey & Shorts athletic mesh weave + anti-overexposure
+    // Jersey & Shorts athletic mesh + dynamic wrinkle bump maps & anti-overexposure
     expect(jerseyMat.roughness).toBeCloseTo(0.74, 2);
-    expect(jerseyMat.bumpMap).toBe(fabricWeave);
+    expect(jerseyMat.bumpMap).toBe(jerseyWrinkle);
     expect(jerseyMat.bumpScale).toBeCloseTo(0.004, 4);
     expect(jerseyMat.envMapIntensity).toBeLessThanOrEqual(0.4);
     expect(jerseyMat.emissiveIntensity).toBeLessThanOrEqual(0.03);
 
     expect(shortsMat.roughness).toBeCloseTo(0.74, 2);
-    expect(shortsMat.bumpMap).toBe(fabricWeave);
+    expect(shortsMat.bumpMap).toBe(shortsWrinkle);
     expect(shortsMat.bumpScale).toBeCloseTo(0.004, 4);
     expect(shortsMat.envMapIntensity).toBeLessThanOrEqual(0.4);
     expect(shortsMat.emissiveIntensity).toBe(0);
@@ -944,6 +979,103 @@ describe('Hero Continuous SkinnedMesh GLB & Runtime Rig (M2a)', () => {
     expect(Math.abs(hero.clothInertia.swayZ)).toBeLessThan(1e-4);
     expect(Math.abs(hero.clothInertia.hemLiftY)).toBeLessThan(1e-4);
     expect(hero.bones.Spine.position.y).toBeCloseTo(HERO_SPINE_Y, 4);
+
+    hero.dispose();
+  });
+
+  it('enforces real 8.1-head 1.98m NBA proportions, exact ground contact, and smooth dynamic wrinkle flexion', async () => {
+    const template = await loadHeroTemplateFromDisk();
+    const hero = createHeroSkinnedRigFromAsset(template);
+    hero.root.updateMatrixWorld(true);
+
+    // 1. Exact 8.1-head skeleton proportions (pelvisY ≈ 1.035m, exact world pivots)
+    const pelvisWorld = new THREE.Vector3();
+    const headWorld = new THREE.Vector3();
+    const lAnkleWorld = new THREE.Vector3();
+    const lToeWorld = new THREE.Vector3();
+    hero.bones.Pelvis.getWorldPosition(pelvisWorld);
+    hero.bones.Head.getWorldPosition(headWorld);
+    hero.bones.L_Ankle.getWorldPosition(lAnkleWorld);
+    hero.bones.L_Toe.getWorldPosition(lToeWorld);
+
+    expect(HERO_PELVIS_Y).toBeCloseTo(NBA_PELVIS_Y, 5);
+    expect(pelvisWorld.y).toBeCloseTo(1.035, 4);
+    expect(headWorld.y).toBeCloseTo(NBA_WORLD_PIVOTS.Head[1], 4);
+    expect(lAnkleWorld.y).toBeCloseTo(0.095, 4);
+    expect(lToeWorld.y).toBeCloseTo(0.025, 4);
+
+    // 2. Measure true full-body bounding height and head-to-body ratio (>= 7.5 heads, target ~8.1!)
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const mesh of [
+      hero.bodySkinMesh,
+      hero.jerseyMesh,
+      hero.shortsMesh,
+      hero.headMesh,
+      hero.shoesMesh,
+    ]) {
+      const pos = mesh.geometry.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < pos.count; i++) {
+        const y = pos.getY(i);
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+    const headPos = hero.headMesh.geometry.attributes.position as THREE.BufferAttribute;
+    let headMinY = Infinity;
+    let headMaxY = -Infinity;
+    for (let i = 0; i < headPos.count; i++) {
+      const y = headPos.getY(i);
+      if (y < headMinY) headMinY = y;
+      if (y > headMaxY) headMaxY = y;
+    }
+
+    const totalHeight = maxY - minY;
+    const headHeight = headMaxY - headMinY;
+    const headsTall = totalHeight / headHeight;
+
+    expect(minY).toBeCloseTo(0.0, 2);
+    expect(totalHeight).toBeGreaterThanOrEqual(1.94);
+    expect(totalHeight).toBeLessThanOrEqual(2.02);
+    expect(headHeight).toBeCloseTo(NBA_HEAD_ELLIPSOID.ry * 2, 2);
+    expect(headsTall).toBeGreaterThanOrEqual(7.5);
+    expect(headsTall).toBeLessThanOrEqual(8.5);
+
+    // 3. groundHeroRigToFloor preserves y=0 grounding on neutral stance & corrects lifted rigs
+    hero.root.position.y = 0.14;
+    groundHeroRigToFloor(hero, 0);
+    expect(hero.root.position.y).toBeCloseTo(0.0, 3);
+
+    // 4. applyHeroWrinkleFlex smoothly increases jersey & shorts bumpScale with spinePitch / hipFlex
+    applyHeroWrinkleFlex(hero, 0, 0);
+    const baseJerseyBump = hero.materials.jerseyMat.bumpScale;
+    const baseShortsBump = hero.materials.shortsMat.bumpScale;
+    expect(baseJerseyBump).toBeCloseTo(0.004, 5);
+    expect(baseShortsBump).toBeCloseTo(0.004, 5);
+
+    applyHeroWrinkleFlex(hero, 0.25, 0.55);
+    const midJerseyBump = hero.materials.jerseyMat.bumpScale;
+    const midShortsBump = hero.materials.shortsMat.bumpScale;
+    expect(midJerseyBump).toBeGreaterThan(baseJerseyBump);
+    expect(midShortsBump).toBeGreaterThan(baseShortsBump);
+
+    applyHeroWrinkleFlex(hero, 0.58, 1.35);
+    const peakJerseyBump = hero.materials.jerseyMat.bumpScale;
+    const peakShortsBump = hero.materials.shortsMat.bumpScale;
+    expect(peakJerseyBump).toBeGreaterThan(midJerseyBump);
+    expect(peakShortsBump).toBeGreaterThan(midShortsBump);
+    expect(peakJerseyBump).toBeLessThanOrEqual(0.011 + 1e-6);
+    expect(peakShortsBump).toBeLessThanOrEqual(0.012 + 1e-6);
+
+    // Extreme & NaN inputs stay strictly clamped & finite
+    applyHeroWrinkleFlex(hero, 999, -999);
+    expect(hero.materials.jerseyMat.bumpScale).toBeCloseTo(0.011, 5);
+    expect(hero.materials.shortsMat.bumpScale).toBeCloseTo(0.012, 5);
+    applyHeroWrinkleFlex(hero, Number.NaN, Number.POSITIVE_INFINITY);
+    expect(Number.isFinite(hero.materials.jerseyMat.bumpScale)).toBe(true);
+    expect(Number.isFinite(hero.materials.shortsMat.bumpScale)).toBe(true);
+    expect(hero.materials.jerseyMat.bumpScale).toBeGreaterThanOrEqual(0.004);
+    expect(hero.materials.jerseyMat.bumpScale).toBeLessThanOrEqual(0.011);
 
     hero.dispose();
   });

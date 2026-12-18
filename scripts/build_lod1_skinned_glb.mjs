@@ -1,19 +1,20 @@
 #!/usr/bin/env node
 /**
- * Offline Procedural Lightweight LOD1 Continuous Athlete SkinnedMesh GLB Generator
+ * Offline Procedural Lightweight LOD1 Continuous Athlete SkinnedMesh GLB Generator (8.1-Head NBA Proportions)
  *
  * Generates `public/assets/models/court-athlete-lod1.glb`:
- * - Single seamless continuous anatomical humanoid rig (23 body bones + HeadMount, Y-up, facing +Z, L=-X, R=+X)
- * - Exact same body skeleton hierarchy, rest heights, pivots, UVs, and anti-clipping clearance as Hero LOD0
- *   (`hero-athlete.glb`) and `ArticulatedRig` (`proceduralAnimEngine.ts`) — omitting the 20 2-phalanx finger
- *   bones in favor of sleek sculpted athletic mitten/palm-with-thumb hands (closeups auto-promote to 43-bone LOD0).
- * - Same 5 SkinnedMesh sub-meshes (only 5 draw calls per court player vs ~30 modular meshes):
- *     1. HeroBodySkin  (continuous neck/traps/deltoids -> arms -> sculpted mitten/palm+thumb + continuous legs)
- *     2. HeroJersey    (sleeveless athletic basketball tank with non-mirrored cylindrical UV: +Z u=0.25, -Z u=0.75)
- *     3. HeroShorts    (draped basketball shorts with waistband/side-stripe/hem UV + zero deep-squat clipping)
- *     4. HeroHead      (sculpted athletic head + jaw/nose/brow/lips/ears/eyeballs + front-face UV + HeadMount)
- *     5. HeroShoes     (contoured basketball sneakers + ribbed NBA crew socks with outsole/midsole/upper/sock UV)
- * - Target budget: 1,800 - 2,600 triangles total, < 120 KB GLB, 100% outward normals, normalized skinWeights (1.0 ± 1e-3).
+ * - Exact same 1.98m 8.1-Head NBA skeleton hierarchy, rest heights, pivots, UVs, sculpted athletic
+ *   V-taper/deltoid/calf/shorts silhouette, and anti-clipping clearance as Hero LOD0 (`hero-athlete.glb`)
+ *   and `ArticulatedRig` (`nbaSkeletonSpec.ts`), omitting the 20 finger bones in favor of sleek sculpted
+ *   athletic palm+thumb hands (closeups auto-promote to 43-bone LOD0).
+ * - 5 SkinnedMesh sub-meshes (only 5 draw calls per court player):
+ *     1. HeroBodySkin  (continuous traps/neck -> broad deltoids -> sculpted arms -> palm+thumb + sculpted legs)
+ *     2. HeroJersey    (broad V-taper sleeveless NBA basketball tank, non-mirrored cylindrical UV)
+ *     3. HeroShorts    (authentic loose flared NBA basketball shorts to ~0.62m above knee, 0 deep-squat clipping)
+ *     4. HeroHead      (anatomical 0.088 x 0.122 x 0.102 head + jaw/nose/brow/lips/ears/eyeballs + HeadMount)
+ *     5. HeroShoes     (contoured NBA basketball sneakers grounded at y=0.000m + ribbed NBA crew socks)
+ * - Target budget: ~2,400 - 2,600 triangles (within [1800, 2600]), < 120 KB GLB, 100% outward normals,
+ *   normalized skinWeights (1.0 ± 1e-3).
  */
 
 import fs from 'node:fs';
@@ -41,20 +42,36 @@ if (typeof globalThis.FileReader === 'undefined') {
 }
 
 // ============================================================================
-// Anatomical Constants — Exact Parity with Hero LOD0 & ArticulatedRig
+// Single-Source 8.1-Head 1.98m NBA Anthropometric Constants (== nbaSkeletonSpec.ts)
 // ============================================================================
-const PELVIS_Y = 0.74;
-const THIGH_LEN = 0.34;
-const UPPER_ARM_LEN = 0.31;
-const FORE_ARM_LEN = 0.29;
-const HIP_X = 0.132;
-const CLAVICLE_X = 0.11;
-const CLAVICLE_Y = 0.34;
-const SHOULDER_DX = 0.168;
-const SHOULDER_DY = -0.05;
-const ANKLE_DY = -0.325;
-const TOE_DY = -0.057;
-const TOE_DZ = 0.068;
+const PELVIS_Y = 1.035;
+const HIP_X = 0.098;
+const HIP_DY = -0.045;
+const THIGH_LEN = 0.455;
+const CALF_LEN = 0.440;
+const ANKLE_DY = -CALF_LEN;
+const TOE_DY = -0.070;
+const TOE_DZ = 0.078;
+
+const SPINE_DY = 0.090;
+const CHEST_DY = 0.230;
+const NECK_DY = 0.260;
+const HEAD_DY = 0.100;
+
+const CLAVICLE_X = 0.042;
+const CLAVICLE_DY = 0.190;
+const SHOULDER_DX = 0.150;
+const SHOULDER_DY = 0.010;
+const SHOULDER_WORLD_X = CLAVICLE_X + SHOULDER_DX; // 0.192
+const UPPER_ARM_LEN = 0.312;
+const FOREARM_MID_DY = -0.135;
+const WRIST_FROM_FOREARM_DY = -0.135;
+const WRIST_WORLD_Y = PELVIS_Y + SPINE_DY + CHEST_DY + CLAVICLE_DY + SHOULDER_DY - UPPER_ARM_LEN + FOREARM_MID_DY + WRIST_FROM_FOREARM_DY; // 0.973
+
+const HEAD_CENTER_Y = PELVIS_Y + SPINE_DY + CHEST_DY + NECK_DY + HEAD_DY + 0.132; // 1.847
+const HEAD_RX = 0.088;
+const HEAD_RY = 0.122;
+const HEAD_RZ = 0.102;
 
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
 const smoothstep = (e0, e1, x) => {
@@ -66,11 +83,7 @@ const cosineBlend = (e0, e1, x) => {
   return 0.5 - 0.5 * Math.cos(t * Math.PI);
 };
 
-/**
- * Shared hip-to-pelvis skinning weight curve matching Hero LOD0 so HeroShorts
- * hip/leg sleeves deform cleanly with zero deep-squat hip-crease clipping.
- */
-const computeHipPelvisWeight = (y) => cosineBlend(0.54, 0.72, y) * 0.52;
+const computeHipPelvisWeight = (y) => cosineBlend(0.76, 0.99, y) * 0.54;
 
 // ============================================================================
 // 23-Bone Body Skeleton Builder (Exact Hero LOD0 Body Hierarchy + HeadMount)
@@ -90,29 +103,28 @@ function buildLod1Skeleton() {
   }
 
   const Pelvis = addBone('Pelvis', null, 0, PELVIS_Y, 0);
-  const Spine = addBone('Spine', Pelvis, 0, 0.08, 0);
-  const Chest = addBone('Chest', Spine, 0, 0.24, 0);
-  const Neck = addBone('Neck', Chest, 0, 0.41, 0);
-  const Head = addBone('Head', Neck, 0, 0, 0);
+  const Spine = addBone('Spine', Pelvis, 0, SPINE_DY, 0);
+  const Chest = addBone('Chest', Spine, 0, CHEST_DY, 0);
+  const Neck = addBone('Neck', Chest, 0, NECK_DY, 0);
+  const Head = addBone('Head', Neck, 0, HEAD_DY, 0);
 
-  // Empty mount node on Head for hair / beard / headband / goggles DNA
   const headMount = new THREE.Group();
   headMount.name = 'HeadMount';
   Head.add(headMount);
 
   function addArmChain(prefix, sideSign) {
-    const Clav = addBone(`${prefix}_Clavicle`, Chest, sideSign * CLAVICLE_X, CLAVICLE_Y, 0);
+    const Clav = addBone(`${prefix}_Clavicle`, Chest, sideSign * CLAVICLE_X, CLAVICLE_DY, 0);
     const Shld = addBone(`${prefix}_Shoulder`, Clav, sideSign * SHOULDER_DX, SHOULDER_DY, 0);
     const Elb = addBone(`${prefix}_Elbow`, Shld, 0, -UPPER_ARM_LEN, 0);
-    const Fore = addBone(`${prefix}_Forearm`, Elb, 0, 0, 0);
-    addBone(`${prefix}_Wrist`, Fore, 0, -FORE_ARM_LEN, 0);
+    const Fore = addBone(`${prefix}_Forearm`, Elb, 0, FOREARM_MID_DY, 0);
+    addBone(`${prefix}_Wrist`, Fore, 0, WRIST_FROM_FOREARM_DY, 0);
   }
 
   addArmChain('L', -1);
   addArmChain('R', 1);
 
   function addLegChain(prefix, sideSign) {
-    const Hip = addBone(`${prefix}_Hip`, Pelvis, sideSign * HIP_X, -0.04, 0);
+    const Hip = addBone(`${prefix}_Hip`, Pelvis, sideSign * HIP_X, HIP_DY, 0);
     const Knee = addBone(`${prefix}_Knee`, Hip, 0, -THIGH_LEN, 0);
     const Ankle = addBone(`${prefix}_Ankle`, Knee, 0, ANKLE_DY, 0);
     addBone(`${prefix}_Toe`, Ankle, 0, TOE_DY, TOE_DZ);
@@ -144,7 +156,6 @@ class SkinnedGeoBuilder {
     this.positions.push(x, y, z);
     this.uvs.push(Number.isFinite(u) ? u : 0, Number.isFinite(v) ? v : 0);
 
-    // Accumulate duplicate bone weights, keep top 4, strictly normalize to 1.0
     const merged = new Map();
     for (const [bIdx, w] of rawWeights) {
       if (w > 1e-6) {
@@ -306,19 +317,19 @@ class SkinnedGeoBuilder {
 }
 
 // ============================================================================
-// 1. HeroBodySkin: Seamless Neck/Traps/Deltoids -> Arms -> Athletic Mitten+Thumb + Continuous Legs
+// 1. HeroBodySkin: Seamless Traps/Neck -> Deltoids -> Sculpted Arms/Palm+Thumb + Sculpted Legs
 // ============================================================================
 function buildLod1BodySkinGeometry(bi) {
   const b = new SkinnedGeoBuilder();
 
   // --- 1A. Continuous Upper Chest / Trapezius / Neck under-shell ---
   const neckTorsoSpec = [
-    [1.14, 0.190, 0.128, 0.004],
-    [1.26, 0.204, 0.130, 0.006],
-    [1.35, 0.184, 0.114, 0.003],
-    [1.42, 0.106, 0.085, 0.002],
-    [1.49, 0.069, 0.068, 0.005],
-    [1.56, 0.066, 0.066, 0.006],
+    [1.380, 0.162, 0.106, 0.002],
+    [1.480, 0.170, 0.108, 0.004],
+    [1.555, 0.142, 0.092, 0.002],
+    [1.615, 0.076, 0.066, 0.002],
+    [1.685, 0.056, 0.058, 0.005],
+    [1.755, 0.053, 0.055, 0.006],
   ];
   const neckFrames = neckTorsoSpec.map(([y, rx, rz, zOff], idx) => ({
     pos: [0, y, zOff],
@@ -328,9 +339,9 @@ function buildLod1BodySkinGeometry(bi) {
     fwd: [0, 0, 1],
     v: idx / (neckTorsoSpec.length - 1),
     weights: (x, py) => {
-      if (py >= 1.44) {
-        const wHead = cosineBlend(1.49, 1.56, py) * 0.45;
-        const wNeck = cosineBlend(1.41, 1.48, py) * (1 - wHead);
+      if (py >= 1.615) {
+        const wHead = cosineBlend(1.685, 1.755, py) * 0.55;
+        const wNeck = cosineBlend(1.595, 1.655, py) * (1 - wHead);
         const wChest = Math.max(0, 1 - wNeck - wHead);
         return [
           [bi.Chest, wChest],
@@ -338,7 +349,7 @@ function buildLod1BodySkinGeometry(bi) {
           [bi.Head, wHead],
         ];
       }
-      const lat = smoothstep(0.06, 0.19, Math.abs(x)) * smoothstep(1.25, 1.39, py);
+      const lat = smoothstep(0.04, 0.15, Math.abs(x)) * smoothstep(1.48, 1.59, py);
       const clavIdx = x < 0 ? bi.L_Clavicle : bi.R_Clavicle;
       return [
         [bi.Chest, 1 - lat * 0.55],
@@ -351,6 +362,7 @@ function buildLod1BodySkinGeometry(bi) {
   // --- 1B. Continuous Seamless Arms + Sculpted Athletic Mitten/Palm-with-Thumb Hands ---
   function addContinuousArm(prefix, sideSign) {
     const m = -sideSign;
+    const sx = sideSign * SHOULDER_WORLD_X;
     const iChest = bi.Chest;
     const iClav = bi[`${prefix}_Clavicle`];
     const iShld = bi[`${prefix}_Shoulder`];
@@ -359,26 +371,24 @@ function buildLod1BodySkinGeometry(bi) {
     const iWrist = bi[`${prefix}_Wrist`];
 
     const armStations = [
-      // Curved deltoid bridge emerging seamlessly from inside clavicle/chest
-      { p: [sideSign * 0.145, 1.360, -0.002], t: [sideSign * 0.96, -0.25, 0], rx: 0.088, rz: 0.091, s: 0.00 },
-      { p: [sideSign * 0.228, 1.352, -0.002], t: [sideSign * 0.68, -0.73, 0], rx: 0.088, rz: 0.086, s: 0.08 },
-      { p: [sideSign * 0.275, 1.310, 0.000], t: [sideSign * 0.10, -0.99, 0], rx: 0.079, rz: 0.079, s: 0.16 },
-      // Bicep / Tricep upper arm
-      { p: [sideSign * 0.278, 1.210, 0.003], t: [0, -1, 0], rx: 0.071, rz: 0.076, s: 0.27 },
-      { p: [sideSign * 0.278, 1.105, 0.000], t: [0, -1, 0], rx: 0.061, rz: 0.064, s: 0.39 },
-      // 3 elbow rings for clean deep flexion
-      { p: [sideSign * 0.278, 1.060, -0.002], t: [0, -1, 0], rx: 0.057, rz: 0.059, s: 0.45 },
-      { p: [sideSign * 0.278, 1.040, -0.004], t: [0, -1, 0], rx: 0.056, rz: 0.058, s: 0.49 },
-      { p: [sideSign * 0.278, 1.010, -0.002], t: [0, -1, 0], rx: 0.059, rz: 0.060, s: 0.53 },
-      // Forearm tapering to wrist
-      { p: [sideSign * 0.278, 0.915, 0.001], t: [0, -1, 0], rx: 0.055, rz: 0.054, s: 0.64 },
-      { p: [sideSign * 0.278, 0.805, 0.000], t: [0, -1, 0], rx: 0.041, rz: 0.036, s: 0.76 },
-      // Wrist joint (y = 0.750)
-      { p: [sideSign * 0.278, 0.750, 0.000], t: [0, -1, 0], rx: 0.037, rz: 0.025, s: 0.83 },
-      // Sculpted athletic palm -> cupped finger-mitten blade (matches 0.145m fingertip reach)
-      { p: [sideSign * 0.278 + m * 0.003, 0.705, -0.003], t: [0, -1, 0], rx: 0.046, rz: 0.019, s: 0.90 },
-      { p: [sideSign * 0.278 + m * 0.002, 0.652, -0.010], t: [0, -0.97, -0.22], rx: 0.043, rz: 0.014, s: 0.96 },
-      { p: [sideSign * 0.278 + m * 0.001, 0.610, -0.020], t: [0, -0.94, -0.34], rx: 0.027, rz: 0.008, s: 1.00 },
+      { p: [sideSign * 0.108, 1.568, -0.003], t: [sideSign * 0.96, -0.25, 0], rx: 0.068, rz: 0.072, s: 0.00, zone: 'delt' },
+      { p: [sideSign * 0.172, 1.558, -0.001], t: [sideSign * 0.66, -0.75, 0], rx: 0.066, rz: 0.068, s: 0.08, zone: 'delt' },
+      { p: [sideSign * 0.194, 1.515, 0.000], t: [sideSign * 0.10, -0.99, 0], rx: 0.059, rz: 0.061, s: 0.16, zone: 'delt' },
+      // Sculpted bicep/tricep upper arm
+      { p: [sx, 1.405, 0.002], t: [0, -1, 0], rx: 0.053, rz: 0.058, s: 0.28, zone: 'bicep' },
+      { p: [sx, 1.305, 0.000], t: [0, -1, 0], rx: 0.046, rz: 0.049, s: 0.40, zone: 'upper' },
+      // 3 elbow rings for clean deep flexion around Elbow y = 1.243
+      { p: [sx, 1.262, -0.002], t: [0, -1, 0], rx: 0.042, rz: 0.044, s: 0.46, zone: 'elbow' },
+      { p: [sx, 1.243, -0.003], t: [0, -1, 0], rx: 0.041, rz: 0.043, s: 0.49, zone: 'elbow' },
+      { p: [sx, 1.216, -0.001], t: [0, -1, 0], rx: 0.044, rz: 0.045, s: 0.53, zone: 'elbow' },
+      // Forearm tapering to slim wrist (Forearm mid y = 1.108, Wrist y = 0.973)
+      { p: [sx, 1.135, 0.001], t: [0, -1, 0], rx: 0.044, rz: 0.044, s: 0.64, zone: 'forearm' },
+      { p: [sx, 1.032, 0.000], t: [0, -1, 0], rx: 0.033, rz: 0.029, s: 0.76, zone: 'forearm' },
+      { p: [sx, WRIST_WORLD_Y, 0.000], t: [0, -1, 0], rx: 0.030, rz: 0.021, s: 0.83, zone: 'wrist' },
+      // Sculpted athletic palm -> cupped finger-mitten blade (~0.145m fingertip reach)
+      { p: [sx + m * 0.003, WRIST_WORLD_Y - 0.044, -0.003], t: [0, -1, 0], rx: 0.041, rz: 0.017, s: 0.90, zone: 'palm' },
+      { p: [sx + m * 0.002, WRIST_WORLD_Y - 0.098, -0.010], t: [0, -0.97, -0.22], rx: 0.038, rz: 0.013, s: 0.96, zone: 'palm' },
+      { p: [sx + m * 0.001, WRIST_WORLD_Y - 0.142, -0.020], t: [0, -0.94, -0.34], rx: 0.024, rz: 0.007, s: 1.00, zone: 'palm' },
     ];
 
     const radialSegs = 8;
@@ -398,14 +408,20 @@ function buildLod1BodySkinGeometry(bi) {
       for (let c = 0; c <= radialSegs; c++) {
         const u = c / radialSegs;
         const theta = u * Math.PI * 2;
-        let lx = -Math.cos(theta) * st.rx;
-        let lz = Math.sin(theta) * st.rz;
+        const cosT = -Math.cos(theta);
+        const sinT = Math.sin(theta);
+        let lx = cosT * st.rx;
+        let lz = sinT * st.rz;
 
-        if (st.s >= 0.88) {
-          // Slight palmar cupping on -Z side and athletic knuckle arch on +Z
+        if (st.zone === 'delt' && cosT * sideSign > 0) {
+          lx += sideSign * 0.005 * Math.pow(cosT * sideSign, 1.4);
+        } else if (st.zone === 'bicep') {
+          if (sinT > 0) lz += 0.005 * Math.pow(sinT, 1.8);
+          else lz -= 0.004 * Math.pow(-sinT, 1.5);
+        } else if (st.zone === 'palm') {
           if (lz < 0) lz *= 0.84;
           if (st.s <= 0.94 && lx * m > 0) {
-            lx += m * 0.005;
+            lx += m * 0.0045;
             lz -= 0.003;
           }
         }
@@ -417,7 +433,7 @@ function buildLod1BodySkinGeometry(bi) {
         let weights;
         if (st.s <= 0.16) {
           const tShld = cosineBlend(0.03, 0.16, st.s);
-          const tChest = (1 - cosineBlend(0.0, 0.10, st.s)) * 0.55;
+          const tChest = (1 - cosineBlend(0.0, 0.10, st.s)) * 0.52;
           const tClav = Math.max(0, 1 - tShld - tChest);
           weights = [
             [iChest, tChest],
@@ -464,8 +480,8 @@ function buildLod1BodySkinGeometry(bi) {
         u: 0.5,
         v: 0,
         weights: [
-          [iChest, 0.55],
-          [iClav, 0.45],
+          [iChest, 0.52],
+          [iClav, 0.48],
         ],
       },
       capEnd: {
@@ -478,19 +494,19 @@ function buildLod1BodySkinGeometry(bi) {
       },
     });
 
-    // Sculpted opposed athletic thumb (100% skinned to Wrist, tucked inside medial palm for zero gap)
-    const wristX = sideSign * 0.278;
-    const wristY = 0.750;
-    const p0 = new THREE.Vector3(wristX + m * 0.030, wristY - 0.024, -0.008);
-    const p1 = new THREE.Vector3(wristX + m * 0.052, wristY - 0.056, -0.020);
-    const p2 = new THREE.Vector3(wristX + m * 0.062, wristY - 0.082, -0.030);
+    // Sculpted opposed athletic thumb (100% skinned to Wrist)
+    const wristX = sx;
+    const wristY = WRIST_WORLD_Y;
+    const p0 = new THREE.Vector3(wristX + m * 0.028, wristY - 0.023, -0.008);
+    const p1 = new THREE.Vector3(wristX + m * 0.048, wristY - 0.053, -0.019);
+    const p2 = new THREE.Vector3(wristX + m * 0.058, wristY - 0.078, -0.028);
     const dir01 = p1.clone().sub(p0).normalize();
     const dir12 = p2.clone().sub(p1).normalize();
     const thumbStations = [
-      { pos: p0, dir: dir01, r: 0.0135, v: 0.0 },
-      { pos: p0.clone().lerp(p1, 0.65), dir: dir01, r: 0.0115, v: 0.45 },
-      { pos: p1.clone().lerp(p2, 0.55), dir: dir12, r: 0.0098, v: 0.80 },
-      { pos: p2, dir: dir12, r: 0.0068, v: 1.0 },
+      { pos: p0, dir: dir01, r: 0.0120, v: 0.0 },
+      { pos: p0.clone().lerp(p1, 0.65), dir: dir01, r: 0.0104, v: 0.45 },
+      { pos: p1.clone().lerp(p2, 0.55), dir: dir12, r: 0.0088, v: 0.80 },
+      { pos: p2, dir: dir12, r: 0.0062, v: 1.0 },
     ];
     const thumbSegs = 6;
     const thumbRings = [];
@@ -529,8 +545,7 @@ function buildLod1BodySkinGeometry(bi) {
   addContinuousArm('L', -1);
   addContinuousArm('R', 1);
 
-  // --- 1C. Continuous Seamless Legs (Thigh -> Knee -> Calf -> Ankle) ---
-  // Exact same capped upper-thigh inside shorts clearance as Hero LOD0 (y <= 0.535, zero hip-crease verts!)
+  // --- 1C. Continuous Lean Sculpted Legs (exact same anti-clipping cap y <= 0.735 as Hero LOD0!) ---
   function addContinuousLeg(prefix, sideSign) {
     const cx = sideSign * HIP_X;
     const iHip = bi[`${prefix}_Hip`];
@@ -538,36 +553,52 @@ function buildLod1BodySkinGeometry(bi) {
     const iAnkle = bi[`${prefix}_Ankle`];
 
     const legSpec = [
-      // [y, rx, rz, zOff]
-      [0.015, 0.041, 0.046, -0.006], // inside sneaker collar
-      [0.065, 0.042, 0.047, -0.004], // ankle / Achilles (inside crew sock)
-      [0.145, 0.050, 0.056, -0.008], // lower gastroc (top of crew sock)
-      [0.235, 0.067, 0.073, -0.011], // peak calf muscle bulge
-      [0.315, 0.062, 0.066, 0.000],  // below knee
-      [0.365, 0.066, 0.072, 0.008],  // knee joint center
-      [0.425, 0.076, 0.080, 0.004],  // lower quad (emerging below shorts hem y=0.436)
-      [0.485, 0.081, 0.085, 0.003],  // mid quad tucked cleanly inside shorts
-      [0.535, 0.076, 0.079, 0.001],  // capped cleanly 10cm inside shorts leg sleeve
+      // [y, rx, rz, zOff, zone]
+      [0.055, 0.034, 0.039, -0.005, 'ankle'],
+      [0.145, 0.033, 0.039, -0.006, 'achilles'],
+      [0.225, 0.040, 0.046, -0.007, 'lower'],
+      [0.360, 0.060, 0.066, -0.013, 'calf'],
+      [0.475, 0.049, 0.054, 0.000, 'belowKnee'],
+      [0.535, 0.054, 0.061, 0.008, 'knee'],
+      [0.615, 0.067, 0.073, 0.005, 'quad'],
+      [0.675, 0.071, 0.076, 0.003, 'quad'],
+      [0.735, 0.066, 0.070, 0.001, 'quad'],
     ];
 
-    const legFrames = legSpec.map(([y, rx, rz, zOff], idx) => ({
+    const legFrames = legSpec.map(([y, rx, rz, zOff, zone], idx) => ({
       pos: [cx, y, zOff],
       rx,
       rz,
       right: [1, 0, 0],
       fwd: [0, 0, 1],
       v: idx / (legSpec.length - 1),
+      shapeFn: (theta, lx, lz) => {
+        const cosT = -Math.cos(theta);
+        const sinT = Math.sin(theta);
+        let nx = lx;
+        let nz = lz;
+        if (zone === 'achilles' && sinT < -0.2) {
+          nx *= 0.80;
+          nz -= 0.003 * (-sinT);
+        } else if (zone === 'calf' && sinT < 0) {
+          nz -= 0.004 * Math.pow(-sinT, 1.4);
+        } else if (zone === 'quad') {
+          if (sinT > 0) nz += 0.004 * Math.pow(sinT, 1.6);
+          if (cosT * sideSign > 0) nx += sideSign * 0.003 * Math.pow(cosT * sideSign, 1.5);
+        }
+        return [nx, nz];
+      },
       weights: () => {
-        if (y <= 0.085) {
-          const tKnee = cosineBlend(0.025, 0.085, y);
+        if (y <= 0.145) {
+          const tKnee = cosineBlend(0.075, 0.145, y);
           return [
             [iAnkle, 1 - tKnee],
             [iKnee, tKnee],
           ];
         }
-        if (y <= 0.31) return [[iKnee, 1]];
-        if (y <= 0.42) {
-          const tHip = cosineBlend(0.315, 0.415, y);
+        if (y <= 0.475) return [[iKnee, 1]];
+        if (y <= 0.595) {
+          const tHip = cosineBlend(0.475, 0.595, y);
           return [
             [iKnee, 1 - tHip],
             [iHip, tHip],
@@ -577,7 +608,7 @@ function buildLod1BodySkinGeometry(bi) {
       },
     }));
 
-    b.addTubeFrames(legFrames, 8, { capStart: true, capEnd: true, flipWinding: false });
+    b.addTubeFrames(legFrames, 10, { capStart: true, capEnd: true, flipWinding: false });
   }
 
   addContinuousLeg('L', -1);
@@ -587,23 +618,23 @@ function buildLod1BodySkinGeometry(bi) {
 }
 
 // ============================================================================
-// 2. HeroJersey: Athletic Sleeveless Basketball Tank (Non-Mirrored Cylindrical UV)
+// 2. HeroJersey: Broad V-Taper Sleeveless NBA Tank (Non-Mirrored Cylindrical UV)
 // ============================================================================
 function buildLod1JerseyGeometry(bi) {
   const b = new SkinnedGeoBuilder();
   const radialSegs = 16; // divisible by 4: exact vertices at u=0.0 (-X), 0.25 (+Z), 0.50 (+X), 0.75 (-Z)
 
   const ringsSpec = [
-    // [y, rx, rz, zOff, chestLift, backCurve]
-    [0.760, 0.184, 0.126, 0.000, 0.000, 0.000],
-    [0.835, 0.178, 0.124, 0.003, 0.000, 0.000],
-    [0.930, 0.184, 0.128, 0.005, 0.002, 0.002],
-    [1.045, 0.200, 0.138, 0.007, 0.005, 0.003],
-    [1.155, 0.219, 0.147, 0.010, 0.011, 0.005],
-    [1.245, 0.221, 0.149, 0.011, 0.014, 0.005],
-    [1.325, 0.205, 0.137, 0.007, 0.007, 0.003],
-    [1.388, 0.174, 0.116, 0.004, 0.002, 0.001],
-    [1.435, 0.108, 0.090, 0.002, 0.000, 0.000],
+    // [y, rx, rz, zOff, pecLift, latCurve]
+    [1.035, 0.148, 0.104, 0.000, 0.000, 0.000],
+    [1.115, 0.144, 0.101, 0.002, 0.000, 0.001],
+    [1.205, 0.152, 0.107, 0.004, 0.002, 0.002],
+    [1.310, 0.172, 0.119, 0.006, 0.006, 0.005],
+    [1.410, 0.191, 0.129, 0.009, 0.012, 0.007],
+    [1.480, 0.188, 0.129, 0.009, 0.012, 0.006],
+    [1.540, 0.167, 0.115, 0.006, 0.006, 0.003],
+    [1.580, 0.138, 0.098, 0.003, 0.001, 0.001],
+    [1.602, 0.102, 0.082, 0.002, 0.000, 0.000],
   ];
 
   const minY = ringsSpec[0][0];
@@ -625,33 +656,33 @@ function buildLod1JerseyGeometry(bi) {
       const backFactor = Math.max(0, -sinT);
       const sideFactor = Math.abs(cosT);
       const pec = pecLift * Math.pow(frontFactor, 1.5) * (0.65 + 0.35 * Math.cos(cosT * Math.PI));
-      const scap = latCurve * Math.pow(backFactor, 1.4);
+      const scap = latCurve * Math.pow(backFactor, 1.35) * (0.75 + 0.25 * Math.abs(cosT));
 
       let y = baseY;
       if (r >= ringsSpec.length - 2) {
         const topFactor = (r - (ringsSpec.length - 3)) / 2;
-        y -= 0.032 * topFactor * Math.pow(frontFactor, 2.2);
-        y -= 0.016 * topFactor * Math.pow(sideFactor, 2.0);
+        y -= 0.028 * topFactor * Math.pow(frontFactor, 2.2);
+        y -= 0.015 * topFactor * Math.pow(sideFactor, 2.0);
       }
 
       const x = cosT * rx;
       const z = zOff + sinT * (rz + pec + scap);
 
       let weights;
-      if (baseY <= 0.87) {
-        const tSpine = cosineBlend(0.75, 0.87, baseY);
+      if (baseY <= 1.15) {
+        const tSpine = cosineBlend(1.03, 1.15, baseY);
         weights = [
           [bi.Pelvis, 1 - tSpine],
           [bi.Spine, tSpine],
         ];
-      } else if (baseY <= 1.07) {
-        const tChest = cosineBlend(0.87, 1.07, baseY);
+      } else if (baseY <= 1.36) {
+        const tChest = cosineBlend(1.15, 1.36, baseY);
         weights = [
           [bi.Spine, 1 - tChest],
           [bi.Chest, tChest],
         ];
       } else {
-        const clavBlend = smoothstep(1.24, 1.42, baseY) * smoothstep(0.05, 0.18, Math.abs(x)) * 0.42;
+        const clavBlend = smoothstep(1.46, 1.60, baseY) * smoothstep(0.04, 0.15, Math.abs(x)) * 0.40;
         if (clavBlend > 0.01) {
           const clavIdx = x < 0 ? bi.L_Clavicle : bi.R_Clavicle;
           weights = [
@@ -671,7 +702,7 @@ function buildLod1JerseyGeometry(bi) {
   const botOuter = rings[0];
   const botInner = botOuter.map((pt) => ({
     x: pt.x * 0.92,
-    y: pt.y + 0.012,
+    y: pt.y + 0.010,
     z: pt.z * 0.92,
     u: pt.u,
     v: 0.01,
@@ -693,20 +724,19 @@ function buildLod1JerseyGeometry(bi) {
 }
 
 // ============================================================================
-// 3. HeroShorts: Continuous Athletic Basketball Shorts (Waist + Hip + 2 Leg Sleeves)
+// 3. HeroShorts: Authentic Loose Flared NBA Basketball Shorts (Waist 1.080 -> Hem 0.620)
 // ============================================================================
 function buildLod1ShortsGeometry(bi) {
   const b = new SkinnedGeoBuilder();
 
-  // --- 3A. Waistband & Pelvis Hip Skirt (y = 0.60 -> 0.820) ---
   const hipSegs = 16;
   const hipSpec = [
     // [y, rx, rz, crotchPinch, v]
-    [0.600, 0.246, 0.156, 0.38, 0.58],
-    [0.655, 0.246, 0.160, 0.15, 0.68],
-    [0.720, 0.226, 0.150, 0.01, 0.80],
-    [0.775, 0.201, 0.136, 0.00, 0.89],
-    [0.820, 0.189, 0.128, 0.00, 1.00],
+    [0.865, 0.194, 0.136, 0.36, 0.54],
+    [0.920, 0.193, 0.138, 0.14, 0.66],
+    [0.985, 0.178, 0.128, 0.01, 0.80],
+    [1.038, 0.161, 0.115, 0.00, 0.90],
+    [1.080, 0.153, 0.108, 0.00, 1.00],
   ];
 
   const hipRings = hipSpec.map(([y, rx, rz, pinch, v]) => {
@@ -724,16 +754,16 @@ function buildLod1ShortsGeometry(bi) {
       const z = sinT * rz * zScale;
 
       let weights;
-      if (y >= 0.76) {
-        const tSpine = smoothstep(0.76, 0.82, y) * 0.16;
+      if (y >= 1.02) {
+        const tSpine = smoothstep(1.02, 1.08, y) * 0.16;
         weights = [
           [bi.Pelvis, 1 - tSpine],
           [bi.Spine, tSpine],
         ];
       } else {
         const hipTarget = 1 - computeHipPelvisWeight(y);
-        const hipLat = smoothstep(0.02, 0.10, Math.abs(x));
-        const hipVertFade = 1 - smoothstep(0.69, 0.76, y);
+        const hipLat = smoothstep(0.02, 0.08, Math.abs(x));
+        const hipVertFade = 1 - smoothstep(0.95, 1.02, y);
         const tHip = hipTarget * hipLat * hipVertFade;
         const hipIdx = x < 0 ? bi.L_Hip : bi.R_Hip;
         weights = [
@@ -748,24 +778,23 @@ function buildLod1ShortsGeometry(bi) {
 
   b.addLoft(hipRings, {
     flipWinding: false,
-    capStart: { x: 0, y: 0.600, z: 0, u: 0.25, v: 0.58, weights: [[bi.Pelvis, 1]] },
-    capEnd: { x: 0, y: 0.820, z: 0, u: 0.25, v: 1.0, weights: [[bi.Pelvis, 0.85], [bi.Spine, 0.15]] },
+    capStart: { x: 0, y: 0.865, z: 0, u: 0.25, v: 0.54, weights: [[bi.Pelvis, 1]] },
+    capEnd: { x: 0, y: 1.080, z: 0, u: 0.25, v: 1.0, weights: [[bi.Pelvis, 0.85], [bi.Spine, 0.15]] },
   });
 
-  // --- 3B. Left & Right Draped Basketball Short Legs (y = 0.436 -> 0.700) ---
   function addShortLeg(prefix, sideSign) {
     const cx = sideSign * HIP_X;
     const iHip = bi[`${prefix}_Hip`];
     const segs = 10; // divisible by 2 for crisp outer side stripe alignment at u = 0, 0.5, 1
     const legSpec = [
       // [y, rx, rz, isInnerLip, v]
-      [0.454, 0.094, 0.096, true, 0.04],
-      [0.436, 0.116, 0.120, false, 0.06],
-      [0.475, 0.121, 0.125, false, 0.17],
-      [0.525, 0.123, 0.127, false, 0.29],
-      [0.580, 0.125, 0.129, false, 0.41],
-      [0.640, 0.123, 0.127, false, 0.53],
-      [0.700, 0.118, 0.122, false, 0.64],
+      [0.642, 0.080, 0.084, true, 0.04],
+      [0.620, 0.097, 0.103, false, 0.06],
+      [0.680, 0.100, 0.106, false, 0.19],
+      [0.750, 0.102, 0.108, false, 0.33],
+      [0.835, 0.102, 0.108, false, 0.48],
+      [0.915, 0.100, 0.106, false, 0.59],
+      [0.985, 0.096, 0.102, false, 0.68],
     ];
 
     const rings = legSpec.map(([baseY, rx, rz, isInnerLip, v], rIdx) => {
@@ -779,20 +808,20 @@ function buildLod1ShortsGeometry(bi) {
         const isOuter = cosT * sideSign > 0.65;
         const slitLift =
           !isInnerLip && rIdx === 1 && isOuter
-            ? 0.018 * Math.pow((cosT * sideSign - 0.65) / 0.35, 1.5)
+            ? 0.020 * Math.pow((cosT * sideSign - 0.65) / 0.35, 1.5)
             : 0;
 
         let xOff = cosT * rx;
-        if (cosT * sideSign < 0 && baseY > 0.56) {
-          const medialFactor = smoothstep(0.56, 0.70, baseY);
-          xOff *= 1 - 0.14 * medialFactor;
+        if (cosT * sideSign < 0) {
+          const medialFactor = smoothstep(0.62, 0.96, baseY);
+          xOff *= 0.86 - 0.06 * medialFactor;
         }
 
         const x = cx + xOff;
         const y = baseY + slitLift;
         const z = sinT * rz;
 
-        const tPelv = baseY <= 0.54 ? 0 : computeHipPelvisWeight(baseY);
+        const tPelv = baseY <= 0.76 ? 0 : computeHipPelvisWeight(baseY);
         const weights =
           tPelv <= 0.005
             ? [[iHip, 1]]
@@ -815,15 +844,15 @@ function buildLod1ShortsGeometry(bi) {
 }
 
 // ============================================================================
-// 4. HeroHead: Sculpted Athletic Head + Ears + Eyeball Domes (Front-Face UV)
+// 4. HeroHead: Anatomical 8.1-Head (0.088 x 0.122 x 0.102, center y=1.847) + Ears + Eyeball Domes
 // ============================================================================
 function buildLod1HeadGeometry(bi) {
   const b = new SkinnedGeoBuilder();
   const iHead = bi.Head;
   const iNeck = bi.Neck;
 
-  const headCenterY = 1.685;
-  const latSegs = 10;
+  const headCenterY = HEAD_CENTER_Y;
+  const latSegs = 12;
   const lonSegs = 16; // divisible by 4: exact front center vertex at u=0.25 (+Z)
   const rings = [];
 
@@ -840,14 +869,14 @@ function buildLod1HeadGeometry(bi) {
       const cosT = -Math.cos(theta);
       const sinT = Math.sin(theta);
 
-      let rx = 0.128;
-      let ry = 0.168;
-      let rz = 0.146;
+      let rx = HEAD_RX;
+      let ry = HEAD_RY;
+      let rz = HEAD_RZ;
 
       if (sinE < -0.05) {
         const jawT = smoothstep(-0.05, -0.95, sinE);
-        rx *= 1 - 0.34 * jawT;
-        rz *= 1 - 0.14 * jawT;
+        rx *= 1 - 0.32 * jawT;
+        rz *= 1 - 0.13 * jawT;
       }
       if (sinT < 0 && sinE > -0.2) {
         rz *= 1 + 0.05 * (-sinT) * Math.max(0, cosE);
@@ -860,31 +889,31 @@ function buildLod1HeadGeometry(bi) {
       if (sinT > 0.25) {
         const azFromFront = Math.atan2(cosT, sinT);
         const brow = Math.exp(-Math.pow((v - 0.60) / 0.055, 2)) * Math.exp(-Math.pow(azFromFront / 0.52, 2));
-        z += 0.010 * brow;
+        z += 0.0070 * brow;
 
         const eyeL = Math.exp(-Math.pow((v - 0.52) / 0.045, 2)) * Math.exp(-Math.pow((azFromFront + 0.29) / 0.13, 2));
         const eyeR = Math.exp(-Math.pow((v - 0.52) / 0.045, 2)) * Math.exp(-Math.pow((azFromFront - 0.29) / 0.13, 2));
-        z -= 0.009 * (eyeL + eyeR);
+        z -= 0.0065 * (eyeL + eyeR);
 
         const noseBridge =
           Math.exp(-Math.pow((v - 0.48) / 0.085, 2)) * Math.exp(-Math.pow(azFromFront / 0.11, 2));
         const noseTip =
           Math.exp(-Math.pow((v - 0.415) / 0.038, 2)) * Math.exp(-Math.pow(azFromFront / 0.125, 2));
-        z += 0.015 * noseBridge + 0.016 * noseTip;
+        z += 0.0105 * noseBridge + 0.0115 * noseTip;
 
         const cheekL = Math.exp(-Math.pow((v - 0.42) / 0.07, 2)) * Math.exp(-Math.pow((azFromFront + 0.48) / 0.22, 2));
         const cheekR = Math.exp(-Math.pow((v - 0.42) / 0.07, 2)) * Math.exp(-Math.pow((azFromFront - 0.48) / 0.22, 2));
-        z += 0.008 * (cheekL + cheekR);
-        x += (cheekR - cheekL) * 0.005;
+        z += 0.0050 * (cheekL + cheekR);
+        x += (cheekR - cheekL) * 0.0035;
 
         const lips = Math.exp(-Math.pow((v - 0.30) / 0.032, 2)) * Math.exp(-Math.pow(azFromFront / 0.22, 2));
-        z += 0.008 * lips;
+        z += 0.0060 * lips;
 
         const chin = Math.exp(-Math.pow((v - 0.15) / 0.06, 2)) * Math.exp(-Math.pow(azFromFront / 0.24, 2));
-        z += 0.011 * chin;
+        z += 0.0080 * chin;
       }
 
-      const neckW = y < 1.545 ? smoothstep(1.545, 1.515, y) * 0.18 : 0;
+      const neckW = y < 1.748 ? smoothstep(1.748, 1.725, y) * 0.18 : 0;
       const weights = neckW > 0.005 ? [[iHead, 1 - neckW], [iNeck, neckW]] : [[iHead, 1]];
 
       ring.push({ x, y, z, u, v, weights });
@@ -895,16 +924,16 @@ function buildLod1HeadGeometry(bi) {
   const bodyRings = rings.slice(1, rings.length - 1);
   b.addLoft(bodyRings, {
     flipWinding: false,
-    capStart: { x: 0, y: headCenterY - 0.168, z: 0.012, u: 0.25, v: 0, weights: [[iHead, 0.85], [iNeck, 0.15]] },
-    capEnd: { x: 0, y: headCenterY + 0.168, z: 0, u: 0.25, v: 1, weights: [[iHead, 1]] },
+    capStart: { x: 0, y: headCenterY - HEAD_RY, z: 0.008, u: 0.25, v: 0, weights: [[iHead, 0.85], [iNeck, 0.15]] },
+    capEnd: { x: 0, y: headCenterY + HEAD_RY, z: 0, u: 0.25, v: 1, weights: [[iHead, 1]] },
   });
 
-  // Sculpted Left & Right Ears (mapped strictly to lateral ear skin band u ≈ 0.025 / 0.475)
+  // Sculpted Left & Right Ears
   for (const sideSign of [-1, 1]) {
     const earU = sideSign < 0 ? 0.025 : 0.475;
     const earSpecs = [
-      { pos: [sideSign * 0.123, 1.676, -0.011], rx: 0.014, rz: 0.021, v: 0.47 },
-      { pos: [sideSign * 0.143, 1.678, -0.020], rx: 0.020, rz: 0.014, v: 0.52 },
+      { pos: [sideSign * 0.085, headCenterY - 0.006, -0.008], rx: 0.010, rz: 0.014, v: 0.47 },
+      { pos: [sideSign * 0.098, headCenterY - 0.005, -0.014], rx: 0.014, rz: 0.010, v: 0.52 },
     ];
     const earSegs = 6;
     const earRings = earSpecs.map((fr) => {
@@ -939,18 +968,18 @@ function buildLod1HeadGeometry(bi) {
     });
   }
 
-  // Lightweight sculpted eyeball domes recessed cleanly inside sockets with front-face UV projection
+  // Lightweight sculpted eyeball domes aligned to getHeroFaceTexture eyes (u = 0.25 ± 0.0462, v = 0.519)
   const projectHeadUv = (vx, vy, vz) => {
-    const u = 0.25 + Math.atan2(vx / 0.128, Math.max(0.01, vz / 0.146)) / (Math.PI * 2);
-    const v = 0.5 + Math.asin(Math.max(-1, Math.min(1, (vy - headCenterY) / 0.168))) / Math.PI;
+    const u = 0.25 + Math.atan2(vx / HEAD_RX, Math.max(0.01, vz / HEAD_RZ)) / (Math.PI * 2);
+    const v = 0.5 + Math.asin(Math.max(-1, Math.min(1, (vy - headCenterY) / HEAD_RY))) / Math.PI;
     return [u, v];
   };
 
   for (const sideSign of [-1, 1]) {
-    const ex = sideSign * 0.0375;
-    const ey = 1.695;
-    const ez = 0.1285;
-    const er = 0.0150;
+    const ex = sideSign * 0.0232;
+    const ey = 1.8543;
+    const ez = 0.0900;
+    const er = 0.0105;
     const eyeLatSegs = 4;
     const eyeLonSegs = 6;
     const eyeRings = [];
@@ -982,7 +1011,7 @@ function buildLod1HeadGeometry(bi) {
 }
 
 // ============================================================================
-// 5. HeroShoes: Contoured Basketball Sneakers + Ribbed NBA Crew Socks
+// 5. HeroShoes: Contoured NBA Basketball Sneakers (Outsole y=0.000m) + Ribbed Crew Socks
 // ============================================================================
 function buildLod1ShoesGeometry(bi) {
   const b = new SkinnedGeoBuilder();
@@ -993,15 +1022,14 @@ function buildLod1ShoesGeometry(bi) {
     const iAnkle = bi[`${prefix}_Ankle`];
     const iToe = bi[`${prefix}_Toe`];
 
-    // --- 5A. Contoured Basketball Sneaker (heel -0.080 -> toe +0.172) ---
     const zSlices = [
       // [z, yBottom, yTop, halfWidth, soleFlare]
-      [-0.080, -0.018, 0.058, 0.045, 0.005],
-      [-0.036, -0.022, 0.085, 0.059, 0.007],
-      [0.016, -0.022, 0.072, 0.059, 0.006],
-      [0.068, -0.022, 0.048, 0.063, 0.007],
-      [0.128, -0.020, 0.031, 0.058, 0.005],
-      [0.172, -0.009, 0.010, 0.024, 0.001],
+      [-0.072, 0.004, 0.082, 0.040, 0.004],
+      [-0.026, 0.000, 0.111, 0.050, 0.006],
+      [0.024, 0.000, 0.094, 0.050, 0.005],
+      [0.076, 0.000, 0.068, 0.054, 0.006],
+      [0.142, 0.002, 0.044, 0.050, 0.004],
+      [0.192, 0.013, 0.025, 0.021, 0.001],
     ];
 
     const segs = 10;
@@ -1012,7 +1040,7 @@ function buildLod1ShoesGeometry(bi) {
       const uLen = s / (zSlices.length - 1);
       const ry = Math.max(0.004, (yTop - yBot) * 0.5);
 
-      const tToe = cosineBlend(0.035, 0.095, z);
+      const tToe = cosineBlend(0.042, 0.108, z);
       const weights =
         tToe <= 0.005
           ? [[iAnkle, 1]]
@@ -1033,25 +1061,25 @@ function buildLod1ShoesGeometry(bi) {
         let xHalf = hw;
         if (sinT < -0.25) {
           const soleT = clamp01((-sinT - 0.25) / 0.75);
-          y = yBot + (1 - soleT) * ry * 0.40;
+          y = yBot + (1 - soleT) * ry * 0.36;
           xHalf = hw + flare * (1 - soleT * 0.30);
         } else {
           const upNorm = (sinT + 0.25) / 1.25;
-          y = yBot + ry * 0.40 + Math.pow(upNorm, 0.85) * (yTop - (yBot + ry * 0.40));
+          y = yBot + ry * 0.36 + Math.pow(upNorm, 0.85) * (yTop - (yBot + ry * 0.36));
           xHalf = hw * (1 - 0.22 * Math.pow(upNorm, 1.5));
         }
 
-        const medialCurve = cosT * sideSign < 0 && z > -0.02 && z < 0.07 ? 0.006 : 0;
+        const medialCurve = cosT * sideSign < 0 && z > -0.01 && z < 0.08 ? 0.005 : 0;
         const x = cx + cosT * (xHalf - medialCurve);
 
         let vHeight;
-        if (y <= -0.014) {
+        if (y <= 0.009) {
           vHeight = 0.04;
-        } else if (y <= 0.010) {
-          const mT = clamp01((y - -0.014) / 0.024);
+        } else if (y <= 0.032) {
+          const mT = clamp01((y - 0.009) / 0.023);
           vHeight = 0.09 + mT * 0.15;
         } else {
-          const uT = clamp01((y - 0.010) / Math.max(0.02, yTop - 0.010));
+          const uT = clamp01((y - 0.032) / Math.max(0.02, yTop - 0.032));
           vHeight = 0.27 + uT * 0.44;
         }
 
@@ -1068,14 +1096,13 @@ function buildLod1ShoesGeometry(bi) {
       capEnd: { x: cx, y: (last[1] + last[2]) * 0.5, z: last[0], u: 1.0, v: 0.18, weights: [[iToe, 1]] },
     });
 
-    // --- 5B. Athletic White Ribbed NBA Crew Sock Cuff (y = 0.064 -> 0.160) ---
+    // --- 5B. Athletic White Ribbed NBA Crew Sock Cuff (y = 0.092 -> 0.235) ---
     const sockSpec = [
-      // [y, rx, rz, zOff, v]
-      [0.064, 0.047, 0.053, -0.005, 0.75],
-      [0.102, 0.050, 0.056, -0.005, 0.83],
-      [0.145, 0.055, 0.061, -0.008, 0.94],
-      [0.160, 0.054, 0.060, -0.009, 0.99],
-      [0.156, 0.048, 0.054, -0.009, 0.98],
+      [0.092, 0.041, 0.046, -0.005, 0.75],
+      [0.150, 0.039, 0.045, -0.006, 0.84],
+      [0.210, 0.044, 0.050, -0.007, 0.94],
+      [0.235, 0.045, 0.051, -0.007, 0.99],
+      [0.230, 0.039, 0.045, -0.007, 0.98],
     ];
 
     const sockFrames = sockSpec.map(([y, rx, rz, zOff, v]) => ({
@@ -1086,8 +1113,8 @@ function buildLod1ShoesGeometry(bi) {
       fwd: [0, 0, 1],
       v,
       weights: () => {
-        if (y <= 0.085) {
-          const tKnee = cosineBlend(0.025, 0.085, y);
+        if (y <= 0.145) {
+          const tKnee = cosineBlend(0.075, 0.145, y);
           return [
             [iAnkle, 1 - tKnee],
             [iKnee, tKnee],
@@ -1253,7 +1280,7 @@ async function main() {
   const outPath = path.resolve(process.cwd(), 'public/assets/models/court-athlete-lod1.glb');
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
 
-  console.log('[lod1-glb] Building lightweight 23-bone LOD1 continuous Athlete SkinnedMesh...');
+  console.log('[lod1-glb] Building 8.1-head 1.98m lightweight 23-bone LOD1 continuous Athlete SkinnedMesh...');
   const { root, bones, totalTris, totalVerts } = buildLod1AthleteScene();
   console.log(`[lod1-glb] Built ${bones.length} bones, ${totalVerts} vertices, ${totalTris} triangles.`);
 

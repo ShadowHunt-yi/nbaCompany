@@ -4,6 +4,29 @@ import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import type { PlayerAppearanceDNA } from './playerAppearanceDNA';
 import type { RigPose } from './rigPoseTypes';
 import { FORE_ARM_LEN, THIGH_LEN, UPPER_ARM_LEN } from './proceduralAnimEngine';
+import {
+  NBA_ANKLE_DY,
+  NBA_ANKLE_GROUND_OFFSET,
+  NBA_CHEST_DY,
+  NBA_CLAVICLE_DY,
+  NBA_CLAVICLE_X,
+  NBA_FOREARM_MID_DY,
+  NBA_HEAD_DY,
+  NBA_HEAD_ELLIPSOID,
+  NBA_HIP_DY,
+  NBA_HIP_X,
+  NBA_NECK_DY,
+  NBA_PALM_SOCKET_OFFSET,
+  NBA_PELVIS_Y,
+  NBA_SHOULDER_DX,
+  NBA_SHOULDER_DY,
+  NBA_SPINE_DY,
+  NBA_TOE_DY,
+  NBA_TOE_DZ,
+  NBA_TOE_GROUND_OFFSET,
+  NBA_WORLD_PIVOTS,
+  NBA_WRIST_FROM_FOREARM_DY,
+} from './nbaSkeletonSpec';
 
 /**
  * Runtime Hero Continuous SkinnedMesh Rig (M2a)
@@ -19,16 +42,22 @@ const ASSET_BASE = (import.meta.env?.BASE_URL ?? '/').replace(/\/?$/, '/');
 export const HERO_ATHLETE_GLB_URL = `${ASSET_BASE}assets/models/hero-athlete.glb`;
 export const LOD1_ATHLETE_GLB_URL = `${ASSET_BASE}assets/models/court-athlete-lod1.glb`;
 
-export const HERO_PELVIS_Y = 0.74;
-export const HERO_SPINE_Y = 0.08;
-export const HERO_HIP_X = 0.132;
-export const HERO_CLAVICLE_X = 0.11;
-export const HERO_CLAVICLE_Y = 0.34;
-export const HERO_SHOULDER_DX = 0.168;
-export const HERO_SHOULDER_DY = -0.05;
-export const HERO_ANKLE_DY = -0.325;
-export const HERO_TOE_DY = -0.057;
-export const HERO_TOE_DZ = 0.068;
+export const HERO_PELVIS_Y = NBA_PELVIS_Y;
+export const HERO_SPINE_Y = NBA_SPINE_DY;
+export const HERO_CHEST_Y = NBA_CHEST_DY;
+export const HERO_NECK_Y = NBA_NECK_DY;
+export const HERO_HEAD_Y = NBA_HEAD_DY;
+export const HERO_HIP_X = NBA_HIP_X;
+export const HERO_HIP_DY = NBA_HIP_DY;
+export const HERO_CLAVICLE_X = NBA_CLAVICLE_X;
+export const HERO_CLAVICLE_Y = NBA_CLAVICLE_DY;
+export const HERO_SHOULDER_DX = NBA_SHOULDER_DX;
+export const HERO_SHOULDER_DY = NBA_SHOULDER_DY;
+export const HERO_FOREARM_DY = NBA_FOREARM_MID_DY;
+export const HERO_WRIST_DY = NBA_WRIST_FROM_FOREARM_DY;
+export const HERO_ANKLE_DY = NBA_ANKLE_DY;
+export const HERO_TOE_DY = NBA_TOE_DY;
+export const HERO_TOE_DZ = NBA_TOE_DZ;
 
 export const HERO_BONE_NAMES = [
   'Pelvis',
@@ -220,6 +249,8 @@ const heroShortsTexCache = new Map<string, THREE.DataTexture>();
 const heroFaceTexCache = new Map<string, THREE.DataTexture>();
 let cachedSkinMicroTex: THREE.DataTexture | null = null;
 let cachedFabricWeaveTex: THREE.DataTexture | null = null;
+let cachedJerseyWrinkleTex: THREE.DataTexture | null = null;
+let cachedShortsWrinkleTex: THREE.DataTexture | null = null;
 
 function clampByte(v: number): number {
   return Math.max(0, Math.min(255, Math.round(v)));
@@ -586,6 +617,183 @@ export function getHeroFabricWeaveTexture(): THREE.DataTexture {
 
   cachedFabricWeaveTex = tex;
   return tex;
+}
+
+/**
+ * Shared zero-DOM 256×256 procedural bump DataTexture for `HeroJersey`:
+ * Combines breathable NBA mesh eyelet perforations with anatomically placed
+ * horizontal lower-back lumbar compression folds (u ≈ 0.75 back + rib wrap, v ∈ [0.06, 0.50])
+ * and subtle shoulder-strap tension pull lines so crouching/leaning postures show crisp fabric creases.
+ */
+export function getHeroJerseyWrinkleTexture(): THREE.DataTexture {
+  if (cachedJerseyWrinkleTex) return cachedJerseyWrinkleTex;
+
+  const size = 256;
+  const data = new Uint8Array(size * size * 4);
+  const twoPi = Math.PI * 2;
+
+  for (let py = 0; py < size; py++) {
+    const v = py / (size - 1);
+    for (let px = 0; px < size; px++) {
+      const u = px / (size - 1);
+
+      // 1. Breathable staggered athletic mesh eyelet perforation (high-frequency fabric grain)
+      const rowBlock = py >> 1;
+      const fx = ((px + (rowBlock & 1) * 2) % 4) / 4 - 0.5;
+      const fy = (py % 2) / 2 - 0.5;
+      const holeR = Math.hypot(fx * 1.4, fy * 1.15);
+      const eyelet = Math.exp(-Math.pow(holeR / 0.30, 2));
+      const weave = 0.35 * Math.cos(u * twoPi * 32) * Math.cos(v * twoPi * 32) - eyelet * 0.55;
+
+      // 2. Horizontal lower-back lumbar compression folds (strongest on back u≈0.75, wrapping around ribs u≈0/0.5)
+      let duBack = Math.abs(u - 0.75);
+      if (duBack > 0.5) duBack = 1 - duBack;
+      const backMask = Math.exp(-Math.pow(duBack / 0.30, 2));
+      const sideRibMask =
+        Math.exp(-Math.pow(Math.min(u, 1 - u) / 0.14, 2)) +
+        Math.exp(-Math.pow((u - 0.5) / 0.14, 2));
+      const lumbarVertMask =
+        smoothstep01(0.03, 0.14, v) * (1 - smoothstep01(0.36, 0.58, v));
+      // Organic wavy horizontal compression ridges (stacked 4-5 folds across lumbar arch)
+      const phaseWarp = 0.35 * Math.sin(u * twoPi * 2.0 + 0.4) + 0.18 * Math.cos(u * twoPi * 4.0);
+      const lumbarFoldWave =
+        Math.sin((v * 11.5 + phaseWarp) * twoPi * 0.5) * 0.68 +
+        Math.sin((v * 21.0 - phaseWarp * 0.8) * twoPi * 0.5) * 0.32;
+      const lumbarFolds = (backMask * 1.0 + sideRibMask * 0.52) * lumbarVertMask * lumbarFoldWave;
+
+      // 3. Subtle front/waist tuck ripples (v ∈ [0.02, 0.18])
+      const waistMask = smoothstep01(0.01, 0.06, v) * (1 - smoothstep01(0.11, 0.22, v));
+      const waistRipples =
+        waistMask * (0.45 * Math.sin(u * twoPi * 9.0 + v * 8.0) + 0.25 * Math.cos(v * 24.0));
+
+      // 4. Subtle diagonal upper-chest & armhole strap tension pulls (v ∈ [0.62, 0.94])
+      const upperMask = smoothstep01(0.60, 0.72, v) * (1 - smoothstep01(0.88, 0.97, v));
+      const distArmhole = Math.min(Math.abs(u - 0.08), Math.abs(u - 0.42), Math.abs(u - 0.58), Math.abs(u - 0.92));
+      const strapPull =
+        upperMask *
+        Math.exp(-Math.pow(distArmhole / 0.11, 2)) *
+        Math.sin((u * 14.0 + v * 9.0) * twoPi * 0.5) *
+        0.42;
+
+      const hVal = clampByte(138 + weave * 24 + (lumbarFolds * 54 + waistRipples * 24 + strapPull * 22));
+      const idx = (py * size + px) * 4;
+      data[idx] = hVal;
+      data[idx + 1] = hVal;
+      data[idx + 2] = hVal;
+      data[idx + 3] = 255;
+    }
+  }
+
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.repeat.set(1, 1);
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.userData.heroSharedTex = true;
+  tex.needsUpdate = true;
+
+  cachedJerseyWrinkleTex = tex;
+  return tex;
+}
+
+/**
+ * Shared zero-DOM 256×256 procedural bump DataTexture for `HeroShorts`:
+ * Combines athletic shorts micro-weave with diagonal hip-crease & crotch drape folds
+ * (v ∈ [0.24, 0.86]), loose lower-hem drape flutes (v ∈ [0.05, 0.36]), and ribbed waistband ridges.
+ */
+export function getHeroShortsWrinkleTexture(): THREE.DataTexture {
+  if (cachedShortsWrinkleTex) return cachedShortsWrinkleTex;
+
+  const size = 256;
+  const data = new Uint8Array(size * size * 4);
+  const twoPi = Math.PI * 2;
+
+  for (let py = 0; py < size; py++) {
+    const v = py / (size - 1);
+    for (let px = 0; px < size; px++) {
+      const u = px / (size - 1);
+
+      // 1. Fine athletic basketball shorts micro-weave
+      const weave =
+        0.45 * Math.cos(u * twoPi * 40) * Math.cos(v * twoPi * 40) -
+        0.35 * (((px & 3) === 0 && (py & 3) === 0) ? 1 : 0);
+
+      // 2. Diagonal hip-crease & crotch drape folds radiating downward/outward
+      const hipMask = smoothstep01(0.22, 0.38, v) * (1 - smoothstep01(0.76, 0.90, v));
+      // Mirror diagonal slant cleanly across front (u=0.25) and back (u=0.75) centerlines
+      const mirroredU = Math.abs(((u + 0.25) % 0.5) - 0.25);
+      const diagCoord = mirroredU * 8.5 + (1 - v) * 4.8;
+      const diagCrease =
+        Math.sin(diagCoord * twoPi) * 0.64 +
+        Math.sin((diagCoord * 1.85 + 0.35) * twoPi) * 0.36;
+      const hipFolds = hipMask * diagCrease;
+
+      // 3. Loose athletic leg-opening vertical drape flutes near hem (v ∈ [0.04, 0.38])
+      const hemDrapeMask = smoothstep01(0.03, 0.12, v) * (1 - smoothstep01(0.26, 0.44, v));
+      const drapeFlutes =
+        hemDrapeMask *
+        (0.62 * Math.sin(u * twoPi * 6.0 + v * 2.2) + 0.38 * Math.cos(u * twoPi * 11.0 - v * 3.0));
+
+      // 4. Fine horizontal elastic waistband ribbing (v >= 0.88)
+      const waistMask = smoothstep01(0.87, 0.91, v);
+      const waistRib = waistMask * Math.sin(v * twoPi * 36.0) * 0.55;
+
+      const hVal = clampByte(136 + weave * 20 + hipFolds * 52 + drapeFlutes * 30 + waistRib * 24);
+      const idx = (py * size + px) * 4;
+      data[idx] = hVal;
+      data[idx + 1] = hVal;
+      data[idx + 2] = hVal;
+      data[idx + 3] = 255;
+    }
+  }
+
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.repeat.set(1, 1);
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.userData.heroSharedTex = true;
+  tex.needsUpdate = true;
+
+  cachedShortsWrinkleTex = tex;
+  return tex;
+}
+
+/**
+ * Zero-GC dynamic fabric wrinkle flexion pass:
+ * Smoothly modulates `jerseyMat.bumpScale` (`0.004 -> 0.011`) and `shortsMat.bumpScale`
+ * (`0.004 -> 0.012`) as the athlete leans forward (`spinePitch`) or squats deeply (`maxHipFlex`).
+ */
+export function applyHeroWrinkleFlex(
+  hero: HeroSkinnedRig,
+  spinePitch: number,
+  maxHipFlex: number
+): void {
+  const safeSpine = Number.isFinite(spinePitch) ? Math.abs(spinePitch) : 0;
+  const safeHip = Number.isFinite(maxHipFlex) ? Math.abs(maxHipFlex) : 0;
+
+  const spineFlex = smoothstep01(0.04, 0.52, safeSpine);
+  const hipFlex = smoothstep01(0.10, 1.25, safeHip);
+
+  const jerseyDrive = THREE.MathUtils.clamp(spineFlex * 0.78 + hipFlex * 0.22, 0, 1);
+  const shortsDrive = THREE.MathUtils.clamp(hipFlex * 0.80 + spineFlex * 0.20, 0, 1);
+
+  hero.materials.jerseyMat.bumpScale = THREE.MathUtils.clamp(
+    0.004 + (0.011 - 0.004) * jerseyDrive,
+    0.004,
+    0.011
+  );
+  hero.materials.shortsMat.bumpScale = THREE.MathUtils.clamp(
+    0.004 + (0.012 - 0.004) * shortsDrive,
+    0.004,
+    0.012
+  );
 }
 
 interface HeroMoodParams {
@@ -1169,10 +1377,10 @@ function createLightweightProceduralHeroTemplate(): THREE.Group {
   };
 
   const Pelvis = addBone('Pelvis', null, 0, HERO_PELVIS_Y, 0);
-  const Spine = addBone('Spine', Pelvis, 0, 0.08, 0);
-  const Chest = addBone('Chest', Spine, 0, 0.24, 0);
-  const Neck = addBone('Neck', Chest, 0, 0.41, 0);
-  const Head = addBone('Head', Neck, 0, 0, 0);
+  const Spine = addBone('Spine', Pelvis, 0, HERO_SPINE_Y, 0);
+  const Chest = addBone('Chest', Spine, 0, HERO_CHEST_Y, 0);
+  const Neck = addBone('Neck', Chest, 0, HERO_NECK_Y, 0);
+  const Head = addBone('Head', Neck, 0, HERO_HEAD_Y, 0);
 
   const headMount = new THREE.Group();
   headMount.name = 'HeadMount';
@@ -1183,18 +1391,18 @@ function createLightweightProceduralHeroTemplate(): THREE.Group {
     const Clav = addBone(`${prefix}_Clavicle`, Chest, sideSign * HERO_CLAVICLE_X, HERO_CLAVICLE_Y, 0);
     const Shld = addBone(`${prefix}_Shoulder`, Clav, sideSign * HERO_SHOULDER_DX, HERO_SHOULDER_DY, 0);
     const Elb = addBone(`${prefix}_Elbow`, Shld, 0, -UPPER_ARM_LEN, 0);
-    const Fore = addBone(`${prefix}_Forearm`, Elb, 0, 0, 0);
-    const Wrist = addBone(`${prefix}_Wrist`, Fore, 0, -FORE_ARM_LEN, 0);
+    const Fore = addBone(`${prefix}_Forearm`, Elb, 0, HERO_FOREARM_DY, 0);
+    const Wrist = addBone(`${prefix}_Wrist`, Fore, 0, HERO_WRIST_DY, 0);
 
-    const Thumb1 = addBone(`${prefix}_Thumb1`, Wrist, m * 0.036, -0.028, -0.010);
-    addBone(`${prefix}_Thumb2`, Thumb1, m * 0.018, -0.028, -0.010);
-    const Index1 = addBone(`${prefix}_Index1`, Wrist, m * 0.028, -0.076, -0.002);
+    const Thumb1 = addBone(`${prefix}_Thumb1`, Wrist, m * 0.032, -0.027, -0.010);
+    addBone(`${prefix}_Thumb2`, Thumb1, m * 0.017, -0.027, -0.009);
+    const Index1 = addBone(`${prefix}_Index1`, Wrist, m * 0.026, -0.075, -0.002);
     addBone(`${prefix}_Index2`, Index1, m * 0.003, -0.036, 0);
-    const Middle1 = addBone(`${prefix}_Middle1`, Wrist, m * 0.008, -0.080, -0.002);
+    const Middle1 = addBone(`${prefix}_Middle1`, Wrist, m * 0.007, -0.079, -0.002);
     addBone(`${prefix}_Middle2`, Middle1, 0, -0.041, 0);
-    const Ring1 = addBone(`${prefix}_Ring1`, Wrist, -m * 0.012, -0.078, -0.002);
+    const Ring1 = addBone(`${prefix}_Ring1`, Wrist, -m * 0.011, -0.077, -0.002);
     addBone(`${prefix}_Ring2`, Ring1, -m * 0.002, -0.038, 0);
-    const Pinky1 = addBone(`${prefix}_Pinky1`, Wrist, -m * 0.031, -0.072, -0.002);
+    const Pinky1 = addBone(`${prefix}_Pinky1`, Wrist, -m * 0.028, -0.071, -0.002);
     addBone(`${prefix}_Pinky2`, Pinky1, -m * 0.003, -0.030, 0);
   };
 
@@ -1202,7 +1410,7 @@ function createLightweightProceduralHeroTemplate(): THREE.Group {
   addArm('R', 1);
 
   const addLeg = (prefix: 'L' | 'R', sideSign: -1 | 1) => {
-    const Hip = addBone(`${prefix}_Hip`, Pelvis, sideSign * HERO_HIP_X, -0.04, 0);
+    const Hip = addBone(`${prefix}_Hip`, Pelvis, sideSign * HERO_HIP_X, HERO_HIP_DY, 0);
     const Knee = addBone(`${prefix}_Knee`, Hip, 0, -THIGH_LEN, 0);
     const Ankle = addBone(`${prefix}_Ankle`, Knee, 0, HERO_ANKLE_DY, 0);
     addBone(`${prefix}_Toe`, Ankle, 0, HERO_TOE_DY, HERO_TOE_DZ);
@@ -1227,26 +1435,26 @@ function createLightweightProceduralHeroTemplate(): THREE.Group {
     return geo;
   };
 
-  const skinGeo = new THREE.CylinderGeometry(0.068, 0.056, 0.62, 10);
-  skinGeo.translate(0, 1.06, 0);
+  const skinGeo = new THREE.CylinderGeometry(0.056, 0.048, 0.56, 10);
+  skinGeo.translate(0, 1.44, 0);
   assignRigidSkin(skinGeo, boneIndex.Chest);
 
-  const jerseyGeo = new THREE.CylinderGeometry(0.21, 0.18, 0.66, 16);
+  const jerseyGeo = new THREE.CylinderGeometry(0.188, 0.146, 0.56, 16);
   jerseyGeo.rotateY(-Math.PI / 2);
-  jerseyGeo.translate(0, 1.10, 0);
+  jerseyGeo.translate(0, 1.32, 0);
   assignRigidSkin(jerseyGeo, boneIndex.Chest);
 
-  const shortsGeo = new THREE.CylinderGeometry(0.20, 0.22, 0.34, 14);
-  shortsGeo.translate(0, 0.64, 0);
+  const shortsGeo = new THREE.CylinderGeometry(0.155, 0.195, 0.44, 14);
+  shortsGeo.translate(0, 0.85, 0);
   assignRigidSkin(shortsGeo, boneIndex.Pelvis);
 
-  const headGeo = new THREE.SphereGeometry(0.145, 14, 12);
-  headGeo.scale(0.92, 1.14, 1.02);
-  headGeo.translate(0, 1.685, 0);
+  const headGeo = new THREE.SphereGeometry(1, 14, 12);
+  headGeo.scale(NBA_HEAD_ELLIPSOID.rx, NBA_HEAD_ELLIPSOID.ry, NBA_HEAD_ELLIPSOID.rz);
+  headGeo.translate(0, NBA_WORLD_PIVOTS.HeadCenter[1], 0);
   assignRigidSkin(headGeo, boneIndex.Head);
 
-  const shoesGeo = new THREE.BoxGeometry(0.36, 0.09, 0.24);
-  shoesGeo.translate(0, 0.023, 0.045);
+  const shoesGeo = new THREE.BoxGeometry(0.30, 0.10, 0.26);
+  shoesGeo.translate(0, 0.05, 0.055);
   const sPos = shoesGeo.attributes.position;
   const sSi = new Uint16Array(sPos.count * 4);
   const sSw = new Float32Array(sPos.count * 4);
@@ -1353,7 +1561,8 @@ function instantiateSkinnedRigFromAsset(
   const isHome = (opts.teamSide ?? 'home') === 'home';
 
   const skinMicroTex = getHeroSkinMicroTexture();
-  const fabricWeaveTex = getHeroFabricWeaveTexture();
+  const jerseyWrinkleTex = getHeroJerseyWrinkleTexture();
+  const shortsWrinkleTex = getHeroShortsWrinkleTexture();
   const initialFaceTex = opts.faceTexture ?? getHeroFaceTexture(skinHex, initialExpression);
 
   // Calibrated athletic skin sheen & micro-detail (strictly anti-overexposure: emissiveIntensity = 0)
@@ -1372,7 +1581,7 @@ function instantiateSkinnedRigFromAsset(
     map: opts.jerseyTexture ?? null,
     roughness: 0.74,
     metalness: 0.02,
-    bumpMap: fabricWeaveTex,
+    bumpMap: jerseyWrinkleTex,
     bumpScale: 0.004,
     envMapIntensity: 0.34,
     emissive: opts.jerseyTexture ? primaryColor.clone() : new THREE.Color(0x000000),
@@ -1389,7 +1598,7 @@ function instantiateSkinnedRigFromAsset(
     map: shortsTex,
     roughness: 0.74,
     metalness: 0.02,
-    bumpMap: fabricWeaveTex,
+    bumpMap: shortsWrinkleTex,
     bumpScale: 0.004,
     envMapIntensity: 0.34,
     emissive: 0x000000,
@@ -1435,12 +1644,20 @@ function instantiateSkinnedRigFromAsset(
   // Exact palm contact sockets matching ArticulatedRig.leftHandSocket / rightHandSocket
   const leftPalmSocket = new THREE.Object3D();
   leftPalmSocket.name = 'LeftPalmSocket';
-  leftPalmSocket.position.set(0, -0.068, 0.022);
+  leftPalmSocket.position.set(
+    NBA_PALM_SOCKET_OFFSET.x,
+    NBA_PALM_SOCKET_OFFSET.y,
+    NBA_PALM_SOCKET_OFFSET.z
+  );
   bones.L_Wrist.add(leftPalmSocket);
 
   const rightPalmSocket = new THREE.Object3D();
   rightPalmSocket.name = 'RightPalmSocket';
-  rightPalmSocket.position.set(0, -0.068, 0.022);
+  rightPalmSocket.position.set(
+    NBA_PALM_SOCKET_OFFSET.x,
+    NBA_PALM_SOCKET_OFFSET.y,
+    NBA_PALM_SOCKET_OFFSET.z
+  );
   bones.R_Wrist.add(rightPalmSocket);
 
   const hero: HeroSkinnedRig = {
@@ -1652,15 +1869,17 @@ export function applyHeroAthleteBuild(
   // Counter-scale Neck uniformly so head size remains governed purely by headAntiDistort
   hero.bones.Neck.scale.setScalar(1 / torsoBulk);
 
-  // Pure bone-length translation along -Y for wingspan (no non-uniform arm scale shear!)
+  // Pure bone-length translation along -Y for wingspan (split cleanly across mid-forearm & wrist!)
   const l1 = UPPER_ARM_LEN * extraArmRatio;
   const l2 = FORE_ARM_LEN * extraArmRatio;
   hero.upperArmLen = l1;
   hero.foreArmLen = l2;
   hero.bones.L_Elbow.position.y = -l1;
   hero.bones.R_Elbow.position.y = -l1;
-  hero.bones.L_Wrist.position.y = -l2;
-  hero.bones.R_Wrist.position.y = -l2;
+  hero.bones.L_Forearm.position.y = -l2 * 0.5;
+  hero.bones.R_Forearm.position.y = -l2 * 0.5;
+  hero.bones.L_Wrist.position.y = -l2 * 0.5;
+  hero.bones.R_Wrist.position.y = -l2 * 0.5;
 }
 
 function hasHandFingerBones(bones: Record<HeroBoneName, THREE.Bone>, isLeft: boolean): boolean {
@@ -1758,7 +1977,7 @@ export function applyPoseToHeroRig(
 ): void {
   const b = hero.bones;
 
-  // Pelvis (exact parity with ArticulatedRig: y = 0.74 + pelvisY)
+  // Pelvis (exact parity with ArticulatedRig: y = NBA_PELVIS_Y (1.035) + pelvisY)
   b.Pelvis.position.x = pose.pelvisX;
   b.Pelvis.position.y = HERO_PELVIS_Y + pose.pelvisY;
   b.Pelvis.rotation.set(pose.pelvisPitch, pose.pelvisYaw, pose.pelvisRoll);
@@ -2162,12 +2381,15 @@ export function groundHeroRigToFloor(hero: HeroSkinnedRig, targetFloorY = 0): vo
   hero.bones.L_Ankle.getWorldPosition(heroGroundAnkleL);
   hero.bones.R_Ankle.getWorldPosition(heroGroundAnkleR);
 
-  // Shoe outsole sits ~0.015m below Toe bone and ~0.068m below Ankle bone at neutral stance
+  // Shoe outsole sits 0.025m below Toe bone and 0.095m below Ankle bone at neutral 8.1-head stance (scale=1.0 -> y=0.000m!)
+  const scaleY = Math.max(0.5, hero.root.scale.y);
+  const toeGroundOff = NBA_TOE_GROUND_OFFSET * scaleY;
+  const ankleGroundOff = NBA_ANKLE_GROUND_OFFSET * scaleY;
   const minSoleY = Math.min(
-    heroGroundFootL.y - 0.015,
-    heroGroundFootR.y - 0.015,
-    heroGroundAnkleL.y - 0.068,
-    heroGroundAnkleR.y - 0.068
+    heroGroundFootL.y - toeGroundOff,
+    heroGroundFootR.y - toeGroundOff,
+    heroGroundAnkleL.y - ankleGroundOff,
+    heroGroundAnkleR.y - ankleGroundOff
   );
   if (!Number.isFinite(minSoleY)) return;
   const deltaY = THREE.MathUtils.clamp(targetFloorY - minSoleY, -0.42, 0.42);

@@ -459,7 +459,8 @@ async function main() {
     } else {
       await page.waitForFunction(
         () => (window.__SIMCAST_VISUAL_AUDIT__?.canvasCssWidth ?? 0) >= 1180,
-        { timeout: 25000 }
+        undefined,
+        { timeout: 60000 }
       );
     }
     const livePerfSnap = await page.evaluate(() => window.__SIMCAST_VISUAL_AUDIT__);

@@ -2562,6 +2562,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       camera.aspect = rw / Math.max(1, rh);
       camera.updateProjectionMatrix();
       renderer.setSize(rw, rh, false);
+      dirtyAuditSample = true;
     };
     const resizeObs =
       typeof ResizeObserver !== 'undefined' ? new ResizeObserver(handleResize) : null;

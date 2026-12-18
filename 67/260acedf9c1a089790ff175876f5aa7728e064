@@ -1,0 +1,20 @@
+src/features/simcast/__tests__/starSignaturePacks.test.ts
+  h_6984196a933a03 1-463
+src/features/simcast/motionPackages.ts
+  h_6984196a933a03 2-16,146-147
+src/features/simcast/signatureProfiles.ts
+  h_6984196a933a03 13-41,787,800,844,852-872
+src/features/simcast/starSignaturePacks.ts
+  h_6984196a933a03 1-3202
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "67260acedf9c1a089790ff175876f5aa7728e064",
+  "prompts": {},
+  "humans": {
+    "h_6984196a933a03": {
+      "author": "qiyi <1724747604@qq.com>"
+    }
+  }
+}

@@ -34,7 +34,11 @@ import {
 } from '@/engine/simEngine';
 import { getPositionFit, getSlotEligiblePlayers } from '@/engine/tacticsFit';
 import { getEraRulesProfile } from '@/engine/eraRules';
-import { ensureRapierReady, getRapierSync } from '@/engine/rapierPhysicsWorld';
+import {
+  ensureRapierReady,
+  getRapierSync,
+  RAPIER_BALL_SUBSTEP_HZ,
+} from '@/engine/rapierPhysicsWorld';
 import { applyPlayoffSeriesGamePlan } from '@/engine/seasonLifecycle';
 import { useGameStore } from '@/store/useGameStore';
 import { Button } from '@/components/primitives/Button';
@@ -60,6 +64,7 @@ import {
 } from '@/engine/engineAuditLog';
 import {
   compileSpatialMatch,
+  SPATIAL_HZ,
   type SpatialPlayerKinematicsProfile,
 } from '@/engine/spatialMatchEngine';
 import {
@@ -2103,7 +2108,7 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
                 <button
                   type="button"
                   onClick={handleOpenAuditDrawer}
-                  title="打开 FM 级统一 24Hz 权威引擎 100% 全出手可审计日志中心（支持导出 JSON / JSONL 资产）"
+                  title={`打开 FM 级统一 ${SPATIAL_HZ}Hz 权威引擎 100% 全出手可审计日志中心（支持导出 JSON / JSONL 资产）`}
                   className={SIMCAST_LAYOUT.auditButton(totalAuditAnoms > 0)}
                 >
                   <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
@@ -2207,7 +2212,7 @@ export const SimCastModal: React.FC<SimCastModalProps> = ({
                   >
                     <div className="flex items-center gap-2 font-mono-code tracking-wider text-[var(--accent-gold-hover)]">
                       <span className="w-2 h-2 rounded-full bg-[var(--accent-gold)] animate-pulse" />
-                      <span>INITIALIZING RAPIER3D 72Hz & 24Hz SPATIAL TIMELINE...</span>
+                      <span>{`INITIALIZING RAPIER3D ${RAPIER_BALL_SUBSTEP_HZ}Hz & ${SPATIAL_HZ}Hz SPATIAL TIMELINE...`}</span>
                     </div>
                     <div className="text-[11px] text-[var(--text-muted)]">
                       正在预热刚体物理与 3D 球场资产，即将切入直播信号

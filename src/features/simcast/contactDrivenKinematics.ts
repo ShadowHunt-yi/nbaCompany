@@ -962,8 +962,9 @@ export function solveCourtCollisionProxies(
     }
   }
 
-  // 3. Inject bounded recoil impulses into each player's EntityContactBioState
-  const blendAlpha = stepDt > 0 ? clamp(1 - Math.exp(-stepDt / 0.024), 0.45, 1.0) : 1.0;
+  // 3. Inject bounded, angular-velocity-limited recoil impulses into each player's EntityContactBioState
+  const blendAlpha = stepDt > 0 ? clamp(1 - Math.exp(-stepDt / 0.042), 0.16, 0.72) : 1.0;
+  const maxYawStep = stepDt > 0 ? 10.5 * stepDt : 1.0;
   for (let i = 0; i < n; i++) {
     const bio = samples[i].bioState;
     const depth = accMaxDepth[i];
@@ -982,7 +983,8 @@ export function solveCourtCollisionProxies(
 
     bio.impactPitch += (tgtPitch - bio.impactPitch) * blendAlpha;
     bio.impactRoll += (tgtRoll - bio.impactRoll) * blendAlpha;
-    bio.impactYaw += (tgtYaw - bio.impactYaw) * blendAlpha;
+    const rawYawStep = (tgtYaw - bio.impactYaw) * blendAlpha;
+    bio.impactYaw += clamp(rawYawStep, -maxYawStep, maxYawStep);
     bio.impactCrouch += (tgtCrouch - bio.impactCrouch) * blendAlpha;
     bio.impactArmWardL += (tgtWardL - bio.impactArmWardL) * blendAlpha;
     bio.impactArmWardR += (tgtWardR - bio.impactArmWardR) * blendAlpha;

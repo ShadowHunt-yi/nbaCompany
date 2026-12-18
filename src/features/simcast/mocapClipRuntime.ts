@@ -104,6 +104,46 @@ export interface MocapSampleMeta {
 const CHANNEL_COUNT = MOCAP_CHANNEL_KEYS.length; // 36（与离线编译 JSON poseQ1000 严格一致）
 const PELVIS_Y_IDX = MOCAP_CHANNEL_KEYS.indexOf('pelvisY');
 const SPINE_PITCH_IDX = MOCAP_CHANNEL_KEYS.indexOf('spinePitch');
+const PELVIS_YAW_IDX = MOCAP_CHANNEL_KEYS.indexOf('pelvisYaw');
+const SPINE_YAW_IDX = MOCAP_CHANNEL_KEYS.indexOf('spineYaw');
+const CHEST_YAW_IDX = MOCAP_CHANNEL_KEYS.indexOf('chestYaw');
+
+/** 循环切片末段 12% 无缝回绕跨帧融合通道掩码（覆盖骨盆/脊柱/胸椎偏航侧倾与全上肢，消除 t=1->0 接缝抖动） */
+const LOOP_SEAM_BLEND_FRAC = 0.12;
+const LOOP_SEAM_BLEND_START = 1 - LOOP_SEAM_BLEND_FRAC;
+const LOOP_SEAM_UPPER_YAW_KEYS: ReadonlySet<keyof RigPose> = new Set<keyof RigPose>([
+  'pelvisYaw',
+  'pelvisRoll',
+  'spinePitch',
+  'spineYaw',
+  'spineRoll',
+  'chestPitch',
+  'chestYaw',
+  'chestRoll',
+  'neckYaw',
+  'headPitch',
+  'headYaw',
+  'lClavicleZ',
+  'rClavicleZ',
+  'lShoulderX',
+  'lShoulderY',
+  'lShoulderZ',
+  'lElbowX',
+  'lWristX',
+  'lWristZ',
+  'rShoulderX',
+  'rShoulderY',
+  'rShoulderZ',
+  'rElbowX',
+  'rWristX',
+  'rWristZ',
+]);
+const LOOP_SEAM_BLEND_MASK = new Uint8Array(CHANNEL_COUNT);
+for (let i = 0; i < CHANNEL_COUNT; i++) {
+  if (LOOP_SEAM_UPPER_YAW_KEYS.has(MOCAP_CHANNEL_KEYS[i])) {
+    LOOP_SEAM_BLEND_MASK[i] = 1;
+  }
+}
 
 const clamp = (v: number, lo: number, hi: number): number =>
   v < lo ? lo : v > hi ? hi : v;
@@ -197,7 +237,7 @@ const ACTION_MOCAP_BINDINGS: Partial<Record<BasketballAction, ActionMocapBinding
     maskOverride: 'upper-only',
   },
   'dribble-crossover': {
-    clipIds: ['sm_dribble_crossover', 'sm_dribble_left', 'sm_dribble_right', 'rk_turn_sharp_cut'],
+    clipIds: ['sm_dribble_crossover', 'sm_dribble_left', 'sm_dribble_right'],
     blendWeight: 0.76,
     maskOverride: 'upper-only',
   },
@@ -755,26 +795,79 @@ export function sampleCompiledMocapClip(
   const safeT = Number.isFinite(tNormRaw) ? tNormRaw : 0;
   const tNorm = clip.loop ? ((safeT % 1) + 1) % 1 : clamp(safeT, 0, 1);
 
-  // loop 模式下采用 tNorm * n 覆盖末帧 (n-1) -> 首帧 (0) 的无缝闭环跨度！
-  const fPos = clip.loop ? tNorm * n : tNorm * Math.max(0, n - 1);
+  const useSmoothSeamClosure = clip.loop && n >= 8;
+  // loop 模式下采用平滑残差闭合（末段 12% 均匀消解 frame(n-1)->frame(0) 接缝差值，绝不压缩到单帧突跳！）
+  const fPos = useSmoothSeamClosure
+    ? tNorm * (n - 1)
+    : clip.loop
+      ? tNorm * n
+      : tNorm * Math.max(0, n - 1);
   const f0 = Math.min(n - 1, Math.floor(fPos));
-  const f1 = clip.loop ? (f0 + 1) % n : Math.min(n - 1, f0 + 1);
+  const f1 = useSmoothSeamClosure
+    ? Math.min(n - 1, f0 + 1)
+    : clip.loop
+      ? (f0 + 1) % n
+      : Math.min(n - 1, f0 + 1);
   const alpha = fPos - Math.floor(fPos);
   // 平滑插值权重，消除 30fps -> 60fps 折线拐点
   const u = alpha * alpha * (3 - 2 * alpha);
 
   const base0 = f0 * CHANNEL_COUNT;
   const base1 = f1 * CHANNEL_COUNT;
+  const baseLast = (n - 1) * CHANNEL_COUNT;
   const q = clip.poseQ1000;
+
+  // 循环切片末段 12% 残差闭合权重（tNorm=0.88 时为 0，tNorm=1.0 时精确闭合到 Frame 0！）
+  let seamW = 0;
+  const isDribbleLoop =
+    useSmoothSeamClosure && (clip.actionTag.startsWith('dribble-') || clip.id.includes('dribble'));
+  if (useSmoothSeamClosure && tNorm > LOOP_SEAM_BLEND_START) {
+    const seamU = clamp((tNorm - LOOP_SEAM_BLEND_START) / LOOP_SEAM_BLEND_FRAC, 0, 1);
+    seamW = seamU * seamU * (3 - 2 * seamU);
+  }
+  const f0Prev = f0 > 0 ? f0 - 1 : n - 1;
+  const f0Next = f0 + 1 < n ? f0 + 1 : 0;
+  const f1Prev = f1 > 0 ? f1 - 1 : n - 1;
+  const f1Next = f1 + 1 < n ? f1 + 1 : 0;
 
   for (let i = 0; i < CHANNEL_COUNT; i++) {
     const key = MOCAP_CHANNEL_KEYS[i];
-    const v0 = q[base0 + i] * 0.001;
-    const v1 = q[base1 + i] * 0.001;
-    const val = v0 + (v1 - v0) * u;
+    let v0: number;
+    let v1: number;
+    if (
+      isDribbleLoop &&
+      (i === PELVIS_YAW_IDX || i === SPINE_YAW_IDX || i === CHEST_YAW_IDX)
+    ) {
+      // 3-tap [0.25, 0.5, 0.25] 零 GC 光学动捕偏航高频抖动滤波，保留运球躯干韵律并消除 30Hz 标记点抽搐
+      v0 =
+        (q[f0Prev * CHANNEL_COUNT + i] * 0.25 +
+          q[base0 + i] * 0.5 +
+          q[f0Next * CHANNEL_COUNT + i] * 0.25) *
+        0.001;
+      v1 =
+        (q[f1Prev * CHANNEL_COUNT + i] * 0.25 +
+          q[base1 + i] * 0.5 +
+          q[f1Next * CHANNEL_COUNT + i] * 0.25) *
+        0.001;
+    } else {
+      v0 = q[base0 + i] * 0.001;
+      v1 = q[base1 + i] * 0.001;
+    }
+    let val = v0 + (v1 - v0) * u;
+    const neutralVal = q[i] * 0.001;
+    if (seamW > 0 && (isDribbleLoop || LOOP_SEAM_BLEND_MASK[i] === 1)) {
+      const endVal =
+        isDribbleLoop && (i === PELVIS_YAW_IDX || i === SPINE_YAW_IDX || i === CHEST_YAW_IDX)
+          ? (q[(n - 2) * CHANNEL_COUNT + i] * 0.25 + q[baseLast + i] * 0.5 + q[i] * 0.25) * 0.001
+          : q[baseLast + i] * 0.001;
+      const startVal =
+        isDribbleLoop && (i === PELVIS_YAW_IDX || i === SPINE_YAW_IDX || i === CHEST_YAW_IDX)
+          ? (q[baseLast + i] * 0.25 + q[i] * 0.5 + q[CHANNEL_COUNT + i] * 0.25) * 0.001
+          : neutralVal;
+      val += (startVal - endVal) * seamW;
+    }
     const [minV, maxV] = POSE_ANATOMY_LIMITS[key];
     outPose[key] = Number.isFinite(val) ? clamp(val, minV, maxV) : 0;
-    const neutralVal = q[i] * 0.001;
     SHARED_MOCAP_NEUTRAL_BUF[key] = Number.isFinite(neutralVal)
       ? clamp(neutralVal, minV, maxV)
       : 0;
@@ -838,10 +931,12 @@ export function blendMocapOntoRigPose(
       basePose[k] = clamp(basePose[k] + (mocapPose[k] - basePose[k]) * w, minV, maxV);
     }
   } else if (mask === 'upper-only') {
+    const yawW = w * 0.42;
     for (let i = 0; i < UPPER_BODY_KEYS.length; i++) {
       const k = UPPER_BODY_KEYS[i];
       const [minV, maxV] = POSE_ANATOMY_LIMITS[k];
-      basePose[k] = clamp(basePose[k] + (mocapPose[k] - basePose[k]) * w, minV, maxV);
+      const kw = k === 'spineYaw' || k === 'chestYaw' ? yawW : w;
+      basePose[k] = clamp(basePose[k] + (mocapPose[k] - basePose[k]) * kw, minV, maxV);
     }
     const pw = w * 0.38;
     const [pyMin, pyMax] = POSE_ANATOMY_LIMITS.pelvisY;
@@ -1039,6 +1134,7 @@ const MM_POSE16_WEIGHTS: readonly number[] = [
   1.15, 1.15, 1.0, 1.0,
 ];
 const MM_CUR_POSE16 = new Float64Array(16);
+const MM_CUR_YAW3 = new Float64Array(3);
 
 const MM_ANGVEL6_KEYS: ReadonlyArray<keyof RigPose> = [
   'spinePitch',
@@ -1075,6 +1171,10 @@ export interface MotionMatchingQuery extends MotionMatchingEntryOpts {
   readonly currentClipId?: string;
   /** 切换滞回代价，默认 0.16 */
   readonly switchHysteresis?: number;
+  /** 躯干偏航连续性权重（pelvisYaw + spineYaw + chestYaw），默认 0.45；运球期间可加重至 1.4+ 杜绝旋转抽搐 */
+  readonly yawContinuityWeight?: number;
+  /** 切离当前切片时允许的最大躯干累计偏航跳变（rad），超限直接拒绝切换 */
+  readonly maxYawJumpRad?: number;
 }
 
 export interface MotionMatchingResult {
@@ -1109,6 +1209,7 @@ interface InternalFrameCostScratch {
   traj: number;
   contact: number;
   angVel: number;
+  yawDiff: number;
 }
 
 const FRAME_COST_SCRATCH: InternalFrameCostScratch = {
@@ -1117,12 +1218,16 @@ const FRAME_COST_SCRATCH: InternalFrameCostScratch = {
   traj: 0,
   contact: 0,
   angVel: 0,
+  yawDiff: 0,
 };
 
 function loadCurrentPose16(pose: RigPose): void {
   for (let i = 0; i < 16; i++) {
     MM_CUR_POSE16[i] = pose[MM_POSE16_KEYS[i]];
   }
+  MM_CUR_YAW3[0] = Number.isFinite(pose.pelvisYaw) ? pose.pelvisYaw : 0;
+  MM_CUR_YAW3[1] = Number.isFinite(pose.spineYaw) ? pose.spineYaw : 0;
+  MM_CUR_YAW3[2] = Number.isFinite(pose.chestYaw) ? pose.chestYaw : 0;
 }
 
 function loadCurrentAngVel6(angVel?: Partial<Record<keyof RigPose, number>>): boolean {
@@ -1188,19 +1293,24 @@ function evaluateClipFrameCost(
   desVy: number,
   desVz: number,
   desiredContactMask: number | undefined,
+  yawContinuityWeight: number,
   out: InternalFrameCostScratch
 ): void {
   const n = clip.frameCount;
   const q = clip.poseQ1000;
   const base = f * CHANNEL_COUNT;
 
-  // 1. 16 通道全身姿态误差
+  // 1. 16 通道全身姿态误差 + 3 轴躯干偏航连续性代价（pelvisYaw / spineYaw / chestYaw）
   let poseErrSq = 0;
   for (let j = 0; j < 16; j++) {
     const diff = q[base + MM_POSE16_INDICES[j]] * 0.001 - MM_CUR_POSE16[j];
     poseErrSq += diff * diff * MM_POSE16_WEIGHTS[j];
   }
-  const poseCost = Math.sqrt(poseErrSq / 16) * 0.65;
+  const dPy = Math.abs(q[base + PELVIS_YAW_IDX] * 0.001 - MM_CUR_YAW3[0]);
+  const dSy = Math.abs(q[base + SPINE_YAW_IDX] * 0.001 - MM_CUR_YAW3[1]);
+  const dCy = Math.abs(q[base + CHEST_YAW_IDX] * 0.001 - MM_CUR_YAW3[2]);
+  const yawDiff = dPy + dSy + dCy;
+  const poseCost = Math.sqrt(poseErrSq / 16) * 0.65 + yawDiff * yawContinuityWeight;
 
   // 2. 6 通道核心关节角速度连续性误差
   let angVelCost = 0;
@@ -1279,6 +1389,7 @@ function evaluateClipFrameCost(
   out.angVel = angVelCost;
   out.traj = trajCost;
   out.contact = contactCost;
+  out.yawDiff = yawDiff;
   out.total = poseCost + angVelCost + trajCost + contactCost;
 }
 
@@ -1316,6 +1427,7 @@ export function computeStgBestEntryPhase(
       trajSpec.vy,
       trajSpec.vz,
       opts?.desiredContactMask,
+      0.45,
       FRAME_COST_SCRATCH
     );
     if (FRAME_COST_SCRATCH.total < bestCost) {
@@ -1351,6 +1463,8 @@ export function selectMotionMatchedClip(
 
   const maxWin = clamp(query.maxEntryWindow ?? 0.3, 0, 1);
   const hysteresis = query.switchHysteresis ?? 0.16;
+  const yawWeight = query.yawContinuityWeight ?? 0.45;
+  const maxYawJump = query.maxYawJumpRad;
   loadCurrentPose16(query.currentPose);
   const hasAngVel = loadCurrentAngVel6(query.currentAngVel);
   const trajSpec = loadDesiredTraj6(query);
@@ -1363,8 +1477,8 @@ export function selectMotionMatchedClip(
     const n = clip.frameCount;
     const maxFrame =
       n <= 1 ? 0 : Math.max(0, Math.min(n - 1, Math.floor((n - 1) * maxWin)));
-    const switchPenalty =
-      query.currentClipId && clip.id !== query.currentClipId ? hysteresis : 0;
+    const isSwitchingClip = Boolean(query.currentClipId && clip.id !== query.currentClipId);
+    const switchPenalty = isSwitchingClip ? hysteresis : 0;
 
     for (let f = 0; f <= maxFrame; f++) {
       evaluateClipFrameCost(
@@ -1377,8 +1491,12 @@ export function selectMotionMatchedClip(
         trajSpec.vy,
         trajSpec.vz,
         query.desiredContactMask,
+        yawWeight,
         FRAME_COST_SCRATCH
       );
+      if (isSwitchingClip && maxYawJump !== undefined && FRAME_COST_SCRATCH.yawDiff > maxYawJump) {
+        continue;
+      }
       const total = FRAME_COST_SCRATCH.total + switchPenalty;
       if (total < out.totalCost) {
         out.clip = clip;

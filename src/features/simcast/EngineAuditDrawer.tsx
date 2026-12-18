@@ -26,6 +26,8 @@ import {
   type SimPossessionAuditRow,
 } from '@/engine/engineAuditLog';
 import type { PossessionParseNode } from '@/engine/basketballMotionGrammar';
+import { RAPIER_BALL_SUBSTEP_HZ } from '@/engine/rapierPhysicsWorld';
+import { SPATIAL_HZ } from '@/engine/spatialMatchEngine';
 
 const formatQuarter = (quarter: number): string =>
   quarter <= 4 ? `Q${quarter}` : `OT${quarter - 4}`;
@@ -96,16 +98,16 @@ interface EngineAuditDrawerProps {
 const RULE_DESCRIPTIONS: Record<AuditRuleId, string> = {
   RIM_ACTION_IN_PAINT: '上篮/扣篮/补篮动作必须发生于距篮筐 ≤ 2.55m 禁区内（杜绝三分线上篮）',
   FLOATER_IN_PAINT: '抛投/勾手终结必须发生于距篮筐 ≤ 4.35m 油漆区近框范围',
-  THREE_PT_OUTSIDE_ARC: '三分出手（权威 24Hz 物理坐标与 3D 画面）必须严格位于 7.24m 三分弧或底角 6.70m 线外',
+  THREE_PT_OUTSIDE_ARC: `三分出手（权威 ${SPATIAL_HZ}Hz 物理坐标与 3D 画面）必须严格位于 7.24m 三分弧或底角 6.70m 线外`,
   THREE_PT_TOE_CLEARANCE: '三分起跳瞬间鞋尖与脚底光环必须完整清线（弧顶 ≥7.68m / 底角 ≥7.04m），根除脚踩线内假三分',
   TWO_PT_INSIDE_ARC: '两分出手（中投/油漆区/篮下）必须严格位于三分线以内',
   SHOT_STYLE_ZONE_MATCH: '出手动作风格与投篮分区必须严格匹配（三分绝不触发上篮/扣篮动作）',
-  SIM_3D_COORD_SYNC: '3D 纯表现层与 24Hz 权威空间引擎出手点严格同源（Sim ↔ 3D 偏差 = 0.00m）',
+  SIM_3D_COORD_SYNC: `3D 纯表现层与 ${SPATIAL_HZ}Hz 权威空间引擎出手点严格同源（Sim ↔ 3D 偏差 = 0.00m）`,
   ALL_SHOTS_AUDITED: '整场 100% 全部运动战出手强制纳入审计（零跳帧漏审，4x/12x 倍速同样全量校验）',
   FORWARD_SPATIAL_CAUSALITY: '生断反击与前场板二次进攻出球方向严格前向推进，永不前场回传后场',
-  PLAYERS_IN_BOUNDS: '全部 10 名场上球员在全部 24Hz 权威帧内均位于合法球场边界内',
+  PLAYERS_IN_BOUNDS: `全部 10 名场上球员在全部 ${SPATIAL_HZ}Hz 权威帧内均位于合法球场边界内`,
   SCORE_BOX_CONSISTENCY: '终场大屏比分与全队球员 BoxScore 得分总和 100% 守恒',
-  PLAYER_TELEPORT_CONTINUITY: '连续回合与逐帧运动中球员位移完全由 24Hz 速度积分驱动，严禁任何空间瞬移',
+  PLAYER_TELEPORT_CONTINUITY: `连续回合与逐帧运动中球员位移完全由 ${SPATIAL_HZ}Hz 速度积分驱动，严禁任何空间瞬移`,
   BALL_TELEPORT_CONTINUITY: '篮球在发球、传切、罚球1→2回传、抢断与抢板全链路保持连续物理轨迹',
   REALISTIC_HUMAN_SPEED: '所有球员水平跑速严格受 NBA 生物力学约束（≤ 10.2 m/s），杜绝闪电侠超速',
   REALISTIC_JUMP_HEIGHT: '所有起跳（扣篮/盖帽/篮板/跳投）严格遵守真实垂直起跳高度上限（≤ 1.32m）',
@@ -260,7 +262,7 @@ export const EngineAuditDrawer: React.FC<EngineAuditDrawerProps> = ({
               <div className="flex flex-wrap items-center gap-2">
                 <h2 id="engine-audit-title" className="text-sm sm:text-base font-bold text-[var(--text-primary)]">
                   {summary.unifiedEngineMode
-                    ? `FM 级统一 ${summary.spatialHz ?? 24}Hz 权威引擎审计中心`
+                    ? `FM 级统一 ${summary.spatialHz ?? SPATIAL_HZ}Hz 权威引擎审计中心`
                     : '双引擎可审计日志资产中心'}
                 </h2>
                 <span
@@ -274,12 +276,12 @@ export const EngineAuditDrawer: React.FC<EngineAuditDrawerProps> = ({
                 </span>
                 {summary.unifiedEngineMode && (
                   <span className="px-1.5 py-0.5 rounded bg-[#0C4A6E]/60 border border-[#38BDF8]/50 text-[10px] font-mono-code text-[#BAE6FD]">
-                    {summary.spatialHz ?? 24}Hz 唯一真相源 · {(summary.spatialTotalFrames ?? 0).toLocaleString()} 物理帧 · {summary.passesAudited ?? 0} 传球 · {summary.officiatingEventsAudited ?? 0} 执裁
+                    {summary.spatialHz ?? SPATIAL_HZ}Hz 唯一真相源 · {(summary.spatialTotalFrames ?? 0).toLocaleString()} 物理帧 · {summary.passesAudited ?? 0} 传球 · {summary.officiatingEventsAudited ?? 0} 执裁
                   </span>
                 )}
                 {summary.physicsBackend === 'rapier3d-wasm' && (
                   <span className="px-1.5 py-0.5 rounded bg-[#4C1D95]/65 border border-[#C084FC]/55 text-[10px] font-mono-code text-[#F3E8FF]">
-                    ⚡ Rapier3D WASM {summary.rapierVersion ? `v${summary.rapierVersion}` : ''} · {summary.rapierSubstepHz ?? 72}Hz 刚体 · {summary.rapierContactsResolved ?? 0} 对抗 · {summary.rapierRimCaroms ?? 0} 弹筐
+                    ⚡ Rapier3D WASM {summary.rapierVersion ? `v${summary.rapierVersion}` : ''} · {summary.rapierSubstepHz ?? RAPIER_BALL_SUBSTEP_HZ}Hz 刚体 · {summary.rapierContactsResolved ?? 0} 对抗 · {summary.rapierRimCaroms ?? 0} 弹筐
                   </span>
                 )}
                 <span className="px-1.5 py-0.5 rounded bg-white/[0.05] border border-white/10 text-[10px] font-mono-code text-[var(--text-muted)]">
@@ -1056,7 +1058,7 @@ export const EngineAuditDrawer: React.FC<EngineAuditDrawerProps> = ({
                 {filteredGrammarTrees.length === 0 ? (
                   <div className="rounded-xl border border-white/10 bg-[#0A0E18] p-10 text-center text-xs text-[var(--text-muted)]">
                     {(report.grammarTrees?.length ?? 0) === 0
-                      ? '暂无运动文法推导树（请先完成 24Hz 统一空间引擎编译）'
+                      ? `暂无运动文法推导树（请先完成 ${SPATIAL_HZ}Hz 统一空间引擎编译）`
                       : '当前筛选或搜索条件下无匹配回合'}
                   </div>
                 ) : (

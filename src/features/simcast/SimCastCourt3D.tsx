@@ -30,6 +30,7 @@ import {
   applyPlayerAppearanceDNA,
   applyPoseToRig,
   buildArticulatedRig,
+  computeDribbleSpinOverlayYaw,
   createRigSpringState,
   createSharedRigGeometries,
   createZeroPose,
@@ -318,6 +319,13 @@ function wrapDeltaAngle(target: number, current: number): number {
   while (d > Math.PI) d -= Math.PI * 2;
   while (d < -Math.PI) d += Math.PI * 2;
   return d;
+}
+
+function wrapAnglePi(rad: number): number {
+  if (!Number.isFinite(rad)) return 0;
+  let a = (rad + Math.PI) % (Math.PI * 2);
+  if (a < 0) a += Math.PI * 2;
+  return a - Math.PI;
 }
 
 interface SculptedHairTransformConfig {
@@ -964,6 +972,11 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
     const entityAccelLocalFwd = new Float32Array(allEntities.length);
     const entityAccelLocalLat = new Float32Array(allEntities.length);
     const entityValidFrame = new Uint8Array(allEntities.length);
+    // 60fps 表现层平滑朝向 + 360° 运球转身叠加角 + 运球切片滞回计时（零 GC）
+    const entityRenderFacingYaw = new Float64Array(allEntities.length);
+    const entitySpinOverlayYaw = new Float64Array(allEntities.length);
+    const entityPrevWasSpin = new Uint8Array(allEntities.length);
+    const entityDribbleClipAgeSec = new Float64Array(allEntities.length);
     const collisionSamples: MutableCollisionPlayerSample[] = allEntities.map((ent, idx) => ({
       x: 0,
       y: 0,
@@ -1184,6 +1197,8 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       currentClipId: undefined as string | undefined,
       maxEntryWindow: 0.3,
       switchHysteresis: 0.16,
+      yawContinuityWeight: 0.45,
+      maxYawJumpRad: undefined as number | undefined,
     };
     let pendingHeroLodCut = false;
 
@@ -2098,6 +2113,10 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           ent.jumpY = snap.jumpY;
           ent.prevJumpY = snap.jumpY;
           ent.facingYaw = snap.facingYaw;
+          entityRenderFacingYaw[i] = snap.facingYaw;
+          entitySpinOverlayYaw[i] = 0;
+          entityPrevWasSpin[i] = 0;
+          entityDribbleClipAgeSec[i] = 0;
           ent.stridePhase = snap.stridePhase;
           ent.dribblePhase = snap.dribblePhase;
           snapRigSpringState(ent.springState, ent.curPose);
@@ -2163,11 +2182,11 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       });
 
       const boundsAnomalies = auditPlayersBounds(evCur.index, evCur.quarter, evCur.clockStr, players);
-      // 真实检验 Three.js 渲染网格坐标（仅在当前渲染帧落于出手释放帧 ±1.5 个 24Hz 物理帧窗口内时采样实时网格，
+      // 真实检验 Three.js 渲染网格坐标（仅在当前渲染帧落于出手释放帧 ±1.5 个权威物理帧窗口内时采样实时网格，
       // 防止低帧率/高倍速单帧跨过释放时刻 0.2s+ 后误将“落地/回防位置”当作出手点！）
       const useLiveRenderedPos =
         pos.releaseRecord !== null &&
-        Math.abs(playbackSec - pos.releaseRecord.timeSec) <= SPATIAL_DT * 1.5;
+        Math.abs(playbackSec - pos.releaseRecord.timeSec) <= Math.max(0.05, SPATIAL_DT * 1.5);
       const releaseAudit = withReleaseAudit
         ? audit3DReleaseEvent(
             evCur,
@@ -2643,79 +2662,174 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           horizBallDist > 0.35 ? -Math.atan2(interpBallY - eyeY, horizBallDist) : 0;
         const entIsOffense = ent.teamSide === (pos.offenseIsHome ? 'home' : 'away');
 
-        // 左手运球强制路由至左手镜像动捕切片；其余动作走连续特征姿态搜索（含球星投篮包优先与切招滞回）
+        // 左手运球强制路由至左手镜像动捕切片；运球动作启用强滞回 + 拍顶接缝切招防抖，彻底杜绝拍球中途高频切换切片引发躯干旋转抽搐！
         const forcedClipId =
           ent.action === 'dribble-run' && ent.ikMode === 'left-ball'
             ? 'sm_dribble_left_hand'
             : undefined;
-        scratchPoseSearchQuery.action = ent.action;
-        scratchPoseSearchQuery.curPose = ent.curPose;
-        scratchPoseSearchQuery.springState = ent.springState;
-        scratchPoseSearchQuery.speed = curSpd;
-        scratchPoseSearchQuery.velLocalFwd = velLocalFwd;
-        scratchPoseSearchQuery.velLocalLat = velLocalLat;
-        scratchPoseSearchQuery.accelMag = Math.hypot(accelLocalFwd, accelLocalLat);
-        scratchPoseSearchQuery.ikMode = ent.ikMode;
-        scratchPoseSearchQuery.jumpY = ent.jumpY;
-        scratchPoseSearchQuery.motionPkg = ent.motionPkg;
-        scratchPoseSearchQuery.slotIndex = ent.slotIndex;
-        scratchPoseSearchQuery.dtSec = bioDt;
-        scratchPoseSearchQuery.forcedClipId = forcedClipId;
-        evaluateContinuousPoseSearch(
-          entityPoseSearchStates[i],
-          scratchPoseSearchQuery,
-          scratchPoseSearchResult
-        );
-
-        // Motion Matching 2.0 速度/轨迹/接触图协同精选（15Hz 零 GC，保留签名投篮包与左手运球强路由优先权）
+        const isDribbleAct = ent.action.startsWith('dribble-');
         const isSignatureShotAct =
           ent.action === 'shoot-jumper' ||
           ent.action === 'shoot-stepback' ||
           ent.action === 'shoot-fadeaway';
-        if (
-          !forcedClipId &&
-          !isSignatureShotAct &&
-          (scratchPoseSearchResult.actionChanged ||
-            scratchPoseSearchResult.clipSwitched ||
-            frameParity % 4 === i % 4)
-        ) {
-          let desiredContact = ent.jumpY <= 0.05 ? CONTACT_BIT.L_FOOT_FLOOR | CONTACT_BIT.R_FOOT_FLOOR : 0;
-          if (ent.ikMode === 'both-ball') {
-            desiredContact |= CONTACT_BIT.L_HAND_BALL | CONTACT_BIT.R_HAND_BALL;
-          } else if (ent.ikMode === 'right-ball') {
-            desiredContact |= CONTACT_BIT.R_HAND_BALL;
-          } else if (ent.ikMode === 'left-ball') {
-            desiredContact |= CONTACT_BIT.L_HAND_BALL;
+
+        if (isDribbleAct) {
+          const psState = entityPoseSearchStates[i];
+          const actionChanged = ent.action !== psState.currentAction;
+          if (actionChanged) {
+            psState.prevAction = psState.currentAction;
+            psState.currentAction = ent.action;
+            entityDribbleClipAgeSec[i] = 0;
+          } else {
+            entityDribbleClipAgeSec[i] += bioDt;
           }
-          scratchHeroAngVel.spinePitch = ent.springState.spinePitch.v;
-          scratchHeroAngVel.lShoulderX = ent.springState.lShoulderX.v;
-          scratchHeroAngVel.rShoulderX = ent.springState.rShoulderX.v;
-          scratchHeroAngVel.rElbowX = ent.springState.rElbowX.v;
-          scratchHeroAngVel.lHipX = ent.springState.lHipX.v;
-          scratchHeroAngVel.rHipX = ent.springState.rHipX.v;
 
-          scratchMotionMatchQuery.currentPose = ent.curPose;
-          scratchMotionMatchQuery.desiredVelLocalX = velLocalLat;
-          scratchMotionMatchQuery.desiredVelLocalY = velLocalY;
-          scratchMotionMatchQuery.desiredVelLocalZ = velLocalFwd;
-          scratchMotionMatchQuery.desiredContactMask = desiredContact;
-          scratchMotionMatchQuery.currentClipId = entityPoseSearchStates[i].selectedClipId;
+          if (forcedClipId) {
+            const switched = psState.selectedClipId !== forcedClipId;
+            psState.selectedClipId = forcedClipId;
+            psState.selectedFromCrossAction = false;
+            psState.phaseOffset = 0;
+            if (switched) entityDribbleClipAgeSec[i] = 0;
+            scratchPoseSearchResult.clipId = forcedClipId;
+            scratchPoseSearchResult.phaseOffset = 0;
+            scratchPoseSearchResult.actionChanged = actionChanged;
+            scratchPoseSearchResult.clipSwitched = switched;
+            scratchPoseSearchResult.matchedCrossAction = false;
+          } else {
+            const twoPi = Math.PI * 2;
+            const dribbleCycleNorm = (((ent.dribblePhase % twoPi) + twoPi) % twoPi) / twoPi;
+            // 仅在动作切换、尚无选中切片，或处于高位口袋接缝且已稳定播放 >=0.65s 时才评估切换运球切片
+            const atDribbleSeam = dribbleCycleNorm < 0.12 || dribbleCycleNorm > 0.88;
+            const canEvaluateDribbleSwitch =
+              actionChanged ||
+              !psState.selectedClipId ||
+              (atDribbleSeam && entityDribbleClipAgeSec[i] >= 0.65);
 
-          const mmRes = selectMotionMatchedClipForAction(
-            ent.action,
-            scratchMotionMatchQuery,
-            SHARED_MOTION_MATCH_RESULT
-          );
-          if (mmRes.clip) {
-            const switched = entityPoseSearchStates[i].selectedClipId !== mmRes.clip.id;
-            entityPoseSearchStates[i].selectedClipId = mmRes.clip.id;
-            if (switched || scratchPoseSearchResult.actionChanged) {
-              entityPoseSearchStates[i].phaseOffset = ent.action.startsWith('dribble-')
-                ? 0
-                : mmRes.entryPhase;
+            if (canEvaluateDribbleSwitch) {
+              let desiredContact = ent.jumpY <= 0.05 ? CONTACT_BIT.L_FOOT_FLOOR | CONTACT_BIT.R_FOOT_FLOOR : 0;
+              if (ent.ikMode === 'right-ball') desiredContact |= CONTACT_BIT.R_HAND_BALL;
+              else if (ent.ikMode === 'left-ball') desiredContact |= CONTACT_BIT.L_HAND_BALL;
+              else if (ent.ikMode === 'both-ball') {
+                desiredContact |= CONTACT_BIT.L_HAND_BALL | CONTACT_BIT.R_HAND_BALL;
+              }
+              scratchHeroAngVel.spinePitch = ent.springState.spinePitch.v;
+              scratchHeroAngVel.lShoulderX = ent.springState.lShoulderX.v;
+              scratchHeroAngVel.rShoulderX = ent.springState.rShoulderX.v;
+              scratchHeroAngVel.rElbowX = ent.springState.rElbowX.v;
+              scratchHeroAngVel.lHipX = ent.springState.lHipX.v;
+              scratchHeroAngVel.rHipX = ent.springState.rHipX.v;
+
+              scratchMotionMatchQuery.currentPose = ent.curPose;
+              scratchMotionMatchQuery.desiredVelLocalX = velLocalLat;
+              scratchMotionMatchQuery.desiredVelLocalY = velLocalY;
+              scratchMotionMatchQuery.desiredVelLocalZ = velLocalFwd;
+              scratchMotionMatchQuery.desiredContactMask = desiredContact;
+              scratchMotionMatchQuery.currentClipId = actionChanged ? undefined : psState.selectedClipId;
+              scratchMotionMatchQuery.maxEntryWindow = 0.0;
+              scratchMotionMatchQuery.switchHysteresis = actionChanged ? 0.16 : 0.65;
+              scratchMotionMatchQuery.yawContinuityWeight = 1.45;
+              scratchMotionMatchQuery.maxYawJumpRad = actionChanged ? undefined : 0.35;
+
+              const mmRes = selectMotionMatchedClipForAction(
+                ent.action,
+                scratchMotionMatchQuery,
+                SHARED_MOTION_MATCH_RESULT
+              );
+              if (mmRes.clip) {
+                const switched = psState.selectedClipId !== mmRes.clip.id;
+                psState.selectedClipId = mmRes.clip.id;
+                psState.selectedFromCrossAction = false;
+                psState.phaseOffset = 0;
+                if (switched) entityDribbleClipAgeSec[i] = 0;
+                scratchPoseSearchResult.clipId = mmRes.clip.id;
+                scratchPoseSearchResult.phaseOffset = 0;
+                scratchPoseSearchResult.actionChanged = actionChanged;
+                scratchPoseSearchResult.clipSwitched = switched;
+                scratchPoseSearchResult.matchedCrossAction = false;
+              } else {
+                scratchPoseSearchResult.clipId = psState.selectedClipId;
+                scratchPoseSearchResult.phaseOffset = 0;
+                scratchPoseSearchResult.actionChanged = actionChanged;
+                scratchPoseSearchResult.clipSwitched = false;
+                scratchPoseSearchResult.matchedCrossAction = false;
+              }
+            } else {
+              scratchPoseSearchResult.clipId = psState.selectedClipId;
+              scratchPoseSearchResult.phaseOffset = 0;
+              scratchPoseSearchResult.actionChanged = false;
+              scratchPoseSearchResult.clipSwitched = false;
+              scratchPoseSearchResult.matchedCrossAction = false;
             }
-            scratchPoseSearchResult.clipId = mmRes.clip.id;
-            scratchPoseSearchResult.phaseOffset = entityPoseSearchStates[i].phaseOffset;
+          }
+        } else {
+          entityDribbleClipAgeSec[i] = 0;
+          scratchPoseSearchQuery.action = ent.action;
+          scratchPoseSearchQuery.curPose = ent.curPose;
+          scratchPoseSearchQuery.springState = ent.springState;
+          scratchPoseSearchQuery.speed = curSpd;
+          scratchPoseSearchQuery.velLocalFwd = velLocalFwd;
+          scratchPoseSearchQuery.velLocalLat = velLocalLat;
+          scratchPoseSearchQuery.accelMag = Math.hypot(accelLocalFwd, accelLocalLat);
+          scratchPoseSearchQuery.ikMode = ent.ikMode;
+          scratchPoseSearchQuery.jumpY = ent.jumpY;
+          scratchPoseSearchQuery.motionPkg = ent.motionPkg;
+          scratchPoseSearchQuery.slotIndex = ent.slotIndex;
+          scratchPoseSearchQuery.dtSec = bioDt;
+          scratchPoseSearchQuery.forcedClipId = forcedClipId;
+          evaluateContinuousPoseSearch(
+            entityPoseSearchStates[i],
+            scratchPoseSearchQuery,
+            scratchPoseSearchResult
+          );
+
+          // Motion Matching 2.0 速度/轨迹/接触图协同精选（15Hz 零 GC，保留签名投篮包优先权）
+          if (
+            !forcedClipId &&
+            !isSignatureShotAct &&
+            (scratchPoseSearchResult.actionChanged ||
+              scratchPoseSearchResult.clipSwitched ||
+              frameParity % 4 === i % 4)
+          ) {
+            let desiredContact = ent.jumpY <= 0.05 ? CONTACT_BIT.L_FOOT_FLOOR | CONTACT_BIT.R_FOOT_FLOOR : 0;
+            if (ent.ikMode === 'both-ball') {
+              desiredContact |= CONTACT_BIT.L_HAND_BALL | CONTACT_BIT.R_HAND_BALL;
+            } else if (ent.ikMode === 'right-ball') {
+              desiredContact |= CONTACT_BIT.R_HAND_BALL;
+            } else if (ent.ikMode === 'left-ball') {
+              desiredContact |= CONTACT_BIT.L_HAND_BALL;
+            }
+            scratchHeroAngVel.spinePitch = ent.springState.spinePitch.v;
+            scratchHeroAngVel.lShoulderX = ent.springState.lShoulderX.v;
+            scratchHeroAngVel.rShoulderX = ent.springState.rShoulderX.v;
+            scratchHeroAngVel.rElbowX = ent.springState.rElbowX.v;
+            scratchHeroAngVel.lHipX = ent.springState.lHipX.v;
+            scratchHeroAngVel.rHipX = ent.springState.rHipX.v;
+
+            scratchMotionMatchQuery.currentPose = ent.curPose;
+            scratchMotionMatchQuery.desiredVelLocalX = velLocalLat;
+            scratchMotionMatchQuery.desiredVelLocalY = velLocalY;
+            scratchMotionMatchQuery.desiredVelLocalZ = velLocalFwd;
+            scratchMotionMatchQuery.desiredContactMask = desiredContact;
+            scratchMotionMatchQuery.currentClipId = entityPoseSearchStates[i].selectedClipId;
+            scratchMotionMatchQuery.maxEntryWindow = 0.3;
+            scratchMotionMatchQuery.switchHysteresis = 0.16;
+            scratchMotionMatchQuery.yawContinuityWeight = 0.45;
+            scratchMotionMatchQuery.maxYawJumpRad = undefined;
+
+            const mmRes = selectMotionMatchedClipForAction(
+              ent.action,
+              scratchMotionMatchQuery,
+              SHARED_MOTION_MATCH_RESULT
+            );
+            if (mmRes.clip) {
+              const switched = entityPoseSearchStates[i].selectedClipId !== mmRes.clip.id;
+              entityPoseSearchStates[i].selectedClipId = mmRes.clip.id;
+              if (switched || scratchPoseSearchResult.actionChanged) {
+                entityPoseSearchStates[i].phaseOffset = mmRes.entryPhase;
+              }
+              scratchPoseSearchResult.clipId = mmRes.clip.id;
+              scratchPoseSearchResult.phaseOffset = entityPoseSearchStates[i].phaseOffset;
+            }
           }
         }
 
@@ -2741,24 +2855,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         scratchEvalInput.mocapMetaOut = entityMocapMetas[i];
         evaluateBasketballPose(scratchEvalInput, ent.targetPose);
 
-        // B.1: 按动作类型定制上下肢分离过渡半衰期 + SO(3) 球关节四元数惯性化与角速度限幅
-        resolveActionTransitionConfig(
-          entityPoseSearchStates[i].prevAction,
-          ent.action,
-          effScale,
-          scratchTransitionConfig
-        );
-        stepAndApplyQuaternionInertializedRig(
-          ent.rig,
-          ent.springState,
-          entityQuatSpringStates[i],
-          ent.targetPose,
-          ent.curPose,
-          scratchTransitionConfig,
-          dtSec
-        );
-
-        // 采样 M1 零 GC 10 指独立动捕通道（或从当前姿态填充自然中性回退）
+        // 采样 M1 零 GC 10 指独立动捕通道（或从目标姿态填充自然中性回退）
         const fingersBuf = entityFingers10[i];
         const meta = entityMocapMetas[i];
         let hasMocapFingers = false;
@@ -2780,8 +2877,8 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           }
         }
         if (!hasMocapFingers) {
-          const lc = ent.curPose.lFingerCurl;
-          const rc = ent.curPose.rFingerCurl;
+          const lc = ent.targetPose.lFingerCurl;
+          const rc = ent.targetPose.rFingerCurl;
           fingersBuf[0] = lc * 0.72;
           fingersBuf[1] = lc * 0.94;
           fingersBuf[2] = lc;
@@ -2794,10 +2891,8 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           fingersBuf[9] = rc * 1.08;
         }
 
-        // 记录 SO(3) 后基础姿态快照，随后依次叠加 M4a + M3a 并无漂移桥接回 ent.rig
-        copyRigPoseInPlace(scratchPreModPose, ent.curPose);
-
-        // B.2: M4a 7 大类球星招牌动作包调制（投篮/运球/上篮/扣篮/防守/庆祝/抱怨 + 10 指手势）
+        // B.1: M4a 7 大类球星招牌动作包调制在 SO(3) 惯性化之前施加于 ent.targetPose，
+        // 让所有运球变向、投篮过渡与招牌手势都自动享受临界阻尼四元数平滑与角速度限幅，根除无滤波偏航注入！
         scratchStarCtx.pack = entityStarPacks[i];
         scratchStarCtx.action = ent.action;
         scratchStarCtx.progress = ent.actionPhase;
@@ -2806,10 +2901,30 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         scratchStarCtx.weight = 1.0;
         const shouldModFingers = !hasMocapFingers || isSignatureFingerAction(ent.action);
         applyStarSignaturePoseModulation(
-          ent.curPose,
+          ent.targetPose,
           shouldModFingers ? fingersBuf : null,
           scratchStarCtx as StarPoseModulationContext
         );
+
+        // B.2: 按动作类型定制上下肢分离过渡半衰期 + SO(3) 球关节四元数惯性化与角速度限幅
+        resolveActionTransitionConfig(
+          entityPoseSearchStates[i].prevAction,
+          ent.action,
+          effScale,
+          scratchTransitionConfig
+        );
+        stepAndApplyQuaternionInertializedRig(
+          ent.rig,
+          ent.springState,
+          entityQuatSpringStates[i],
+          ent.targetPose,
+          ent.curPose,
+          scratchTransitionConfig,
+          dtSec
+        );
+
+        // 记录 SO(3) 后基础姿态快照，随后叠加内部自带弹簧滤波的 M3a 并无漂移桥接回 ent.rig
+        copyRigPoseInPlace(scratchPreModPose, ent.curPose);
 
         // B.3: M3a 接触驱动运动学（三段滚足+落地缓冲回弹 + 碰撞对抗回弹 + 体能呼吸/质心惯性滞后 + 球/篮筐注视追踪）
         const bioState = entityContactBioStates[i];
@@ -2871,12 +2986,33 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         scratchGazeParams.weight = gazeWeight;
         applyBallTrackingGaze(ent.curPose, bioState, scratchGazeParams);
 
-        // 将 M4a + M3a 调制增量精准写入 ent.rig（完整保留 7 处 SO(3) 球关节惯性化状态！）
+        // 将 M3a 调制增量精准写入 ent.rig（完整保留 7 处 SO(3) 球关节惯性化状态！）
         applyPostModulationToArticulatedRig(ent.rig, scratchPreModPose, ent.curPose);
+
+        // B.3b: 60fps 表现层平滑朝向（renderFacingYaw 指数跟随 + dribble-spin 360° 零跳变平滑叠加，定格/切回合即刻对齐！）
+        if (isAuditFrozen) {
+          entityRenderFacingYaw[i] = ent.facingYaw;
+        } else {
+          if (entityPrevWasSpin[i] === 1 && ent.action !== 'dribble-spin') {
+            // 若转身中途被抢断/合球打断，将残余旋转角折入 renderFacingYaw，保证最短弧丝滑过渡、零瞬跳！
+            entityRenderFacingYaw[i] = wrapAnglePi(
+              entityRenderFacingYaw[i] + entitySpinOverlayYaw[i]
+            );
+          }
+          const yawFollowAlpha = bioDt > 0 ? 1 - Math.exp(-18 * bioDt) : 1;
+          entityRenderFacingYaw[i] = wrapAnglePi(
+            entityRenderFacingYaw[i] +
+              wrapDeltaAngle(ent.facingYaw, entityRenderFacingYaw[i]) * yawFollowAlpha
+          );
+        }
+        const spinOverlayYaw = computeDribbleSpinOverlayYaw(ent.action, ent.actionPhase);
+        entitySpinOverlayYaw[i] = spinOverlayYaw;
+        entityPrevWasSpin[i] = ent.action === 'dribble-spin' ? 1 : 0;
+        const renderTotalYaw = entityRenderFacingYaw[i] + spinOverlayYaw;
 
         ent.root.position.set(ent.pos.x, 0, ent.pos.z);
         ent.bodyGroup.position.y = ent.jumpY;
-        ent.bodyGroup.rotation.set(0, ent.facingYaw, 0);
+        ent.bodyGroup.rotation.set(0, renderTotalYaw, 0);
 
         // B.4a: 真正接入双脚世界空间锁定 + 独立二骨腿部 IK（结合 contactMask 支撑脚锁 + 落地贴地残差校准）
         scratchFootIKParams.jumpY = ent.jumpY;
@@ -3158,7 +3294,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           hyst,
           ballMesh.position,
           scratchHoopVec,
-          ent.facingYaw,
+          entityRenderFacingYaw[ei] + entitySpinOverlayYaw[ei],
           mode,
           blend,
           isPausedFrozen ? 0 : dtSec,
@@ -3590,7 +3726,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         );
 
         slot.rig.root.position.set(ent.pos.x, ent.jumpY, ent.pos.z);
-        slot.rig.root.rotation.set(0, ent.facingYaw, 0);
+        slot.rig.root.rotation.set(0, entityRenderFacingYaw[ei] + entitySpinOverlayYaw[ei], 0);
         slot.rig.root.updateMatrixWorld(true);
 
         // 解析式 5 指篮球包络（持球 / 投篮口袋 / 鹅颈压腕 / 运球下压 / 抢板抓扣）

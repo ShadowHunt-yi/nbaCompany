@@ -40,6 +40,7 @@ import {
 import {
   applyTwoBoneArmIK,
   buildArticulatedRig,
+  computeDribbleSpinOverlayYaw,
   createSharedRigGeometries,
   createZeroPose,
   disposeSharedRigGeometries,
@@ -238,7 +239,7 @@ describe('Four-Layer MoCap + Motion Grammar + Basketball Flow Pipeline Audit', (
     expect(handPos.distanceTo(target)).toBeLessThan(0.08);
     disposeSharedRigGeometries(sharedGeos);
 
-    // P1-4：dribble-spin 360° 转身 pelvisYaw 必须完整保留（不被钳位在 1.6 rad！）
+    // P1-4：dribble-spin 360° 转身由平滑 spinOverlayYaw 零跳变驱动，pelvisYaw 保持在解剖安全域内杜绝钳位回弹！
     const spinPose = createZeroPose();
     const spinMeta = createMocapSampleMeta();
     evaluateBasketballPose(
@@ -256,7 +257,10 @@ describe('Four-Layer MoCap + Motion Grammar + Basketball Flow Pipeline Audit', (
       spinPose
     );
     expect(spinMeta.matched).toBe(true);
-    expect(Math.abs(spinPose.pelvisYaw)).toBeGreaterThan(2.4);
+    expect(Math.abs(spinPose.pelvisYaw)).toBeLessThanOrEqual(0.85);
+    expect(computeDribbleSpinOverlayYaw('dribble-spin', 0)).toBe(0);
+    expect(computeDribbleSpinOverlayYaw('dribble-spin', 0.48)).toBeGreaterThan(2.4);
+    expect(computeDribbleSpinOverlayYaw('dribble-spin', 1)).toBeCloseTo(Math.PI * 2, 6);
     expect(auditPoseAnatomyBounds(spinPose)).toEqual([]);
 
     // P1-6：NaN 输入不污染骨骼 + loop 切片跨越 (n-1) -> 0 无缝插值

@@ -2894,10 +2894,17 @@ export function applyStarSignaturePoseModulation(
     case 'dribble-in-and-out': {
       const dr = pack.dribble;
       const phase = Number.isFinite(ctx.dribblePhase) ? (ctx.dribblePhase as number) : t * Math.PI * 2;
-      const sway = Math.sin(phase);
+      // 与 proceduralAnimEngine.ts 严格同频同相（cos(phase * 0.5)），杜绝 sin(phase) 2倍频拍频扭动抽搐！
+      const sway = Math.cos(phase * 0.5);
       const pound = Math.max(0, Math.cos(phase));
       const snapDelta = dr.crossSnapMult - 1.0;
       const hesiFactor = clamp(dr.hesiHangSec / 0.30, 0, 1);
+      const isAlternatingLateral =
+        action === 'dribble-crossover' ||
+        action === 'dribble-sizeup' ||
+        action === 'dribble-between-legs' ||
+        action === 'dribble-behind-back';
+      const latSwayScale = action === 'dribble-spin' ? 0 : isAlternatingLateral ? 1.0 : 0.35;
 
       // Crouch & knee flexion bias
       pose.pelvisY -= dr.crouchBias * w;
@@ -2906,14 +2913,14 @@ export function applyStarSignaturePoseModulation(
       pose.lHipX -= dr.crouchBias * 1.3 * w;
       pose.rHipX -= dr.crouchBias * 1.3 * w;
 
-      // Crossover snap & shoulder dip
-      pose.pelvisX += sway * snapDelta * 0.068 * w;
-      pose.chestYaw += sway * snapDelta * 0.42 * w;
-      pose.spineRoll -= sway * dr.shoulderDipBias * 0.85 * w;
-      pose.chestRoll -= sway * dr.shoulderDipBias * w;
-      pose.rClavicleZ -= dr.shoulderDipBias * 0.44 * pound * w;
-      pose.rShoulderZ += snapDelta * 0.26 * w;
-      pose.rWristX += snapDelta * 0.24 * pound * w;
+      // Crossover snap & shoulder dip（平滑低频耦合，按动作类型分级抑制直线/转身侧摆）
+      pose.pelvisX += sway * snapDelta * 0.055 * latSwayScale * w;
+      pose.chestYaw += sway * snapDelta * 0.24 * latSwayScale * w;
+      pose.spineRoll -= sway * dr.shoulderDipBias * 0.62 * latSwayScale * w;
+      pose.chestRoll -= sway * dr.shoulderDipBias * 0.72 * latSwayScale * w;
+      pose.rClavicleZ -= dr.shoulderDipBias * 0.40 * pound * w;
+      pose.rShoulderZ += snapDelta * 0.24 * w;
+      pose.rWristX += snapDelta * 0.22 * pound * w;
 
       // Hesitation hang lift (sells shot fake when ball rises into pocket)
       const hesiBoost = action === 'dribble-hesi' || action === 'dribble-sizeup' ? 1.25 : 0.65;

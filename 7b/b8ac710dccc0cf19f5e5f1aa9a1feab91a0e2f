@@ -1,0 +1,16 @@
+scripts/build_hero_skinned_glb.mjs
+  h_6984196a933a03 349-350,355-360,840-842,888
+scripts/build_lod1_skinned_glb.mjs
+  h_6984196a933a03 325,328-332,735-736,781
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "7bb8ac710dccc0cf19f5e5f1aa9a1feab91a0e2f",
+  "prompts": {},
+  "humans": {
+    "h_6984196a933a03": {
+      "author": "qiyi <1724747604@qq.com>"
+    }
+  }
+}

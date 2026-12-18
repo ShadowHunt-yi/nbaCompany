@@ -21,8 +21,160 @@ import {
   THREE_ARC_RADIUS,
 } from '@/engine/courtGeometry';
 
+/** 粗糙度标量 [0, 1] 转为灰度 RGB 字符串（Three.js roughnessMap 读取线性通道 G） */
+function roughnessGray(roughness: number): string {
+  const v = Math.max(0, Math.min(255, Math.round(roughness * 255)));
+  return `rgb(${v},${v},${v})`;
+}
+
 /**
- * 程序化球馆定制木地板 PBR 粗糙度贴图（按地板纹路匹配真实高光反射：红橡木正交拼花 / 灰调人字拼花 / 六边形蜂巢 / 抛光枫木条！）
+ * 在球场比赛区 [x0, y0, w, h] 内绘制 2K24 风格抛光硬木粗糙度底纹
+ * （硬枫木清漆光泽 0.24–0.32 + 板条错缝与微木纹 ±0.05 粗糙度起伏，既能映出顶灯柔和光带，又绝不产生过曝高光点）
+ */
+function drawHardwoodRoughnessPattern(
+  ctx: CanvasRenderingContext2D,
+  x0: number,
+  y0: number,
+  w: number,
+  h: number,
+  pattern: CourtFloorPattern,
+  pxPerMeterX: number,
+  pxPerMeterZ: number,
+  roughnessBias = 0
+): void {
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(x0, y0);
+  ctx.lineTo(x0 + w, y0);
+  ctx.lineTo(x0 + w, y0 + h);
+  ctx.lineTo(x0, y0 + h);
+  ctx.closePath();
+  ctx.clip();
+
+  const clampWood = (r: number) => Math.max(0.23, Math.min(0.42, r + roughnessBias));
+
+  if (pattern === 'parquet') {
+    // 凯尔特人 TD 花园红橡木正交拼花：横竖方块交替呈现 0.25 / 0.32 差异光泽
+    const tileX = 11;
+    const tileY = Math.max(8, Math.round(11 * (pxPerMeterZ / pxPerMeterX)));
+    const rowsCount = Math.ceil(h / tileY);
+    const colsCount = Math.ceil(w / tileX);
+    for (let ty = 0; ty < rowsCount; ty++) {
+      const y = y0 + ty * tileY;
+      for (let tx = 0; tx < colsCount; tx++) {
+        const x = x0 + tx * tileX;
+        const horiz = ((tx + ty) & 1) === 0;
+        const jitter = (((tx * 13 + ty * 7) % 5) - 2) * 0.012;
+        const base = clampWood((horiz ? 0.25 : 0.31) + jitter);
+        ctx.fillStyle = roughnessGray(base);
+        ctx.fillRect(x, y, tileX, tileY);
+        // 方块内部细木条微光纹
+        ctx.fillStyle = roughnessGray(clampWood(base + 0.03));
+        const stripStep = Math.max(2, Math.floor((horiz ? tileY : tileX) / 4));
+        for (let k = stripStep; k < (horiz ? tileY : tileX); k += stripStep) {
+          if (horiz) ctx.fillRect(x, y + k, tileX, 1);
+          else ctx.fillRect(x + k, y, 1, tileY);
+        }
+        ctx.strokeStyle = roughnessGray(clampWood(0.38));
+        ctx.lineWidth = 0.7;
+        ctx.strokeRect(x + 0.35, y + 0.35, tileX - 0.7, tileY - 0.7);
+      }
+    }
+  } else if (pattern === 'herringbone') {
+    // 篮网巴克莱中心 45° 人字拼花：低饱和缎面炭灰木板斜向交替（0.29 / 0.36）
+    const colW = 10;
+    const rowH = Math.max(5, 5 * (pxPerMeterZ / pxPerMeterX));
+    const yPad = colW;
+    ctx.fillStyle = roughnessGray(clampWood(0.32));
+    ctx.fillRect(x0, y0, w, h);
+    for (let x = x0 - colW; x < x0 + w + colW; x += colW) {
+      const col = Math.floor((x - x0) / colW);
+      const goDown = (col & 1) === 0;
+      const dy = (goDown ? colW * 0.55 : -colW * 0.55) * (pxPerMeterZ / pxPerMeterX);
+      const rowSteps = Math.ceil((h + yPad * 2) / rowH);
+      for (let rIdx = 0; rIdx <= rowSteps; rIdx++) {
+        const y = y0 - yPad + rIdx * rowH;
+        const hash = ((col * 11 + rIdx * 7) % 5) - 2;
+        const rVal = clampWood((goDown ? 0.29 : 0.35) + hash * 0.015);
+        ctx.fillStyle = roughnessGray(rVal);
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x + colW, y + dy);
+        ctx.lineTo(x + colW, y + dy + rowH);
+        ctx.lineTo(x, y + rowH);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+  } else {
+    // NBA 经典抛光硬枫木长条拼接：0.24–0.32 清漆基础粗糙度 + 单条板错缝与纵向木纹 ±0.045 起伏
+    ctx.fillStyle = roughnessGray(clampWood(0.28));
+    ctx.fillRect(x0, y0, w, h);
+
+    const plankH = 4;
+    const plankRows = Math.ceil(h / plankH);
+    for (let row = 0; row < plankRows; row++) {
+      const y = y0 + row * plankH;
+      let x = x0 - ((row * 17) % 36);
+      let idx = 0;
+      while (x < x0 + w) {
+        const len = 28 + ((row * 31 + idx * 53) % 28);
+        // 确定性板条间粗糙度起伏（中心 0.28，单板 ±0.04 -> 0.24..0.32）
+        const tone = ((row * 19 + idx * 13) % 9) - 4; // -4..+4
+        const plankRough = clampWood(0.28 + tone * 0.01);
+        ctx.fillStyle = roughnessGray(plankRough);
+        ctx.fillRect(x, y, len - 0.6, plankH - 0.6);
+
+        // 板条内部纵向细腻木纹粗糙度变化（±0.015）
+        const grainRough = clampWood(plankRough + ((idx & 1) === 0 ? 0.015 : -0.012));
+        ctx.fillStyle = roughnessGray(grainRough);
+        ctx.fillRect(x + 1, y + 1.2, Math.max(1, len - 3), 1);
+
+        // 竖向端头接缝微哑光细线
+        ctx.fillStyle = roughnessGray(clampWood(0.36));
+        ctx.fillRect(x + len - 0.7, y, 0.7, plankH);
+
+        x += len;
+        idx++;
+      }
+      // 横向板条接缝
+      ctx.fillStyle = roughnessGray(clampWood(0.35));
+      ctx.fillRect(x0, y + plankH - 0.6, w, 0.6);
+    }
+
+    if (pattern === 'honeycomb') {
+      // 夏洛特黄蜂光谱中心六边形蜂巢暗刻哑光细肋
+      const r = 8;
+      const dx = r * 1.5;
+      const dy = r * Math.sqrt(3) * (pxPerMeterZ / pxPerMeterX);
+      ctx.strokeStyle = roughnessGray(clampWood(0.39));
+      ctx.lineWidth = 0.8;
+      for (let row = -1; row < h / dy + 2; row++) {
+        for (let col = -1; col < w / dx + 2; col++) {
+          const cx = x0 + col * dx;
+          const cy = y0 + row * dy + (col % 2 === 0 ? 0 : dy / 2);
+          ctx.beginPath();
+          for (let s = 0; s < 6; s++) {
+            const a = (Math.PI / 3) * s;
+            const px = cx + Math.cos(a) * r;
+            const py = cy + Math.sin(a) * r * (pxPerMeterZ / pxPerMeterX);
+            if (s === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          }
+          ctx.closePath();
+          ctx.stroke();
+        }
+      }
+    }
+  }
+  ctx.restore();
+}
+
+/**
+ * 程序化 2K24 广播级球场 PBR 粗糙度贴图（512×256 POT，1:1 UV 与 createCourtCanvasTexture 像素级严格对齐！）
+ * - 抛光硬枫木比赛区：清漆光泽 roughness ≈ 0.24–0.32（含板条错缝 ±0.05 微起伏，映出柔和顶灯光带）
+ * - 三秒区油漆 / 边围 Apron / 中圈队徽涂装：缎面哑光漆 roughness ≈ 0.54–0.64（与裸枫木形成鲜明材质反差！）
+ * - 球场标线（边线/中线/三分线/罚球圈/合理冲撞区）：半光泽标线漆 roughness ≈ 0.42
  */
 export function createCourtRoughnessTexture(
   pattern: CourtFloorPattern = 'two-tone-maple'
@@ -31,88 +183,217 @@ export function createCourtRoughnessTexture(
   canvas.width = 512;
   canvas.height = 256;
   const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#5c5c5c';
-  ctx.fillRect(0, 0, 512, 256);
 
-  if (pattern === 'parquet') {
-    // 凯尔特人 TD 花园经典正交拼花高光反射（横竖木纹交替反射不同光泽度！）
-    const tile = 32;
-    for (let y = 0; y < 256; y += tile) {
-      for (let x = 0; x < 512; x += tile) {
-        const horiz = ((x / tile + y / tile) & 1) === 0;
-        const base = horiz ? 72 : 108;
-        ctx.fillStyle = `rgb(${base},${base},${base})`;
-        ctx.fillRect(x, y, tile, tile);
-        ctx.fillStyle = `rgb(${base + 24},${base + 24},${base + 24})`;
-        for (let k = 0; k < tile; k += 6) {
-          if (horiz) ctx.fillRect(x, y + k, tile, 1);
-          else ctx.fillRect(x + k, y, 1, tile);
-        }
-        ctx.strokeStyle = '#9a9a9a';
-        ctx.lineWidth = 1;
-        ctx.strokeRect(x + 0.5, y + 0.5, tile - 1, tile - 1);
-      }
-    }
-  } else if (pattern === 'herringbone') {
-    // 篮网巴克莱中心 45° 人字拼花粗糙度（雾面炭灰木板斜向交替！）
-    const step = 24;
-    for (let y = -256; y < 512; y += step) {
-      for (let x = -256; x < 768; x += step) {
-        const odd = ((Math.floor(x / step) + Math.floor(y / step)) & 1) === 0;
-        ctx.fillStyle = odd ? '#666666' : '#8e8e8e';
-        ctx.beginPath();
-        ctx.moveTo(x, y);
-        ctx.lineTo(x + step, y + (odd ? step : -step) * 0.5);
-        ctx.lineTo(x + step, y + (odd ? step : -step) * 0.5 + step * 0.5);
-        ctx.lineTo(x, y + step * 0.5);
-        ctx.closePath();
-        ctx.fill();
-      }
-    }
-  } else if (pattern === 'honeycomb') {
-    // 黄蜂光谱中心六边形蜂巢微浮雕光泽图
-    const r = 20;
-    const dx = r * 1.5;
-    const dy = r * Math.sqrt(3);
-    ctx.strokeStyle = '#a0a0a0';
-    ctx.lineWidth = 2;
-    for (let row = -1; row < 12; row++) {
-      for (let col = -1; col < 20; col++) {
-        const cx = col * dx;
-        const cy = row * dy + (col % 2 === 0 ? 0 : dy / 2);
-        const shade = ((row * 7 + col * 11) & 1) === 0 ? 74 : 96;
-        ctx.fillStyle = `rgb(${shade},${shade},${shade})`;
-        ctx.beginPath();
-        for (let s = 0; s < 6; s++) {
-          const a = (Math.PI / 3) * s;
-          const px = cx + Math.cos(a) * r;
-          const py = cy + Math.sin(a) * r;
-          if (s === 0) ctx.moveTo(px, py);
-          else ctx.lineTo(px, py);
-        }
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-      }
-    }
-  } else {
-    const plankH = 8;
-    for (let y = 0; y < 256; y += plankH) {
-      const row = Math.floor(y / plankH);
-      for (let x = (row % 3) * 28; x < 512; x += 84) {
-        const shade = 70 + ((row * 17 + x * 3) % 36);
-        ctx.fillStyle = `rgb(${shade},${shade},${shade})`;
-        ctx.fillRect(x, y, 82, plankH - 1);
-      }
-      ctx.fillStyle = '#929292';
-      ctx.fillRect(0, y + plankH - 1, 512, 1);
+  // 与 createCourtCanvasTexture 完全一致的世界坐标 -> 画布像素投影，确保 UV 1:1 像素级重合！
+  const planeW = COURT_LENGTH + 2.6;
+  const planeH = COURT_WIDTH + 2.2;
+  const pxPerMeterX = canvas.width / planeW;
+  const pxPerMeterZ = canvas.height / planeH;
+  const wxToPx = (wx: number) => ((wx + planeW / 2) / planeW) * canvas.width;
+  const wzToPy = (wz: number) => ((wz + planeH / 2) / planeH) * canvas.height;
+  const scaleX = canvas.width / 2048;
+  const yScale = canvas.height / 1088;
+
+  const leftEdge = wxToPx(-HALF_LENGTH);
+  const rightEdge = wxToPx(HALF_LENGTH);
+  const topEdge = wzToPy(-HALF_WIDTH);
+  const botEdge = wzToPy(HALF_WIDTH);
+  const cw = rightEdge - leftEdge;
+  const ch = botEdge - topEdge;
+  const midX = wxToPx(0);
+  const midY = wzToPy(0);
+
+  // 1. 球场外沿 Apron 涂装区：缎面哑光油漆（roughness ≈ 0.60，含细腻刷漆微纹理 0.58–0.62）
+  ctx.fillStyle = roughnessGray(0.6);
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  for (let y = 0; y < canvas.height; y += 6) {
+    const band = ((y / 6) & 1) === 0 ? 0.585 : 0.615;
+    ctx.fillStyle = roughnessGray(band);
+    ctx.fillRect(0, y, canvas.width, 3);
+  }
+
+  // 2. 比赛区抛光硬枫木地板（外场三分线外清漆高光 roughness ≈ 0.24–0.32）
+  drawHardwoodRoughnessPattern(ctx, leftEdge, topEdge, cw, ch, pattern, pxPerMeterX, pxPerMeterZ, 0);
+
+  // 3. 三分线内区双色染色枫木微调（+0.02 柔和层次，仍保持显著低于哑光油漆的清漆光泽！）
+  if (pattern === 'two-tone-maple' || pattern === 'honeycomb') {
+    for (const isRight of [false, true]) {
+      ctx.save();
+      buildThreeArcClipPath(ctx, isRight, wxToPx, wzToPy, pxPerMeterX, pxPerMeterZ);
+      ctx.clip();
+      drawHardwoodRoughnessPattern(
+        ctx,
+        leftEdge,
+        topEdge,
+        cw,
+        ch,
+        pattern,
+        pxPerMeterX,
+        pxPerMeterZ,
+        0.02
+      );
+      ctx.restore();
     }
   }
 
+  // 4. 球场外边线与中线：半光泽标线漆（roughness = 0.42），先于中圈队徽绘制，与真实 NBA 球场及 createCourtCanvasTexture 层级严格一致！
+  ctx.strokeStyle = roughnessGray(0.42);
+  ctx.lineWidth = 1.8;
+  ctx.strokeRect(leftEdge, topEdge, cw, ch);
+
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(midX, topEdge);
+  ctx.lineTo(midX, botEdge);
+  ctx.stroke();
+
+  // 5. 中圈底漆、队徽贴花（缎面哑光 roughness ≈ 0.54–0.58，覆盖中线）与中圈环（半光泽 0.42）
+  ctx.beginPath();
+  ctx.ellipse(midX, midY, 1.83 * pxPerMeterX, 1.83 * pxPerMeterZ, 0, 0, Math.PI * 2);
+  ctx.fillStyle = roughnessGray(0.54);
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.ellipse(midX, midY, 118 * scaleX, 118 * yScale, 0, 0, Math.PI * 2);
+  ctx.fillStyle = roughnessGray(0.58);
+  ctx.fill();
+
+  ctx.strokeStyle = roughnessGray(0.42);
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.ellipse(midX, midY, 1.83 * pxPerMeterX, 1.83 * pxPerMeterZ, 0, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // 6. 左右半场三秒区油漆涂装：饱满缎面哑光漆（roughness ≈ 0.58，透出极淡板条木纹起伏 0.56–0.61）
+  const drawHalfCourtPaintAndLines = (isRight: boolean) => {
+    const sign = isRight ? 1 : -1;
+    const basePx = wxToPx(sign * HALF_LENGTH);
+    const ftPx = wxToPx(sign * FT_LINE_X);
+    const hoopPx = wxToPx(sign * HOOP_X);
+    const paintTop = wzToPy(-PAINT_HALF_WIDTH);
+    const paintBot = wzToPy(PAINT_HALF_WIDTH);
+    const paintLeft = Math.min(basePx, ftPx);
+    const paintW = Math.abs(basePx - ftPx);
+    const paintH = paintBot - paintTop;
+
+    // 哑光油漆底色（0.58）
+    ctx.fillStyle = roughnessGray(0.58);
+    ctx.fillRect(paintLeft, paintTop, paintW, paintH);
+
+    // 漆面下极轻微枫木板条压痕（0.56–0.60），保留真实 NBA 油漆木地板触感
+    const lanePlankH = 4;
+    for (let py = paintTop; py < paintBot; py += lanePlankH) {
+      const rowIdx = Math.floor((py - paintTop) / lanePlankH);
+      const subtle = 0.58 + (((rowIdx * 7) % 3) - 1) * 0.015;
+      ctx.fillStyle = roughnessGray(subtle);
+      ctx.fillRect(paintLeft, py, paintW, Math.min(lanePlankH - 0.5, paintBot - py));
+    }
+
+    // 标线半光泽漆（roughness = 0.42）
+    const lineGray = roughnessGray(0.42);
+    ctx.strokeStyle = lineGray;
+    ctx.fillStyle = lineGray;
+
+    // 三秒区边框线
+    ctx.lineWidth = 1.6;
+    ctx.strokeRect(paintLeft, paintTop, paintW, paintH);
+
+    // 罚球站位刻度块
+    const hashH = Math.max(2, 12 * yScale);
+    for (const frac of [0.32, 0.46, 0.62, 0.78]) {
+      const hx = basePx - sign * paintW * frac;
+      ctx.fillRect(hx - 1, paintTop - hashH, 2, hashH);
+      ctx.fillRect(hx - 1, paintBot, 2, hashH);
+    }
+
+    // 罚球圈外半圆实线 + 内半圆虚线
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.ellipse(
+      ftPx,
+      midY,
+      FT_CIRCLE_RADIUS * pxPerMeterX,
+      FT_CIRCLE_RADIUS * pxPerMeterZ,
+      0,
+      isRight ? Math.PI * 0.5 : -Math.PI * 0.5,
+      isRight ? Math.PI * 1.5 : Math.PI * 0.5
+    );
+    ctx.stroke();
+
+    ctx.save();
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.ellipse(
+      ftPx,
+      midY,
+      FT_CIRCLE_RADIUS * pxPerMeterX,
+      FT_CIRCLE_RADIUS * pxPerMeterZ,
+      0,
+      isRight ? -Math.PI * 0.5 : Math.PI * 0.5,
+      isRight ? Math.PI * 0.5 : Math.PI * 1.5
+    );
+    ctx.stroke();
+    ctx.restore();
+
+    // 合理冲撞区弧线
+    ctx.beginPath();
+    ctx.ellipse(
+      hoopPx,
+      midY,
+      RESTRICTED_AREA_RADIUS * pxPerMeterX,
+      RESTRICTED_AREA_RADIUS * pxPerMeterZ,
+      0,
+      isRight ? Math.PI * 0.5 : -Math.PI * 0.5,
+      isRight ? Math.PI * 1.5 : Math.PI * 0.5
+    );
+    ctx.stroke();
+
+    // 精确 NBA 三分线（底角直线 + 7.24m 圆弧）
+    const cornerTopPy = wzToPy(-CORNER_THREE_Z);
+    const cornerBotPy = wzToPy(CORNER_THREE_Z);
+    const cornerBreakPx = wxToPx(sign * CORNER_BREAK_X);
+    const arcHalfAngle = Math.asin(Math.min(0.999, CORNER_THREE_Z / THREE_ARC_RADIUS));
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(basePx, cornerTopPy);
+    ctx.lineTo(cornerBreakPx, cornerTopPy);
+    if (!isRight) {
+      ctx.ellipse(
+        hoopPx,
+        midY,
+        THREE_ARC_RADIUS * pxPerMeterX,
+        THREE_ARC_RADIUS * pxPerMeterZ,
+        0,
+        -arcHalfAngle,
+        arcHalfAngle,
+        false
+      );
+    } else {
+      ctx.ellipse(
+        hoopPx,
+        midY,
+        THREE_ARC_RADIUS * pxPerMeterX,
+        THREE_ARC_RADIUS * pxPerMeterZ,
+        0,
+        Math.PI + arcHalfAngle,
+        Math.PI - arcHalfAngle,
+        true
+      );
+    }
+    ctx.lineTo(basePx, cornerBotPy);
+    ctx.stroke();
+  };
+
+  drawHalfCourtPaintAndLines(false);
+  drawHalfCourtPaintAndLines(true);
+
   const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(3, 2);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.repeat.set(1, 1);
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
   return tex;
 }
 

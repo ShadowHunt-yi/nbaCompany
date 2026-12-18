@@ -17,6 +17,7 @@ import { FORE_ARM_LEN, THIGH_LEN, UPPER_ARM_LEN } from './proceduralAnimEngine';
 const ASSET_BASE = (import.meta.env?.BASE_URL ?? '/').replace(/\/?$/, '/');
 
 export const HERO_ATHLETE_GLB_URL = `${ASSET_BASE}assets/models/hero-athlete.glb`;
+export const LOD1_ATHLETE_GLB_URL = `${ASSET_BASE}assets/models/court-athlete-lod1.glb`;
 
 export const HERO_PELVIS_Y = 0.74;
 export const HERO_SPINE_Y = 0.08;
@@ -76,6 +77,35 @@ export const HERO_BONE_NAMES = [
 ] as const;
 
 export type HeroBoneName = (typeof HERO_BONE_NAMES)[number];
+
+/** 23-bone body skeleton shared by both Hero LOD0 and lightweight Court LOD1 rigs (no finger bones). */
+export const LOD1_BONE_NAMES = [
+  'Pelvis',
+  'Spine',
+  'Chest',
+  'Neck',
+  'Head',
+  'L_Clavicle',
+  'L_Shoulder',
+  'L_Elbow',
+  'L_Forearm',
+  'L_Wrist',
+  'R_Clavicle',
+  'R_Shoulder',
+  'R_Elbow',
+  'R_Forearm',
+  'R_Wrist',
+  'L_Hip',
+  'L_Knee',
+  'L_Ankle',
+  'L_Toe',
+  'R_Hip',
+  'R_Knee',
+  'R_Ankle',
+  'R_Toe',
+] as const;
+
+export type Lod1BoneName = (typeof LOD1_BONE_NAMES)[number];
 
 export const HERO_MESH_NAMES = [
   'HeroBodySkin',
@@ -152,6 +182,8 @@ export interface HeroSkinnedRig {
   root: THREE.Group;
   skeleton: THREE.Skeleton;
   bones: Record<HeroBoneName, THREE.Bone>;
+  /** True for lightweight 23-bone Court LOD1 rigs (omits 20 finger bones; finger helpers no-op cleanly). */
+  isLod1?: boolean;
   bodySkinMesh: THREE.SkinnedMesh;
   jerseyMesh: THREE.SkinnedMesh;
   shortsMesh: THREE.SkinnedMesh;
@@ -175,8 +207,9 @@ export interface HeroSkinnedRig {
   dispose(): void;
 }
 
-// Singleton asset cache (fail-soft)
+// Singleton asset caches (fail-soft)
 let cachedHeroAssetPromise: Promise<THREE.Group | null> | null = null;
+let cachedLod1AssetPromise: Promise<THREE.Group | null> | null = null;
 let cachedFallbackTemplate: THREE.Group | null = null;
 
 // Cached pure-JS procedural DataTextures for HeroShoes (white sole + contrast upper + white NBA crew sock),
@@ -1077,6 +1110,42 @@ export function preloadHeroAthleteAsset(): Promise<THREE.Group | null> {
 }
 
 /**
+ * Parse a binary LOD1 `.glb` ArrayBuffer into a Court LOD1 athlete template `THREE.Group`.
+ * Marks all mesh geometries as shared immutable buffers for multi-player cloning.
+ */
+export async function parseLod1AthleteGlbBuffer(buffer: ArrayBuffer): Promise<THREE.Group> {
+  const loader = new GLTFLoader();
+  const gltf = await loader.parseAsync(buffer, '');
+  return markTemplateSharedGeometries(gltf.scene);
+}
+
+/**
+ * Cached singleton preloader for `public/assets/models/court-athlete-lod1.glb`
+ * (fail-soft: returns `null` on network/parse error or SSR).
+ */
+export function preloadLod1AthleteAsset(): Promise<THREE.Group | null> {
+  if (cachedLod1AssetPromise) return cachedLod1AssetPromise;
+  if (typeof window === 'undefined' || typeof fetch === 'undefined') {
+    return Promise.resolve(null);
+  }
+  const loader = new GLTFLoader();
+  cachedLod1AssetPromise = new Promise<THREE.Group | null>((resolve) => {
+    loader.load(
+      LOD1_ATHLETE_GLB_URL,
+      (gltf) => {
+        resolve(markTemplateSharedGeometries(gltf.scene));
+      },
+      undefined,
+      () => {
+        cachedLod1AssetPromise = null;
+        resolve(null);
+      }
+    );
+  });
+  return cachedLod1AssetPromise;
+}
+
+/**
  * Build a lightweight shared procedural Hero template synchronously (43 bones + 5 SkinnedMeshes)
  * so unit tests and pre-GLB startup always have a valid continuous skinned fallback.
  */
@@ -1220,20 +1289,17 @@ function createLightweightProceduralHeroTemplate(): THREE.Group {
   return cachedFallbackTemplate;
 }
 
-/**
- * Instantiate an independent `HeroSkinnedRig` from a loaded/cached template using `SkeletonUtils.clone`
- * so each Hero player has its own bones/skeleton/materials while sharing immutable geometry buffers.
- */
-export function createHeroSkinnedRigFromAsset(
+function instantiateSkinnedRigFromAsset(
   template: THREE.Group,
-  opts: HeroRigCreateOpts = {}
+  opts: HeroRigCreateOpts,
+  isLod1: boolean
 ): HeroSkinnedRig {
   const cloned = SkeletonUtils.clone(template);
   const root = new THREE.Group();
-  root.name = 'HeroSkinnedRigRoot';
+  root.name = isLod1 ? 'CourtLod1SkinnedRigRoot' : 'HeroSkinnedRigRoot';
   root.add(cloned);
 
-  // Collect all 43 bones by name and all 5 SkinnedMeshes
+  // Collect bones by name (43 for Hero LOD0, 23 body bones for Court LOD1) and all 5 SkinnedMeshes
   const boneMap = {} as Partial<Record<HeroBoneName, THREE.Bone>>;
   const meshMap = new Map<string, THREE.SkinnedMesh>();
   let existingHeadMount: THREE.Group | null = null;
@@ -1252,9 +1318,12 @@ export function createHeroSkinnedRigFromAsset(
     }
   });
 
-  for (const boneName of HERO_BONE_NAMES) {
-    if (!boneMap[boneName]) {
-      throw new Error(`HeroSkinnedRig template missing required bone '${boneName}'`);
+  const requiredBones: readonly string[] = isLod1 ? LOD1_BONE_NAMES : HERO_BONE_NAMES;
+  for (const boneName of requiredBones) {
+    if (!boneMap[boneName as HeroBoneName]) {
+      throw new Error(
+        `${isLod1 ? 'Lod1SkinnedRig' : 'HeroSkinnedRig'} template missing required bone '${boneName}'`
+      );
     }
   }
   const bones = boneMap as Record<HeroBoneName, THREE.Bone>;
@@ -1267,7 +1336,7 @@ export function createHeroSkinnedRigFromAsset(
 
   if (!bodySkinMesh || !jerseyMesh || !shortsMesh || !headMesh || !shoesMesh) {
     throw new Error(
-      `HeroSkinnedRig template missing required SkinnedMesh parts (found: ${Array.from(meshMap.keys()).join(', ')})`
+      `${isLod1 ? 'Lod1SkinnedRig' : 'HeroSkinnedRig'} template missing required SkinnedMesh parts (found: ${Array.from(meshMap.keys()).join(', ')})`
     );
   }
 
@@ -1378,6 +1447,7 @@ export function createHeroSkinnedRigFromAsset(
     root,
     skeleton: bodySkinMesh.skeleton,
     bones,
+    isLod1,
     bodySkinMesh,
     jerseyMesh,
     shortsMesh,
@@ -1425,6 +1495,30 @@ export function createHeroSkinnedRigFromAsset(
 
   setHeroShadowCasting(hero, opts.castShadow ?? true);
   return hero;
+}
+
+/**
+ * Instantiate an independent 43-bone `HeroSkinnedRig` (LOD0) from a loaded/cached template using
+ * `SkeletonUtils.clone` so each Hero player has its own bones/skeleton/materials while sharing
+ * immutable geometry buffers.
+ */
+export function createHeroSkinnedRigFromAsset(
+  template: THREE.Group,
+  opts: HeroRigCreateOpts = {}
+): HeroSkinnedRig {
+  return instantiateSkinnedRigFromAsset(template, opts, false);
+}
+
+/**
+ * Instantiate an independent lightweight 23-bone Court LOD1 `HeroSkinnedRig` from a loaded/cached
+ * `court-athlete-lod1.glb` template using `SkeletonUtils.clone` so all 10 on-court players share
+ * one immutable geometry set (5 draw calls/player) while maintaining independent skeletons & materials.
+ */
+export function createLod1SkinnedRigFromAsset(
+  template: THREE.Group,
+  opts: HeroRigCreateOpts = {}
+): HeroSkinnedRig {
+  return instantiateSkinnedRigFromAsset(template, opts, true);
 }
 
 /**
@@ -1569,8 +1663,37 @@ export function applyHeroAthleteBuild(
   hero.bones.R_Wrist.position.y = -l2;
 }
 
+function hasHandFingerBones(bones: Record<HeroBoneName, THREE.Bone>, isLeft: boolean): boolean {
+  if (isLeft) {
+    return Boolean(
+      bones.L_Thumb1 &&
+        bones.L_Thumb2 &&
+        bones.L_Index1 &&
+        bones.L_Index2 &&
+        bones.L_Middle1 &&
+        bones.L_Middle2 &&
+        bones.L_Ring1 &&
+        bones.L_Ring2 &&
+        bones.L_Pinky1 &&
+        bones.L_Pinky2
+    );
+  }
+  return Boolean(
+    bones.R_Thumb1 &&
+      bones.R_Thumb2 &&
+      bones.R_Index1 &&
+      bones.R_Index2 &&
+      bones.R_Middle1 &&
+      bones.R_Middle2 &&
+      bones.R_Ring1 &&
+      bones.R_Ring2 &&
+      bones.R_Pinky1 &&
+      bones.R_Pinky2
+  );
+}
+
 /**
- * Helper to apply 5 finger curl values to one hand (zero allocations).
+ * Helper to apply 5 finger curl values to one hand (zero allocations; safe no-op on 23-bone LOD1 rigs).
  */
 function applyHandFingerCurls(
   bones: Record<HeroBoneName, THREE.Bone>,
@@ -1581,6 +1704,7 @@ function applyHandFingerCurls(
   ringCurl: number,
   pinkyCurl: number
 ): void {
+  if (!hasHandFingerBones(bones, isLeft)) return;
   // medialSign: +1 on Left (+X toward body), -1 on Right (-X toward body)
   const m = isLeft ? 1 : -1;
 
@@ -1670,31 +1794,33 @@ export function applyPoseToHeroRig(
   b.R_Forearm.rotation.set(0, pose.rForearmY, 0);
   b.R_Wrist.rotation.set(pose.rWristX, 0, pose.rWristZ);
 
-  // 10 independent fingers (or natural cascade from RigPose lFingerCurl/rFingerCurl)
-  if (fingers10 && fingers10.length >= 10) {
-    applyHandFingerCurls(
-      b,
-      true,
-      fingers10[0],
-      fingers10[1],
-      fingers10[2],
-      fingers10[3],
-      fingers10[4]
-    );
-    applyHandFingerCurls(
-      b,
-      false,
-      fingers10[5],
-      fingers10[6],
-      fingers10[7],
-      fingers10[8],
-      fingers10[9]
-    );
-  } else {
-    const lc = pose.lFingerCurl;
-    const rc = pose.rFingerCurl;
-    applyHandFingerCurls(b, true, lc * 0.72, lc * 0.94, lc, lc * 1.04, lc * 1.08);
-    applyHandFingerCurls(b, false, rc * 0.72, rc * 0.94, rc, rc * 1.04, rc * 1.08);
+  // 10 independent fingers (skipped cleanly on lightweight 23-bone LOD1 rigs)
+  if (!hero.isLod1) {
+    if (fingers10 && fingers10.length >= 10) {
+      applyHandFingerCurls(
+        b,
+        true,
+        fingers10[0],
+        fingers10[1],
+        fingers10[2],
+        fingers10[3],
+        fingers10[4]
+      );
+      applyHandFingerCurls(
+        b,
+        false,
+        fingers10[5],
+        fingers10[6],
+        fingers10[7],
+        fingers10[8],
+        fingers10[9]
+      );
+    } else {
+      const lc = pose.lFingerCurl;
+      const rc = pose.rFingerCurl;
+      applyHandFingerCurls(b, true, lc * 0.72, lc * 0.94, lc, lc * 1.04, lc * 1.08);
+      applyHandFingerCurls(b, false, rc * 0.72, rc * 0.94, rc, rc * 1.04, rc * 1.08);
+    }
   }
 
   // Left leg (Hip -> Knee >= 0 -> Ankle -> Toe)
@@ -1724,10 +1850,12 @@ export function applyFiveFingerBallWrap(
   hero: HeroSkinnedRig,
   opts: FiveFingerBallWrapOpts
 ): void {
+  if (hero.isLod1) return;
   const isLeft = opts.hand === 'left';
+  const b = hero.bones;
+  if (!hasHandFingerBones(b, isLeft)) return;
   // medialSign: +1 on Left (+X toward body), -1 on Right (-X toward body)
   const m = isLeft ? 1 : -1;
-  const b = hero.bones;
   const wrist = isLeft ? b.L_Wrist : b.R_Wrist;
 
   // Transform ball center into Wrist local space (zero heap alloc)

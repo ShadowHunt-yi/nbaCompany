@@ -1,0 +1,16 @@
+src/features/simcast/SimCastCourt3D.tsx
+  h_6984196a933a03 86-87,93,96-116,353-573,949-1025,1251-1252,1262,1979-1988,2009,2040-2064,2109-2112,2395,2434,2512,2514-2515,2528-2529,2536,2541,2557-2562,2584,2595-2635,2662,2744,2761-2876,2881,2885,2887-2888,3576,3578-3590,3809-3813
+src/features/simcast/__tests__/m3m4Integration.test.ts
+  h_6984196a933a03 1-1004
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "e2e675102d58bd7ef25fb2525069aef5910acf89",
+  "prompts": {},
+  "humans": {
+    "h_6984196a933a03": {
+      "author": "qiyi <1724747604@qq.com>"
+    }
+  }
+}

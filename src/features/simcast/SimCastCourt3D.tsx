@@ -69,7 +69,6 @@ import {
 } from './pbrPlayerTextures';
 import {
   CONTACT_BIT,
-  SHARED_MOCAP_FINGER_BUF,
   SHARED_MOTION_MATCH_RESULT,
   createMocapSampleMeta,
   getMocapClip,
@@ -84,13 +83,37 @@ import {
 import {
   applyFiveFingerBallWrap,
   applyHeroAthleteBuild,
+  applyHeroClothInertia,
+  applyHeroExpression,
   applyHeroTeamUniform,
   createHeroSkinnedRigFromAsset,
   preloadHeroAthleteAsset,
   setHeroShadowCasting,
   type FiveFingerBallWrapOpts,
+  type HeroExpressionMood,
   type HeroSkinnedRig,
 } from './heroSkinnedRig';
+import { POSE_KEYS, type RigPose } from './rigPoseTypes';
+import {
+  applyBallTrackingGaze,
+  applyCollisionRecoilToPose,
+  applyFootRollAndLandingRebound,
+  applySecondaryBioMotion,
+  createEntityContactBioState,
+  resetEntityContactBioState,
+  solveCourtCollisionProxies,
+  type BallTrackingGazeParams,
+  type CollisionPlayerSample,
+  type EntityContactBioState,
+  type FootRollAndLandingParams,
+  type SecondaryBioMotionParams,
+} from './contactDrivenKinematics';
+import {
+  applyStarSignaturePoseModulation,
+  resolveStarSignaturePack,
+  type StarPoseModulationContext,
+  type StarSignaturePack,
+} from './starSignaturePacks';
 import {
   HeroLodManager,
   MAX_HERO_LOD_SLOTS,
@@ -327,6 +350,227 @@ export interface ActiveSculptedHairSlot {
 }
 
 const SCRATCH_HAIR_SCALE = new THREE.Vector3();
+const SCRATCH_MOD_EULER_PRE = new THREE.Euler(0, 0, 0, 'XYZ');
+const SCRATCH_MOD_EULER_POST = new THREE.Euler(0, 0, 0, 'XYZ');
+const SCRATCH_MOD_QUAT_PRE = new THREE.Quaternion();
+const SCRATCH_MOD_QUAT_POST = new THREE.Quaternion();
+const SCRATCH_MOD_QUAT_DELTA = new THREE.Quaternion();
+
+interface MutableCollisionPlayerSample {
+  x: number;
+  y: number;
+  z: number;
+  facingYaw: number;
+  teamSide: 'home' | 'away';
+  heightScale: number;
+  torsoWidth: number;
+  weightKg?: number;
+  strengthRating?: number;
+  action?: BasketballAction;
+  bioState: EntityContactBioState;
+}
+
+interface MutableStarPoseModulationContext {
+  pack: StarSignaturePack;
+  action: BasketballAction;
+  progress: number;
+  timeSec: number;
+  dribblePhase: number;
+  weight: number;
+}
+
+/**
+ * Derive M4b Hero facial expression mood cleanly from active basketball action (zero-GC).
+ */
+export function deriveHeroExpressionMood(action: BasketballAction): HeroExpressionMood {
+  if (action === 'celebrate') return 'celebrate';
+  if (action === 'foul-call' || action === 'stumble') return 'frustrated';
+  if (
+    action.startsWith('dunk-') ||
+    action.startsWith('block-') ||
+    action === 'rim-contact-finish' ||
+    action.startsWith('contact-bump-') ||
+    action === 'contact-screen-hit' ||
+    action === 'post-backdown' ||
+    action === 'post-defend' ||
+    action === 'rebound-boxout' ||
+    action === 'rebound-snatch'
+  ) {
+    return 'intense';
+  }
+  if (
+    action.startsWith('shoot-') ||
+    action.startsWith('dribble-') ||
+    action === 'defense-slide' ||
+    action.startsWith('layup-')
+  ) {
+    return 'focus';
+  }
+  return 'neutral';
+}
+
+/**
+ * Reset M4b cloth inertia spring state cleanly on possession cuts, timeline seeks, or Hero slot swaps.
+ */
+export function resetHeroClothInertiaState(hero: HeroSkinnedRig): void {
+  const st = hero.clothInertia;
+  st.swayX = 0;
+  st.swayZ = 0;
+  st.hemLiftY = 0;
+  st.velX = 0;
+  st.velZ = 0;
+  st.velY = 0;
+  st.appliedSwayX = 0;
+  st.appliedSwayZ = 0;
+  st.appliedHemLiftY = 0;
+}
+
+function isSignatureFingerAction(action: BasketballAction): boolean {
+  return (
+    action.startsWith('shoot-') ||
+    action.startsWith('dribble-') ||
+    action.startsWith('layup-') ||
+    action.startsWith('dunk-') ||
+    action.startsWith('block-') ||
+    action === 'rim-contact-finish' ||
+    action === 'defense-slide' ||
+    action === 'post-defend' ||
+    action === 'rebound-boxout' ||
+    action === 'celebrate' ||
+    action === 'foul-call' ||
+    action === 'stumble'
+  );
+}
+
+function copyRigPoseInPlace(dst: RigPose, src: RigPose): void {
+  for (let i = 0; i < POSE_KEYS.length; i++) {
+    const k = POSE_KEYS[i];
+    dst[k] = src[k];
+  }
+}
+
+function applyBallJointDelta(
+  pivot: THREE.Object3D,
+  preX: number,
+  preY: number,
+  preZ: number,
+  postX: number,
+  postY: number,
+  postZ: number
+): void {
+  if (Math.abs(postX - preX) + Math.abs(postY - preY) + Math.abs(postZ - preZ) <= 1e-6) {
+    return;
+  }
+  SCRATCH_MOD_EULER_PRE.set(preX, preY, preZ, 'XYZ');
+  SCRATCH_MOD_EULER_POST.set(postX, postY, postZ, 'XYZ');
+  SCRATCH_MOD_QUAT_PRE.setFromEuler(SCRATCH_MOD_EULER_PRE);
+  SCRATCH_MOD_QUAT_POST.setFromEuler(SCRATCH_MOD_EULER_POST);
+  // qDelta = qPre^-1 * qPost -> exact qPost when pivot.quaternion === qPre, preserving SO(3) inertialization
+  SCRATCH_MOD_QUAT_DELTA.copy(SCRATCH_MOD_QUAT_PRE).invert().multiply(SCRATCH_MOD_QUAT_POST);
+  pivot.quaternion.multiply(SCRATCH_MOD_QUAT_DELTA).normalize();
+}
+
+/**
+ * Propagate post-SO(3) M4a + M3a pose modulations onto `ArticulatedRig` with zero per-frame GC:
+ * - Writes all scalar/hinge channels directly from `postPose`
+ * - Composes exact quaternion deltas (`qPre^-1 * qPost`) onto the 7 SO(3) ball joints so
+ *   M1 SO(3) inertialization is preserved without drift while M4a/M3a offsets apply accurately.
+ */
+export function applyPostModulationToArticulatedRig(
+  rig: ArticulatedRig,
+  prePose: RigPose,
+  postPose: RigPose
+): void {
+  rig.pelvisPivot.position.x = postPose.pelvisX;
+  rig.pelvisPivot.position.y = 0.74 + postPose.pelvisY;
+  applyBallJointDelta(
+    rig.pelvisPivot,
+    prePose.pelvisPitch,
+    prePose.pelvisYaw,
+    prePose.pelvisRoll,
+    postPose.pelvisPitch,
+    postPose.pelvisYaw,
+    postPose.pelvisRoll
+  );
+  applyBallJointDelta(
+    rig.spinePivot,
+    prePose.spinePitch * 0.55,
+    prePose.spineYaw * 0.45,
+    prePose.spineRoll * 0.5,
+    postPose.spinePitch * 0.55,
+    postPose.spineYaw * 0.45,
+    postPose.spineRoll * 0.5
+  );
+  applyBallJointDelta(
+    rig.chestPivot,
+    prePose.spinePitch * 0.45 + prePose.chestPitch,
+    prePose.spineYaw * 0.55 + prePose.chestYaw,
+    prePose.spineRoll * 0.5 + prePose.chestRoll,
+    postPose.spinePitch * 0.45 + postPose.chestPitch,
+    postPose.spineYaw * 0.55 + postPose.chestYaw,
+    postPose.spineRoll * 0.5 + postPose.chestRoll
+  );
+
+  rig.neckPivot.rotation.set(0, postPose.neckYaw, 0);
+  rig.headPivot.rotation.set(postPose.headPitch, postPose.headYaw, 0);
+
+  rig.leftClaviclePivot.rotation.set(0, 0, postPose.lClavicleZ);
+  rig.rightClaviclePivot.rotation.set(0, 0, postPose.rClavicleZ);
+
+  applyBallJointDelta(
+    rig.leftShoulderPivot,
+    prePose.lShoulderX,
+    prePose.lShoulderY,
+    prePose.lShoulderZ,
+    postPose.lShoulderX,
+    postPose.lShoulderY,
+    postPose.lShoulderZ
+  );
+  rig.leftElbowPivot.rotation.set(postPose.lElbowX, 0, 0);
+  rig.leftForearmTwistPivot.rotation.set(0, postPose.lForearmY, 0);
+  rig.leftWristPivot.rotation.set(postPose.lWristX, 0, postPose.lWristZ);
+  rig.leftFingersPivot.rotation.set(postPose.lFingerCurl, 0, 0);
+
+  applyBallJointDelta(
+    rig.rightShoulderPivot,
+    prePose.rShoulderX,
+    prePose.rShoulderY,
+    prePose.rShoulderZ,
+    postPose.rShoulderX,
+    postPose.rShoulderY,
+    postPose.rShoulderZ
+  );
+  rig.rightElbowPivot.rotation.set(postPose.rElbowX, 0, 0);
+  rig.rightForearmTwistPivot.rotation.set(0, postPose.rForearmY, 0);
+  rig.rightWristPivot.rotation.set(postPose.rWristX, 0, postPose.rWristZ);
+  rig.rightFingersPivot.rotation.set(postPose.rFingerCurl, 0, 0);
+
+  applyBallJointDelta(
+    rig.leftHipPivot,
+    prePose.lHipX,
+    prePose.lHipY,
+    prePose.lHipZ,
+    postPose.lHipX,
+    postPose.lHipY,
+    postPose.lHipZ
+  );
+  rig.leftKneePivot.rotation.set(Math.max(0, postPose.lKneeX), 0, 0);
+  rig.leftAnklePivot.rotation.set(postPose.lAnkleX, 0, postPose.lAnkleZ);
+  rig.leftToePivot.rotation.set(postPose.lToeX, 0, 0);
+
+  applyBallJointDelta(
+    rig.rightHipPivot,
+    prePose.rHipX,
+    prePose.rHipY,
+    prePose.rHipZ,
+    postPose.rHipX,
+    postPose.rHipY,
+    postPose.rHipZ
+  );
+  rig.rightKneePivot.rotation.set(Math.max(0, postPose.rKneeX), 0, 0);
+  rig.rightAnklePivot.rotation.set(postPose.rAnkleX, 0, postPose.rAnkleZ);
+  rig.rightToePivot.rotation.set(postPose.rToeX, 0, 0);
+}
 
 /**
  * 按需挂载单套 Sculta 雕塑发型：
@@ -702,6 +946,83 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
     const entityQuatSpringStates: RigQuatSpringState[] = allEntities.map(() =>
       createRigQuatSpringState()
     );
+    // M3a / M4a / M4b 预分配零 GC 状态与缓存数组（10 名球员全生命周期复用，每帧零堆分配！）
+    const entityContactBioStates: EntityContactBioState[] = allEntities.map((_, idx) =>
+      createEntityContactBioState(idx * 0.63)
+    );
+    const entityStarPacks: StarSignaturePack[] = allEntities.map((ent) =>
+      resolveStarSignaturePack(ent.englishName, ent.posLabel)
+    );
+    const entityStarPackInit = new Uint8Array(allEntities.length);
+    const entityWeightKg = new Float32Array(allEntities.length).fill(100);
+    const entityStrengthRating = new Float32Array(allEntities.length).fill(72);
+    const entityFingers10: Float32Array[] = allEntities.map(() => new Float32Array(10));
+    const entityVelLocalY = new Float32Array(allEntities.length);
+    const entityCurSpd = new Float32Array(allEntities.length);
+    const entityVelLocalFwd = new Float32Array(allEntities.length);
+    const entityVelLocalLat = new Float32Array(allEntities.length);
+    const entityAccelLocalFwd = new Float32Array(allEntities.length);
+    const entityAccelLocalLat = new Float32Array(allEntities.length);
+    const entityValidFrame = new Uint8Array(allEntities.length);
+    const collisionSamples: MutableCollisionPlayerSample[] = allEntities.map((ent, idx) => ({
+      x: 0,
+      y: 0,
+      z: 0,
+      facingYaw: 0,
+      teamSide: ent.teamSide,
+      heightScale: 1,
+      torsoWidth: 1,
+      weightKg: 100,
+      strengthRating: 72,
+      action: 'idle',
+      bioState: entityContactBioStates[idx],
+    }));
+    const scratchPreModPose = createZeroPose();
+    const scratchStarCtx: MutableStarPoseModulationContext = {
+      pack: entityStarPacks[0],
+      action: 'idle',
+      progress: 0,
+      timeSec: 0,
+      dribblePhase: 0,
+      weight: 1,
+    };
+    const scratchFootRollParams: FootRollAndLandingParams = {
+      dt: 0,
+      worldY: 0,
+      verticalVel: 0,
+      localVx: 0,
+      localVz: 0,
+      contactMask: 0,
+      gaitPhase: 0,
+      isAirborne: false,
+      isCutting: false,
+    };
+    const scratchBioMotionParams: SecondaryBioMotionParams = {
+      dt: 0,
+      stamina: 0.85,
+      speed: 0,
+      localAx: 0,
+      localAz: 0,
+      isAirborne: false,
+      action: 'idle',
+    };
+    const scratchGazeParams: BallTrackingGazeParams = {
+      dt: 0,
+      playerX: 0,
+      playerY: 0,
+      playerZ: 0,
+      facingYaw: 0,
+      heightScale: 1,
+      ballX: 0,
+      ballY: 1,
+      ballZ: 0,
+      rimX: HOOP_X,
+      rimY: HOOP_Y,
+      rimZ: 0,
+      trackRim: false,
+      action: 'idle',
+      weight: 1,
+    };
     const scratchPoseSearchQuery: PoseSearchQuery = {
       action: 'idle',
       curPose: allEntities[0].curPose,
@@ -927,11 +1248,8 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         return;
       }
 
-      const nextFaceMap = ent.rig.faceMat.map ?? null;
-      const faceMapChanged = Boolean(slot.rig.materials.headMat.map) !== Boolean(nextFaceMap);
-      slot.rig.materials.headMat.map = nextFaceMap;
-      if (faceMapChanged) {
-        slot.rig.materials.headMat.needsUpdate = true;
+      if (slot.boundEntityIdx !== entityIdx) {
+        resetHeroClothInertiaState(slot.rig);
       }
 
       scratchHeroPrimaryCol.set(ent.teamHex);
@@ -941,6 +1259,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         primaryColor: scratchHeroPrimaryCol,
         secondaryColor: scratchHeroSecondaryCol,
         skinHex: ent.appearanceDNA.skinHex,
+        expression: deriveHeroExpressionMood(ent.action),
         isHome: ent.teamSide === 'home',
       });
 
@@ -1657,6 +1976,16 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
     let pendingDeadBallSnap = true;
     let pendingSubInIds: string[] = [];
 
+    const resetAllBioAndClothStates = () => {
+      for (let i = 0; i < entityContactBioStates.length; i++) {
+        resetEntityContactBioState(entityContactBioStates[i]);
+      }
+      for (let s = 0; s < heroPool.length; s++) {
+        const slot = heroPool[s];
+        if (slot) resetHeroClothInertiaState(slot.rig);
+      }
+    };
+
     const syncEntitiesAppearance = (pos: SpatialPossessionTimeline, snapSprings: boolean) => {
       const f0 = pos.frames[0];
       if (!f0) return;
@@ -1677,6 +2006,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           resetPoseSearchState(entityPoseSearchStates[i]);
           resetDualFootLockState(entityFootLockStates[i]);
           resetHandContactHysteresisState(entityHandHystStates[i]);
+          resetEntityContactBioState(entityContactBioStates[i]);
           entityMocapMetas[i].matched = false;
           entityMocapMetas[i].clipId = '';
           entityMocapMetas[i].source = null;
@@ -1707,6 +2037,31 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         const sig = resolveSignatureProfile(ent.englishName, ent.posLabel, ent.playerId);
         ent.sigProfile = sig;
         ent.motionPkg = resolvePlayerMotionPackage(ent.englishName, ent.posLabel, ent.playerId);
+        if (playerSwapped || !entityStarPackInit[i]) {
+          entityStarPacks[i] = resolveStarSignaturePack(ent.englishName, ent.posLabel);
+          entityStarPackInit[i] = 1;
+          entityWeightKg[i] = THREE.MathUtils.clamp(
+            98 * sig.heightScale * sig.torsoWidth * sig.torsoWidth,
+            74,
+            148
+          );
+          const posUpper = ent.posLabel.toUpperCase();
+          const baseStr =
+            posUpper === 'C'
+              ? 82
+              : posUpper === 'PF'
+                ? 78
+                : posUpper === 'SF'
+                  ? 72
+                  : posUpper === 'SG'
+                    ? 66
+                    : 62;
+          entityStrengthRating[i] = THREE.MathUtils.clamp(
+            baseStr + (sig.torsoWidth - 1.0) * 85,
+            42,
+            99
+          );
+        }
         const dna = resolvePlayerAppearanceDNA(
           ent.englishName,
           ent.playerId,
@@ -1751,6 +2106,10 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         }
       }
       if (snapSprings) {
+        for (let s = 0; s < heroPool.length; s++) {
+          const slot = heroPool[s];
+          if (slot) resetHeroClothInertiaState(slot.rig);
+        }
         ballMesh.position.set(f0.ball.x, f0.ball.y, f0.ball.z);
         prevBallWorldPos.copy(ballMesh.position);
         ballTrailSeeded = false;
@@ -2033,6 +2392,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           // 跳至终场或已揭晓暂停态：直接定格在回合落幕帧，不从 0 预览重演也不触发预演音效！
           playbackSec = pos.durationSec;
           impactFired = true;
+          resetAllBioAndClothStates();
         }
         stadium.updateJumbotron(
           showFinalJumbotron ? ev.awayScore : (ev.preAwayScore ?? ev.awayScore),
@@ -2071,6 +2431,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         if (!playingRef.current && isRevealedRef.current) {
           playbackSec = pos.durationSec;
           impactFired = true;
+          resetAllBioAndClothStates();
         }
       }
       lastReplayMode = replayModeRef.current;
@@ -2148,8 +2509,10 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         setLiveBeatLabel(nextBeat);
       }
 
-      // 3. 写入 10 名持久化球员的权威插值位姿，执行连续姿态搜索、动作专属惯性化弹簧与双脚世界锁定 IK！
+      // 3. Step A: 忠实插值 10 名持久化球员的 24Hz 权威坐标/速度，并执行全场地 10 人解剖体碰撞代理求解（零改写 24Hz 真相源！）
       const nowSec = isAuditFrozen ? playbackSec : now * 0.001;
+      const bioDt = isPausedFrozen ? 0 : dtSec;
+      const bioTimeSec = isPausedFrozen ? playbackSec : nowSec;
       const actorEntIdx = (pos.actorTeam === 'home' ? 0 : 5) + pos.actorSlot;
       const handlerEntIdx = (pos.handlerTeam === 'home' ? 0 : 5) + pos.handlerSlot;
       const actorEnt = allEntities[actorEntIdx];
@@ -2162,16 +2525,20 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
       const isBallInFlightNow =
         bA.showArc || bA.mode === 'pass' || bA.mode === 'shot' || bA.mode === 'loose';
       const accelLerp = 1 - Math.exp(-dtSec * 8.5);
+      const targetRimX = pos.offSign * HOOP_X;
+      let activeCollisionCount = 0;
 
       for (let i = 0; i < 10; i++) {
         const ent = allEntities[i];
         const pA = frameA.players[i];
         const pB = frameB.players[i];
         if (!pA || !pB) {
+          entityValidFrame[i] = 0;
           entityMocapMetas[i].matched = false;
           entityMocapMetas[i].contactMask = 0;
           continue;
         }
+        entityValidFrame[i] = 1;
 
         ent.pos.set(
           THREE.MathUtils.lerp(pA.x, pB.x, alpha),
@@ -2187,8 +2554,12 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         const rawDtAcc = Math.max(0.012, dtSim > 0 ? dtSim : dtSec);
         const rawAx = isPausedFrozen ? 0 : THREE.MathUtils.clamp((ent.vel.x - ent.prevVel.x) / rawDtAcc, -14, 14);
         const rawAz = isPausedFrozen ? 0 : THREE.MathUtils.clamp((ent.vel.z - ent.prevVel.z) / rawDtAcc, -14, 14);
-        ent.smoothAccel.x = THREE.MathUtils.lerp(ent.smoothAccel.x, rawAx, accelLerp);
-        ent.smoothAccel.z = THREE.MathUtils.lerp(ent.smoothAccel.z, rawAz, accelLerp);
+        if (isPausedFrozen) {
+          ent.smoothAccel.set(0, 0, 0);
+        } else {
+          ent.smoothAccel.x = THREE.MathUtils.lerp(ent.smoothAccel.x, rawAx, accelLerp);
+          ent.smoothAccel.z = THREE.MathUtils.lerp(ent.smoothAccel.z, rawAz, accelLerp);
+        }
         ent.prevVel.copy(ent.vel);
 
         ent.jumpY = THREE.MathUtils.lerp(pA.jumpY, pB.jumpY, alpha);
@@ -2205,20 +2576,12 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         ent.ikMode = alpha < 0.5 ? pA.ikMode : pB.ikMode;
         ent.ikBlend = THREE.MathUtils.lerp(pA.ikBlend, pB.ikBlend, alpha);
 
-        // 落地屈膝冲量（Inertialization Landing Squash）
         const velLocalY = isPausedFrozen
           ? 0
           : THREE.MathUtils.clamp((ent.jumpY - ent.prevJumpY) / rawDtAcc, -8, 8);
-        if (ent.prevJumpY > 0.14 && ent.jumpY <= 0.02) {
-          const impactMag = Math.min(2.0, ent.prevJumpY * 1.45);
-          ent.springState.pelvisY.v -= 2.0 * impactMag;
-          ent.springState.lKneeX.v += 4.8 * impactMag;
-          ent.springState.rKneeX.v += 4.8 * impactMag;
-          ent.springState.spinePitch.v += 1.45 * impactMag;
-        }
         ent.prevJumpY = ent.jumpY;
 
-        // 将速度、加速度、篮球注视目标投影到球员局部坐标系（+Z 正前，+X 右侧）
+        // 将速度、加速度投影到球员局部坐标系（+Z 正前，+X 右侧）
         const fwdX = Math.sin(ent.facingYaw);
         const fwdZ = Math.cos(ent.facingYaw);
         const rightX = Math.cos(ent.facingYaw);
@@ -2228,6 +2591,47 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         const velLocalLat = isPausedFrozen ? 0 : ent.vel.x * rightX + ent.vel.z * rightZ;
         const accelLocalFwd = ent.smoothAccel.x * fwdX + ent.smoothAccel.z * fwdZ;
         const accelLocalLat = ent.smoothAccel.x * rightX + ent.smoothAccel.z * rightZ;
+
+        entityVelLocalY[i] = velLocalY;
+        entityCurSpd[i] = curSpd;
+        entityVelLocalFwd[i] = velLocalFwd;
+        entityVelLocalLat[i] = velLocalLat;
+        entityAccelLocalFwd[i] = accelLocalFwd;
+        entityAccelLocalLat[i] = accelLocalLat;
+
+        // 填充预分配碰撞代理采样结构体（零 GC，严禁改写 ent.pos / ent.jumpY）
+        const cSample = collisionSamples[activeCollisionCount++];
+        cSample.x = ent.pos.x;
+        cSample.y = ent.jumpY;
+        cSample.z = ent.pos.z;
+        cSample.facingYaw = ent.facingYaw;
+        cSample.teamSide = ent.teamSide;
+        cSample.heightScale = ent.sigProfile.heightScale;
+        cSample.torsoWidth = ent.sigProfile.torsoWidth;
+        cSample.weightKg = entityWeightKg[i];
+        cSample.strengthRating = entityStrengthRating[i];
+        cSample.action = ent.action;
+        cSample.bioState = entityContactBioStates[i];
+      }
+
+      if (activeCollisionCount > 0) {
+        solveCourtCollisionProxies(
+          collisionSamples as readonly CollisionPlayerSample[],
+          activeCollisionCount,
+          bioDt
+        );
+      }
+
+      // Step B: 逐球员执行 Base/M1 + SO(3) 惯性化 → M4a 球星招牌包 → M3a 接触/次级生物力学 → 双脚世界锁定 IK！
+      for (let i = 0; i < 10; i++) {
+        if (!entityValidFrame[i]) continue;
+        const ent = allEntities[i];
+        const velLocalY = entityVelLocalY[i];
+        const curSpd = entityCurSpd[i];
+        const velLocalFwd = entityVelLocalFwd[i];
+        const velLocalLat = entityVelLocalLat[i];
+        const accelLocalFwd = entityAccelLocalFwd[i];
+        const accelLocalLat = entityAccelLocalLat[i];
 
         const dxBall = interpBallX - ent.pos.x;
         const dzBall = interpBallZ - ent.pos.z;
@@ -2255,7 +2659,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         scratchPoseSearchQuery.jumpY = ent.jumpY;
         scratchPoseSearchQuery.motionPkg = ent.motionPkg;
         scratchPoseSearchQuery.slotIndex = ent.slotIndex;
-        scratchPoseSearchQuery.dtSec = isPausedFrozen ? 0 : dtSec;
+        scratchPoseSearchQuery.dtSec = bioDt;
         scratchPoseSearchQuery.forcedClipId = forcedClipId;
         evaluateContinuousPoseSearch(
           entityPoseSearchStates[i],
@@ -2337,7 +2741,7 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         scratchEvalInput.mocapMetaOut = entityMocapMetas[i];
         evaluateBasketballPose(scratchEvalInput, ent.targetPose);
 
-        // 按动作类型定制上下肢分离过渡半衰期 + SO(3) 球关节四元数惯性化与角速度限幅
+        // B.1: 按动作类型定制上下肢分离过渡半衰期 + SO(3) 球关节四元数惯性化与角速度限幅
         resolveActionTransitionConfig(
           entityPoseSearchStates[i].prevAction,
           ent.action,
@@ -2354,18 +2758,134 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           dtSec
         );
 
+        // 采样 M1 零 GC 10 指独立动捕通道（或从当前姿态填充自然中性回退）
+        const fingersBuf = entityFingers10[i];
+        const meta = entityMocapMetas[i];
+        let hasMocapFingers = false;
+        if (meta.matched && meta.clipId) {
+          const clip = getMocapClip(meta.clipId);
+          if (clip) {
+            const mPhase = computeMocapSamplePhase(
+              clip,
+              ent.action,
+              ent.actionPhase,
+              ent.dribblePhase,
+              bioTimeSec,
+              ent.slotIndex,
+              entityPoseSearchStates[i].phaseOffset
+            );
+            if (sampleClipFingers(clip, mPhase, fingersBuf)) {
+              hasMocapFingers = true;
+            }
+          }
+        }
+        if (!hasMocapFingers) {
+          const lc = ent.curPose.lFingerCurl;
+          const rc = ent.curPose.rFingerCurl;
+          fingersBuf[0] = lc * 0.72;
+          fingersBuf[1] = lc * 0.94;
+          fingersBuf[2] = lc;
+          fingersBuf[3] = lc * 1.04;
+          fingersBuf[4] = lc * 1.08;
+          fingersBuf[5] = rc * 0.72;
+          fingersBuf[6] = rc * 0.94;
+          fingersBuf[7] = rc;
+          fingersBuf[8] = rc * 1.04;
+          fingersBuf[9] = rc * 1.08;
+        }
+
+        // 记录 SO(3) 后基础姿态快照，随后依次叠加 M4a + M3a 并无漂移桥接回 ent.rig
+        copyRigPoseInPlace(scratchPreModPose, ent.curPose);
+
+        // B.2: M4a 7 大类球星招牌动作包调制（投篮/运球/上篮/扣篮/防守/庆祝/抱怨 + 10 指手势）
+        scratchStarCtx.pack = entityStarPacks[i];
+        scratchStarCtx.action = ent.action;
+        scratchStarCtx.progress = ent.actionPhase;
+        scratchStarCtx.timeSec = bioTimeSec;
+        scratchStarCtx.dribblePhase = ent.dribblePhase;
+        scratchStarCtx.weight = 1.0;
+        const shouldModFingers = !hasMocapFingers || isSignatureFingerAction(ent.action);
+        applyStarSignaturePoseModulation(
+          ent.curPose,
+          shouldModFingers ? fingersBuf : null,
+          scratchStarCtx as StarPoseModulationContext
+        );
+
+        // B.3: M3a 接触驱动运动学（三段滚足+落地缓冲回弹 + 碰撞对抗回弹 + 体能呼吸/质心惯性滞后 + 球/篮筐注视追踪）
+        const bioState = entityContactBioStates[i];
+        const isAirborne = ent.jumpY > 0.04;
+        const isCutting =
+          ent.action === 'dribble-crossover' ||
+          ent.action === 'dribble-between-legs' ||
+          ent.action === 'dribble-behind-back' ||
+          ent.action === 'dribble-in-and-out' ||
+          ent.action === 'dribble-stepback-escape' ||
+          ent.action === 'dribble-spin' ||
+          ent.action === 'defense-slide' ||
+          ent.action === 'layup-eurostep' ||
+          Math.abs(accelLocalLat) > 3.0;
+
+        scratchFootRollParams.dt = bioDt;
+        scratchFootRollParams.worldY = ent.jumpY;
+        scratchFootRollParams.verticalVel = velLocalY;
+        scratchFootRollParams.localVx = velLocalLat;
+        scratchFootRollParams.localVz = velLocalFwd;
+        scratchFootRollParams.contactMask = meta.contactMask;
+        scratchFootRollParams.gaitPhase = ent.stridePhase;
+        scratchFootRollParams.isAirborne = isAirborne;
+        scratchFootRollParams.isCutting = isCutting;
+        applyFootRollAndLandingRebound(ent.curPose, bioState, scratchFootRollParams);
+
+        applyCollisionRecoilToPose(ent.curPose, bioState, bioDt);
+
+        const rawStamina = ev.staminaSnapshot?.[ent.playerId];
+        const playerStamina =
+          rawStamina !== undefined && Number.isFinite(rawStamina)
+            ? THREE.MathUtils.clamp(rawStamina / 100, 0, 1)
+            : 0.82;
+        scratchBioMotionParams.dt = bioDt;
+        scratchBioMotionParams.stamina = playerStamina;
+        scratchBioMotionParams.speed = curSpd;
+        scratchBioMotionParams.localAx = accelLocalLat;
+        scratchBioMotionParams.localAz = accelLocalFwd;
+        scratchBioMotionParams.isAirborne = isAirborne;
+        scratchBioMotionParams.action = ent.action;
+        applySecondaryBioMotion(ent.curPose, bioState, scratchBioMotionParams);
+
+        const gazeWeight =
+          ent.action === 'celebrate' ? 0 : ent.action === 'foul-call' ? 0.2 : 0.88;
+        scratchGazeParams.dt = bioDt;
+        scratchGazeParams.playerX = ent.pos.x;
+        scratchGazeParams.playerY = ent.jumpY;
+        scratchGazeParams.playerZ = ent.pos.z;
+        scratchGazeParams.facingYaw = ent.facingYaw;
+        scratchGazeParams.heightScale = ent.sigProfile.heightScale;
+        scratchGazeParams.ballX = interpBallX;
+        scratchGazeParams.ballY = interpBallY;
+        scratchGazeParams.ballZ = interpBallZ;
+        scratchGazeParams.rimX = entIsOffense ? targetRimX : undefined;
+        scratchGazeParams.rimY = entIsOffense ? HOOP_Y : undefined;
+        scratchGazeParams.rimZ = entIsOffense ? 0 : undefined;
+        scratchGazeParams.trackRim = false;
+        scratchGazeParams.action = ent.action;
+        scratchGazeParams.weight = gazeWeight;
+        applyBallTrackingGaze(ent.curPose, bioState, scratchGazeParams);
+
+        // 将 M4a + M3a 调制增量精准写入 ent.rig（完整保留 7 处 SO(3) 球关节惯性化状态！）
+        applyPostModulationToArticulatedRig(ent.rig, scratchPreModPose, ent.curPose);
+
         ent.root.position.set(ent.pos.x, 0, ent.pos.z);
         ent.bodyGroup.position.y = ent.jumpY;
         ent.bodyGroup.rotation.set(0, ent.facingYaw, 0);
 
-        // 真正接入双脚世界空间锁定 + 独立二骨腿部 IK（结合 contactMask 支撑脚锁 + 落地贴地残差校准）
+        // B.4a: 真正接入双脚世界空间锁定 + 独立二骨腿部 IK（结合 contactMask 支撑脚锁 + 落地贴地残差校准）
         scratchFootIKParams.jumpY = ent.jumpY;
         scratchFootIKParams.speed = curSpd;
         scratchFootIKParams.stridePhase = ent.stridePhase;
-        scratchFootIKParams.dtSec = isPausedFrozen ? 0 : dtSec;
+        scratchFootIKParams.dtSec = bioDt;
         scratchFootIKParams.heightScale = ent.sigProfile.heightScale;
-        scratchFootIKParams.contactMask = entityMocapMetas[i].contactMask;
-        scratchFootIKParams.mocapMatched = entityMocapMetas[i].matched;
+        scratchFootIKParams.contactMask = meta.contactMask;
+        scratchFootIKParams.mocapMatched = meta.matched;
         scratchFootIKParams.action = ent.action;
         scratchFootIKParams.isPausedFrozen = isPausedFrozen;
         solveDualFootGroundedLegIK(
@@ -3053,27 +3573,22 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
         const ent = allEntities[ei];
         bindHeroSlotToEntity(slot, ent, ei);
 
-        // 采样 M1 零 GC 10 指独立动捕通道（与躯干动捕相位 100% 锁定）
-        let activeFingers10: Float32Array | null = null;
+        // B.5: 单一运动真相源同步 46 通道姿态 + SO(3) 惯性化 + M4a/M3a + 双脚接地 IK + 球面手臂 IK + 10 指手势
         const meta = entityMocapMetas[ei];
-        if (meta.matched && meta.clipId) {
-          const clip = getMocapClip(meta.clipId);
-          if (clip) {
-            const mPhase = computeMocapSamplePhase(
-              clip,
-              ent.action,
-              ent.actionPhase,
-              ent.dribblePhase,
-              nowSec,
-              ent.slotIndex,
-              entityPoseSearchStates[ei].phaseOffset
-            );
-            activeFingers10 = sampleClipFingers(clip, mPhase, SHARED_MOCAP_FINGER_BUF);
-          }
-        }
+        syncHeroRigFromArticulatedRig(slot.rig, ent.rig, ent.curPose, entityFingers10[ei]);
 
-        // 单一运动真相源：同步 46 通道姿态 + SO(3) 惯性化 + 双脚接地 IK + 球面手臂 IK + 10 指弯曲
-        syncHeroRigFromArticulatedRig(slot.rig, ent.rig, ent.curPose, activeFingers10);
+        // M4b: O(1) 零 GC 动态面部表情（celebrate / frustrated / intense / focus / neutral）
+        applyHeroExpression(slot.rig, deriveHeroExpressionMood(ent.action));
+
+        // M4b: 零 GC 球衣/短裤次级惯性摆动（<= 0.04 rad / <= 0.012 m，零脚滑零手球穿透）
+        applyHeroClothInertia(
+          slot.rig,
+          entityAccelLocalLat[ei],
+          entityAccelLocalFwd[ei],
+          entityVelLocalY[ei],
+          bioDt
+        );
+
         slot.rig.root.position.set(ent.pos.x, ent.jumpY, ent.pos.z);
         slot.rig.root.rotation.set(0, ent.facingYaw, 0);
         slot.rig.root.updateMatrixWorld(true);
@@ -3291,7 +3806,11 @@ export const SimCastCourt3D: React.FC<SimCastCourt3DProps> = React.memo(({
           dirtyAuditSample = true;
         },
         freezeAtSec: (sec: number) => {
-          auditFreezeSecRef.current = Math.max(0, sec);
+          const nextSec = Math.max(0, sec);
+          if (auditFreezeSecRef.current !== nextSec) {
+            resetAllBioAndClothStates();
+          }
+          auditFreezeSecRef.current = nextSec;
           latestPixelMetrics = null;
           dirtyAuditSample = true;
         },

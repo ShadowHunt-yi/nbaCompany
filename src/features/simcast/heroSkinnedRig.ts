@@ -2141,3 +2141,144 @@ export function applyHeroClothInertia(
   st.appliedSwayZ = st.swayZ;
   st.appliedHemLiftY = st.hemLiftY;
 }
+
+// ---------------------------------------------------------------------------
+// Zero-GC Studio / Direct Hero Grounding & Palm-Surface 2-Bone Arm IK
+// ---------------------------------------------------------------------------
+
+const heroGroundFootL = new THREE.Vector3();
+const heroGroundFootR = new THREE.Vector3();
+const heroGroundAnkleL = new THREE.Vector3();
+const heroGroundAnkleR = new THREE.Vector3();
+
+/**
+ * Grounds a `HeroSkinnedRig` (LOD0 or LOD1) so the lowest shoe sole rests cleanly at `targetFloorY`
+ * with zero floor penetration and zero floating gap (zero-GC).
+ */
+export function groundHeroRigToFloor(hero: HeroSkinnedRig, targetFloorY = 0): void {
+  hero.root.updateMatrixWorld(true);
+  hero.bones.L_Toe.getWorldPosition(heroGroundFootL);
+  hero.bones.R_Toe.getWorldPosition(heroGroundFootR);
+  hero.bones.L_Ankle.getWorldPosition(heroGroundAnkleL);
+  hero.bones.R_Ankle.getWorldPosition(heroGroundAnkleR);
+
+  // Shoe outsole sits ~0.015m below Toe bone and ~0.068m below Ankle bone at neutral stance
+  const minSoleY = Math.min(
+    heroGroundFootL.y - 0.015,
+    heroGroundFootR.y - 0.015,
+    heroGroundAnkleL.y - 0.068,
+    heroGroundAnkleR.y - 0.068
+  );
+  if (!Number.isFinite(minSoleY)) return;
+  const deltaY = THREE.MathUtils.clamp(targetFloorY - minSoleY, -0.42, 0.42);
+  hero.root.position.y += deltaY;
+  hero.root.updateMatrixWorld(true);
+}
+
+const heroIkShoulderW = new THREE.Vector3();
+const heroIkElbowW = new THREE.Vector3();
+const heroIkWristW = new THREE.Vector3();
+const heroIkTargetSurf = new THREE.Vector3();
+const heroIkLocalTarget = new THREE.Vector3();
+const heroIkParentScale = new THREE.Vector3();
+const heroIkInvQuat = new THREE.Quaternion();
+const heroIkNormal = new THREE.Vector3();
+
+/**
+ * Analytic 2-Bone Arm IK directly targeting the basketball SURFACE (never the ball center!)
+ * on `HeroSkinnedRig`'s `L/R_Shoulder` -> `L/R_Elbow` -> `L/R_Wrist` chain.
+ * Ensures palms kiss the leather surface cleanly with zero hand-through-ball penetration.
+ */
+export function applyHeroTwoBoneArmIK(
+  hero: HeroSkinnedRig,
+  side: 'left' | 'right',
+  ballWorldPos: THREE.Vector3,
+  ballRadius: number,
+  blend: number,
+  mode: BallWrapMode = 'hold'
+): void {
+  const w = THREE.MathUtils.clamp(blend, 0, 1);
+  if (w <= 0.01) return;
+
+  const isLeft = side === 'left';
+  const clavicle = isLeft ? hero.bones.L_Clavicle : hero.bones.R_Clavicle;
+  const shoulder = isLeft ? hero.bones.L_Shoulder : hero.bones.R_Shoulder;
+  const elbow = isLeft ? hero.bones.L_Elbow : hero.bones.R_Elbow;
+  const wrist = isLeft ? hero.bones.L_Wrist : hero.bones.R_Wrist;
+
+  hero.root.updateMatrixWorld(true);
+  clavicle.updateWorldMatrix(true, false);
+  shoulder.getWorldPosition(heroIkShoulderW);
+  elbow.getWorldPosition(heroIkElbowW);
+  wrist.getWorldPosition(heroIkWristW);
+
+  // Measure actual world limb lengths (respects applyHeroAthleteBuild height/wingspan scaling!)
+  const l1World = heroIkShoulderW.distanceTo(heroIkElbowW);
+  const l2World = heroIkElbowW.distanceTo(heroIkWristW) + 0.052;
+  if (l1World < 0.05 || l2World < 0.05) return;
+
+  // Compute palm surface target on outside of sphere facing the approaching arm
+  heroIkNormal.subVectors(heroIkShoulderW, ballWorldPos);
+  if (mode === 'dribble-push') {
+    // Dribble palm rests on top-outer crown of basketball
+    heroIkNormal.y = Math.max(heroIkNormal.y, 0.85);
+    heroIkNormal.x += isLeft ? -0.25 : 0.25;
+  } else if (mode === 'shoot-load') {
+    // Shooting hand cups back/underneath; guide hand supports lateral side
+    if (isLeft) {
+      heroIkNormal.set(-0.88, -0.08, -0.28);
+    } else {
+      heroIkNormal.set(0.22, -0.68, -0.66);
+    }
+  } else if (mode === 'rebound-grab' || mode === 'hold') {
+    heroIkNormal.x += isLeft ? -0.62 : 0.62;
+    heroIkNormal.y -= 0.14;
+  }
+  if (heroIkNormal.lengthSq() < 1e-6) {
+    heroIkNormal.set(isLeft ? -1 : 1, 0.2, -0.2);
+  }
+  heroIkNormal.normalize();
+
+  // Palm wrist offset sits outside ballRadius + palm thickness (~0.022m) so hand NEVER penetrates ball
+  heroIkTargetSurf.copy(ballWorldPos).addScaledVector(heroIkNormal, ballRadius + 0.022);
+
+  clavicle.getWorldQuaternion(heroIkInvQuat).invert();
+  clavicle.getWorldScale(heroIkParentScale);
+  const scaleAvg = Math.max(0.45, (heroIkParentScale.x + heroIkParentScale.y + heroIkParentScale.z) / 3);
+
+  heroIkLocalTarget.subVectors(heroIkTargetSurf, heroIkShoulderW).applyQuaternion(heroIkInvQuat);
+  const l1 = l1World / scaleAvg;
+  const l2 = l2World / scaleAvg;
+  heroIkLocalTarget.divideScalar(scaleAvg);
+
+  const maxReach = (l1 + l2) * 0.985;
+  const minReach = Math.abs(l1 - l2) + 0.08;
+  const dist = THREE.MathUtils.clamp(heroIkLocalTarget.length(), minReach, maxReach);
+
+  const cosElbow = THREE.MathUtils.clamp((l1 * l1 + l2 * l2 - dist * dist) / (2 * l1 * l2), -1, 1);
+  const elbowBend = -(Math.PI - Math.acos(cosElbow));
+
+  const cosShoulderOff = THREE.MathUtils.clamp(
+    (l1 * l1 + dist * dist - l2 * l2) / (2 * l1 * dist),
+    -1,
+    1
+  );
+  const shoulderOff = Math.acos(cosShoulderOff);
+
+  const horizYZ = Math.hypot(heroIkLocalTarget.z, -heroIkLocalTarget.y);
+  const basePitchX = -Math.atan2(heroIkLocalTarget.z, -heroIkLocalTarget.y);
+  const targetShoulderX = THREE.MathUtils.clamp(basePitchX + shoulderOff, -3.15, 1.35);
+  let targetShoulderZ = THREE.MathUtils.clamp(
+    Math.atan2(heroIkLocalTarget.x, Math.max(0.14, horizYZ)),
+    -1.35,
+    1.35
+  );
+  // Prevent IK from pulling upper arm through the ribcage
+  if (isLeft && targetShoulderZ > -0.14) targetShoulderZ = -0.14;
+  if (!isLeft && targetShoulderZ < 0.14) targetShoulderZ = 0.14;
+
+  shoulder.rotation.x = THREE.MathUtils.lerp(shoulder.rotation.x, targetShoulderX, w);
+  shoulder.rotation.y = THREE.MathUtils.lerp(shoulder.rotation.y, 0, w);
+  shoulder.rotation.z = THREE.MathUtils.lerp(shoulder.rotation.z, targetShoulderZ, w);
+  elbow.rotation.x = THREE.MathUtils.lerp(elbow.rotation.x, elbowBend, w);
+}

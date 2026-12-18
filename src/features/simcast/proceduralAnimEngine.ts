@@ -1113,6 +1113,53 @@ export interface ActionEvalInput {
   mocapPhaseOffset?: number;
   /** 可选复用遥测输出（接收当帧命中的动捕切片与 6 边接触图位掩码，零 GC） */
   mocapMetaOut?: MocapSampleMeta;
+  /** 可选禁用内部自动动捕混合（供 DYNASTY STUDIO 工作台由外部滑块单次精确控制权重，避免双重叠加） */
+  disableInternalMocap?: boolean;
+}
+
+/**
+ * 零 GC 全身防自穿模解剖安全护栏（Self-Collision & Clearance Guard）：
+ * 1. 上臂/前臂防穿胸肋与穿臀：手臂在躯干高度时强制最小外展净空；背后运球伸向身后时外展清出臀胯并限制反向屈肘穿腰；
+ * 2. 双腿防交叉穿模：保持髋外展最小间隔，杜绝急停变向/胯下运球左右大腿互穿；
+ * 3. 膝关节零反屈 + 肘关节零反折。
+ */
+export function enforcePoseAntiClipping(pose: RigPose): void {
+  // 1. 左/右上臂防内收刺入胸廓与肋骨
+  if (pose.lShoulderX > -1.55 && pose.lShoulderX < 0.78) {
+    const behindHip = pose.lShoulderX > 0.12;
+    const minLeftAbd = behindHip ? -0.36 : -0.18;
+    if (pose.lShoulderZ > minLeftAbd) {
+      pose.lShoulderZ = minLeftAbd;
+    }
+    if (behindHip && pose.lElbowX < -0.82) {
+      // 背后绕球时手臂在臀后舒展扫弧，禁止肘部大角前弯穿透后腰！
+      pose.lElbowX = -0.82;
+    }
+  }
+  if (pose.rShoulderX > -1.55 && pose.rShoulderX < 0.78) {
+    const behindHip = pose.rShoulderX > 0.12;
+    const minRightAbd = behindHip ? 0.36 : 0.18;
+    if (pose.rShoulderZ < minRightAbd) {
+      pose.rShoulderZ = minRightAbd;
+    }
+    if (behindHip && pose.rElbowX < -0.82) {
+      pose.rElbowX = -0.82;
+    }
+  }
+
+  // 2. 双大腿防内收交叉穿模（允许自然微内扣，但严禁左右大腿穿透互交）
+  if (pose.lHipZ > -0.05) {
+    pose.lHipZ = -0.05;
+  }
+  if (pose.rHipZ < 0.05) {
+    pose.rHipZ = 0.05;
+  }
+
+  // 3. 肘/膝解剖边界兜底
+  if (pose.lElbowX > 0) pose.lElbowX = 0;
+  if (pose.rElbowX > 0) pose.rElbowX = 0;
+  if (pose.lKneeX < 0) pose.lKneeX = 0;
+  if (pose.rKneeX < 0) pose.rKneeX = 0;
 }
 
 const scratchGroundRunLoc = {
@@ -1559,96 +1606,128 @@ export function evaluateBasketballPose(inp: ActionEvalInput, out: RigPose): void
     }
 
     case 'dribble-sizeup': {
-      // 哈登/特雷杨式高频试探摇摆（骨盆左右重心横移 + 宽幅沉肩假晃 + C¹ 连续双手交替拍击！）
+      // 库里/哈登式宽距试探摇摆：真实运动链相位滞后（骨盆领动 → 脊柱滞后 → 胸肩滞后 → 腕指末段发力）+ 松弛副手平衡！
       const dCurve = sampleDribbleMocapCurve(dribblePhase);
-      const sway = Math.cos(dribblePhase * 0.5); // +1 右手，-1 左手（连续无折返跳变）
-      const rightW = smoothstep01(-0.28, 0.28, sway);
+      const halfPh = dribblePhase * 0.5;
+      const swayHip = Math.cos(halfPh);
+      const swaySpine = Math.cos(halfPh - 0.18);
+      const swayChest = Math.cos(halfPh - 0.32);
+      const swayArm = Math.cos(halfPh - 0.44);
+      const rightW = smoothstep01(-0.26, 0.26, swayArm);
       const leftW = 1 - rightW;
       const poundLoad = Math.max(0, dCurve.armDrive);
-      out.pelvisX = sway * 0.068;
-      out.pelvisY = -0.22 + dCurve.bodyBobY * 1.25;
-      out.pelvisRoll = -sway * 0.12;
-      out.spinePitch = 0.3 + poundLoad * 0.06;
-      out.spineRoll = -sway * 0.14;
-      out.spineYaw = -sway * 0.12;
-      out.chestRoll = -sway * 0.18;
-      out.chestYaw = -sway * 0.24;
-      out.neckYaw = sway * 0.18; // 眼神反向欺骗！
-      out.headPitch = -0.2;
-      out.lHipX = -0.52 - Math.max(0, -sway) * 0.16;
-      out.rHipX = -0.52 - Math.max(0, sway) * 0.16;
-      out.lHipZ = -0.32 - Math.max(0, -sway) * 0.08;
-      out.rHipZ = 0.32 + Math.max(0, sway) * 0.08;
-      out.lKneeX = 0.96 - sway * 0.22 + poundLoad * 0.1;
-      out.rKneeX = 0.96 + sway * 0.22 + poundLoad * 0.1;
-      out.lAnkleX = -sway * 0.18;
-      out.rAnkleX = sway * 0.18;
-      // 同号实现向球侧真实沉肩、非球侧微耸平衡
-      out.lClavicleZ = -sway * 0.12;
-      out.rClavicleZ = -sway * 0.12;
-      out.lShoulderX = -0.88 + sway * 0.34 + leftW * dCurve.shoulderPump;
-      out.rShoulderX = -0.88 - sway * 0.34 + rightW * dCurve.shoulderPump;
-      out.lShoulderZ = -0.36 - rightW * 0.20;
-      out.rShoulderZ = 0.36 + leftW * 0.20;
-      out.lElbowX = THREE.MathUtils.lerp(-1.24 + dCurve.armDrive * 0.18, -0.96 + dCurve.armDrive * 0.62, leftW);
-      out.rElbowX = THREE.MathUtils.lerp(-1.24 + dCurve.armDrive * 0.18, -0.96 + dCurve.armDrive * 0.62, rightW);
-      out.rWristX = THREE.MathUtils.lerp(-0.24, dCurve.wristSnap, rightW);
-      out.lWristX = THREE.MathUtils.lerp(-0.24, dCurve.wristSnap, leftW);
+      out.pelvisX = swayHip * 0.105;
+      out.pelvisY = -0.25 + dCurve.bodyBobY * 1.25;
+      out.pelvisPitch = 0.12 + poundLoad * 0.04;
+      out.pelvisRoll = -swayHip * 0.11;
+      out.spinePitch = 0.34 + poundLoad * 0.06;
+      out.spineRoll = -swaySpine * 0.13;
+      out.spineYaw = -swaySpine * 0.14;
+      out.chestRoll = -swayChest * 0.16;
+      out.chestYaw = -swayChest * 0.22;
+      out.neckYaw = swayChest * 0.18;
+      out.headPitch = -0.24;
+      out.lHipX = -0.56 - Math.max(0, -swayHip) * 0.16;
+      out.rHipX = -0.56 - Math.max(0, swayHip) * 0.16;
+      out.lHipZ = -0.40 - Math.max(0, -swayHip) * 0.08;
+      out.rHipZ = 0.40 + Math.max(0, swayHip) * 0.08;
+      out.lKneeX = 0.98 - swayHip * 0.22 + poundLoad * 0.08;
+      out.rKneeX = 0.98 + swayHip * 0.22 + poundLoad * 0.08;
+      out.lAnkleX = -0.22 - swayHip * 0.14;
+      out.rAnkleX = -0.22 + swayHip * 0.14;
+      out.lAnkleZ = -swayHip * 0.18;
+      out.rAnkleZ = -swayHip * 0.18;
+      out.lClavicleZ = -swayChest * 0.12;
+      out.rClavicleZ = -swayChest * 0.12;
+      out.lShoulderX = -0.78 + swayArm * 0.28 + leftW * dCurve.shoulderPump;
+      out.rShoulderX = -0.78 - swayArm * 0.28 + rightW * dCurve.shoulderPump;
+      out.lShoulderZ = -0.34 - rightW * 0.24;
+      out.rShoulderZ = 0.34 + leftW * 0.24;
+      // 非运球副手自然垂展平衡（不再像木偶僵硬端平）
+      out.lElbowX = THREE.MathUtils.lerp(-0.56 + dCurve.armDrive * 0.14, -0.92 + dCurve.armDrive * 0.56, leftW);
+      out.rElbowX = THREE.MathUtils.lerp(-0.56 + dCurve.armDrive * 0.14, -0.92 + dCurve.armDrive * 0.56, rightW);
+      out.lWristX = THREE.MathUtils.lerp(-0.12, dCurve.wristSnap, leftW);
+      out.rWristX = THREE.MathUtils.lerp(-0.12, dCurve.wristSnap, rightW);
+      out.lFingerCurl = THREE.MathUtils.lerp(0.16, 0.34, leftW);
+      out.rFingerCurl = THREE.MathUtils.lerp(0.16, 0.34, rightW);
       break;
     }
 
     case 'dribble-behind-back': {
-      // 零错相背后运球甩防（欧文/保罗）：大步横移骨盆 + 胸腰平滑拧转绕背换手 + C¹ 无跳变臂肩过渡！
+      // 库里/欧文宽距背后运球：宽步深屈髋前倾给臀后留出净空，手臂沿臀外侧顺弧扫出（零穿腰穿臀）+ 运动链延迟！
       const dCurve = sampleDribbleMocapCurve(dribblePhase);
-      const side = Math.cos(dribblePhase * 0.5);
-      const rightW = smoothstep01(-0.32, 0.32, side);
+      const halfPh = dribblePhase * 0.5;
+      const sideHip = Math.cos(halfPh);
+      const sideSpine = Math.cos(halfPh - 0.18);
+      const sideChest = Math.cos(halfPh - 0.32);
+      const sideArm = Math.cos(halfPh - 0.42);
+      const rightW = smoothstep01(-0.28, 0.28, sideArm);
       const leftW = 1 - rightW;
-      applyGroundRunLegs(0.68, 0.32, true);
-      out.pelvisX += side * 0.072;
-      out.pelvisY = -0.22 + dCurve.bodyBobY * 1.15;
-      out.pelvisRoll = -side * 0.14;
-      out.spinePitch = 0.32 + Math.max(0, dCurve.armDrive) * 0.06;
-      out.spineYaw = side * 0.14;
-      out.chestYaw = side * 0.34;
-      out.chestRoll = -side * 0.18;
-      out.neckYaw = -side * 0.2;
-      out.headYaw = -side * 0.28; // 眼神反方向假看欺骗防守人！
-      out.headPitch = -0.2;
-      out.rClavicleZ = THREE.MathUtils.lerp(0.12, -0.15 * dCurve.armDrive, rightW);
-      out.lClavicleZ = THREE.MathUtils.lerp(-0.12, 0.15 * dCurve.armDrive, leftW);
-      out.rShoulderX = THREE.MathUtils.lerp(-0.92 - dCurve.armDrive * 0.16, 0.42 + dCurve.armDrive * 0.26, rightW);
-      out.rShoulderZ = THREE.MathUtils.lerp(0.26, 0.34, rightW);
-      out.rElbowX = THREE.MathUtils.lerp(-1.24, -1.04 + dCurve.armDrive * 0.45, rightW);
-      out.rWristX = THREE.MathUtils.lerp(-0.22, dCurve.wristSnap, rightW);
-      out.lShoulderX = THREE.MathUtils.lerp(-0.92 - dCurve.armDrive * 0.16, 0.42 + dCurve.armDrive * 0.26, leftW);
-      out.lShoulderZ = THREE.MathUtils.lerp(-0.26, -0.34, leftW);
-      out.lElbowX = THREE.MathUtils.lerp(-1.24, -1.04 + dCurve.armDrive * 0.45, leftW);
-      out.lWristX = THREE.MathUtils.lerp(-0.22, dCurve.wristSnap, leftW);
+      const poundLoad = Math.max(0, dCurve.armDrive);
+      out.pelvisX = sideHip * 0.115;
+      out.pelvisY = -0.27 + dCurve.bodyBobY * 1.1;
+      out.pelvisPitch = 0.16;
+      out.pelvisRoll = -sideHip * 0.13;
+      out.spinePitch = 0.44 + poundLoad * 0.06;
+      out.chestPitch = 0.08;
+      out.spineYaw = sideSpine * 0.16;
+      out.chestYaw = sideChest * 0.28;
+      out.chestRoll = -sideChest * 0.16;
+      out.neckYaw = -sideChest * 0.18;
+      out.headYaw = -sideChest * 0.22;
+      out.headPitch = -0.32;
+      // 宽步幅低重心（与参考图库里宽站姿同构），绝不并腿穿球！
+      out.lHipX = -0.62 - Math.max(0, -sideHip) * 0.14;
+      out.rHipX = -0.62 - Math.max(0, sideHip) * 0.14;
+      out.lHipZ = -0.44 - Math.max(0, -sideHip) * 0.06;
+      out.rHipZ = 0.44 + Math.max(0, sideHip) * 0.06;
+      out.lKneeX = 1.02 - sideHip * 0.18 + poundLoad * 0.08;
+      out.rKneeX = 1.02 + sideHip * 0.18 + poundLoad * 0.08;
+      out.lAnkleX = -0.24 - sideHip * 0.12;
+      out.rAnkleX = -0.24 + sideHip * 0.12;
+      out.lAnkleZ = -sideHip * 0.20;
+      out.rAnkleZ = -sideHip * 0.20;
+      out.rClavicleZ = THREE.MathUtils.lerp(0.10, -0.14 * dCurve.armDrive, rightW);
+      out.lClavicleZ = THREE.MathUtils.lerp(-0.10, 0.14 * dCurve.armDrive, leftW);
+      // 运球手后摆绕臀外侧（外展 0.44 + 适度屈肘 -0.66，绝不刺穿腰臀），接应手自然垂于大腿外侧准备接球
+      out.rShoulderX = THREE.MathUtils.lerp(-0.56, 0.34 + dCurve.armDrive * 0.18, rightW);
+      out.rShoulderZ = THREE.MathUtils.lerp(0.42, 0.48, rightW);
+      out.rElbowX = THREE.MathUtils.lerp(-0.48, -0.64 + dCurve.armDrive * 0.32, rightW);
+      out.rWristX = THREE.MathUtils.lerp(-0.10, dCurve.wristSnap * 0.85, rightW);
+      out.lShoulderX = THREE.MathUtils.lerp(-0.56, 0.34 + dCurve.armDrive * 0.18, leftW);
+      out.lShoulderZ = THREE.MathUtils.lerp(-0.42, -0.48, leftW);
+      out.lElbowX = THREE.MathUtils.lerp(-0.48, -0.64 + dCurve.armDrive * 0.32, leftW);
+      out.lWristX = THREE.MathUtils.lerp(-0.10, dCurve.wristSnap * 0.85, leftW);
+      out.lFingerCurl = THREE.MathUtils.lerp(0.14, 0.32, leftW);
+      out.rFingerCurl = THREE.MathUtils.lerp(0.14, 0.32, rightW);
       break;
     }
 
     case 'dribble-in-and-out': {
-      // 零错相内外翻腕假变向（In-and-Out）：强硬沉肩探步内收 -> 翻腕拉回外线爆发突破！
+      // 零错相内外翻腕假变向（In-and-Out）：运动链滞后 + 安全外展下界杜绝右臂穿胸！
       const dCurve = sampleDribbleMocapCurve(dribblePhase);
-      const fake = Math.cos(dribblePhase * 0.5); // 与双拍节奏同相，平滑内外拉扯杜绝高频胸腰抖动！
+      const halfPh = dribblePhase * 0.5;
+      const fakeHip = Math.cos(halfPh);
+      const fakeChest = Math.cos(halfPh - 0.28);
       applyGroundRunLegs(0.86, 0.26, true);
-      out.pelvisX += -fake * 0.062;
+      out.pelvisX += -fakeHip * 0.085;
       out.pelvisY += dCurve.bodyBobY * 1.2;
-      out.spinePitch = 0.3 + accelPitch * 0.7;
-      out.spineRoll = fake * 0.15;
-      out.chestRoll = fake * 0.18;
-      out.chestYaw = -fake * 0.22;
-      out.neckYaw = fake * 0.18;
-      out.headPitch = -0.2;
+      out.spinePitch = 0.34 + accelPitch * 0.7;
+      out.spineRoll = fakeChest * 0.15;
+      out.chestRoll = fakeChest * 0.18;
+      out.chestYaw = -fakeChest * 0.22;
+      out.neckYaw = fakeChest * 0.18;
+      out.headPitch = -0.22;
       out.rClavicleZ = -0.14 * dCurve.armDrive;
-      out.rShoulderX = -0.88 + dCurve.shoulderPump;
-      out.rShoulderZ = 0.28 - fake * 0.34; // 手臂内切 -> 外拉的夸张横幅！
-      out.rElbowX = -0.98 + dCurve.armDrive * 0.54;
-      out.rWristZ = -fake * 0.58;
+      out.rShoulderX = -0.86 + dCurve.shoulderPump;
+      out.rShoulderZ = Math.max(0.20, 0.42 - fakeChest * 0.22); // 严格保持右臂外侧净空，绝不刺穿胸廓！
+      out.rElbowX = -0.94 + dCurve.armDrive * 0.54;
+      out.rWristZ = -fakeChest * 0.52;
       out.rWristX = dCurve.wristSnap;
-      out.lShoulderX = -0.78 - dCurve.armDrive * 0.18;
-      out.lShoulderZ = -0.62;
-      out.lElbowX = -1.18 + dCurve.armDrive * 0.18;
+      out.lShoulderX = -0.68 - dCurve.armDrive * 0.14;
+      out.lShoulderZ = -0.56;
+      out.lElbowX = -0.62 + dCurve.armDrive * 0.16;
+      out.lFingerCurl = 0.16;
       break;
     }
 
@@ -1812,80 +1891,102 @@ export function evaluateBasketballPose(inp: ActionEvalInput, out: RigPose): void
     }
 
     case 'dribble-crossover': {
-      // 欧文/艾弗森级杀手体前变向：大跨度骨盆侧移（pelvisX）+ 沉胯沉肩 + 反向眼神欺骗 + C¹ 平滑双手交替拍击！
+      // 库里/欧文宽步幅杀手体前变向：运动链相位滞后 + 宽距低重心 + 外侧踝咬地 + 松弛副手防穿胸！
       const dStyle = motionPkg?.dribbleStyle;
       const dCurve = sampleDribbleMocapCurve(dribblePhase);
-      const swayMult = dStyle ? THREE.MathUtils.clamp(dStyle.lateralWidth / 0.36, 0.88, 1.32) : 1.05;
-      const crouchBase = (dStyle?.crouchDepth ?? 0.22) + 0.05;
-      const cross = Math.cos(dribblePhase * 0.5); // +1 右手变向，-1 左手变向（与 beatIndex%2 严格同相！）
-      const rightW = smoothstep01(-0.28, 0.28, cross);
+      const swayMult = dStyle ? THREE.MathUtils.clamp(dStyle.lateralWidth / 0.36, 0.88, 1.32) : 1.08;
+      const crouchBase = (dStyle?.crouchDepth ?? 0.24) + 0.05;
+      const halfPh = dribblePhase * 0.5;
+      const crossHip = Math.cos(halfPh);
+      const crossSpine = Math.cos(halfPh - 0.18);
+      const crossChest = Math.cos(halfPh - 0.32);
+      const crossArm = Math.cos(halfPh - 0.42);
+      const rightW = smoothstep01(-0.26, 0.26, crossArm);
       const leftW = 1 - rightW;
       const poundLoad = Math.max(0, dCurve.armDrive);
-      applyGroundRunLegs(0.62, 0.38 + crouchBase * 0.38, true);
-      out.pelvisX = cross * 0.088 * swayMult;
+      applyGroundRunLegs(0.55, 0.38 + crouchBase * 0.38, true);
+      out.pelvisX = crossHip * 0.115 * swayMult;
       out.pelvisY = -crouchBase + dCurve.bodyBobY * 1.25;
-      out.pelvisRoll = -cross * 0.16 * swayMult; // 压向球侧真实沉肩！
-      out.spinePitch = (dStyle?.leanPitch ?? 0.34) + 0.06 + poundLoad * 0.05;
-      out.spineRoll = -cross * 0.18 * swayMult;
-      out.chestRoll = -cross * 0.16 * swayMult;
-      out.spineYaw = -cross * 0.20 * swayMult;
-      out.chestYaw = -cross * 0.22 * swayMult;
-      out.neckYaw = cross * 0.22; // 反向视线欺骗防守重心！
-      out.headPitch = -0.22;
-      out.lClavicleZ = -cross * 0.14;
-      out.rClavicleZ = -cross * 0.14;
-      out.lHipZ = -0.34;
-      out.rHipZ = 0.34;
-      out.lKneeX = 1.04 - cross * 0.24 + poundLoad * 0.1;
-      out.rKneeX = 1.04 + cross * 0.24 + poundLoad * 0.1;
-      out.lAnkleX = cross * 0.26;
-      out.rAnkleX = -cross * 0.26;
-      out.lShoulderX = -0.9 + cross * 0.38 + leftW * dCurve.shoulderPump;
-      out.rShoulderX = -0.9 - cross * 0.38 + rightW * dCurve.shoulderPump;
-      out.lShoulderZ = -0.32 + cross * 0.36 * swayMult;
-      out.rShoulderZ = 0.32 + cross * 0.36 * swayMult;
-      out.lElbowX = THREE.MathUtils.lerp(-1.24 + dCurve.armDrive * 0.2, -0.96 + dCurve.armDrive * 0.62, leftW);
-      out.rElbowX = THREE.MathUtils.lerp(-1.24 + dCurve.armDrive * 0.2, -0.96 + dCurve.armDrive * 0.62, rightW);
-      out.lWristX = THREE.MathUtils.lerp(-0.24, dCurve.wristSnap, leftW);
-      out.rWristX = THREE.MathUtils.lerp(-0.24, dCurve.wristSnap, rightW);
+      out.pelvisPitch = 0.14;
+      out.pelvisRoll = -crossHip * 0.15 * swayMult;
+      out.spinePitch = (dStyle?.leanPitch ?? 0.38) + 0.07 + poundLoad * 0.05;
+      out.spineRoll = -crossSpine * 0.17 * swayMult;
+      out.chestRoll = -crossChest * 0.16 * swayMult;
+      out.spineYaw = -crossSpine * 0.19 * swayMult;
+      out.chestYaw = -crossChest * 0.22 * swayMult;
+      out.neckYaw = crossChest * 0.22;
+      out.headPitch = -0.26;
+      out.lClavicleZ = -crossChest * 0.14;
+      out.rClavicleZ = -crossChest * 0.14;
+      out.lHipZ = -0.44;
+      out.rHipZ = 0.44;
+      out.lKneeX = 1.06 - crossHip * 0.24 + poundLoad * 0.08;
+      out.rKneeX = 1.06 + crossHip * 0.24 + poundLoad * 0.08;
+      out.lAnkleX = -0.20 + crossHip * 0.22;
+      out.rAnkleX = -0.20 - crossHip * 0.22;
+      out.lAnkleZ = -crossHip * 0.22;
+      out.rAnkleZ = -crossHip * 0.22;
+      out.lShoulderX = -0.82 + crossArm * 0.32 + leftW * dCurve.shoulderPump;
+      out.rShoulderX = -0.82 - crossArm * 0.32 + rightW * dCurve.shoulderPump;
+      // 严守外展净空（杜绝前臂交叉刺穿胸廓），副手自然垂展平衡！
+      out.lShoulderZ = -0.42 + leftW * 0.14;
+      out.rShoulderZ = 0.42 - rightW * 0.14;
+      out.lElbowX = THREE.MathUtils.lerp(-0.54 + dCurve.armDrive * 0.16, -0.92 + dCurve.armDrive * 0.58, leftW);
+      out.rElbowX = THREE.MathUtils.lerp(-0.54 + dCurve.armDrive * 0.16, -0.92 + dCurve.armDrive * 0.58, rightW);
+      out.lWristX = THREE.MathUtils.lerp(-0.12, dCurve.wristSnap, leftW);
+      out.rWristX = THREE.MathUtils.lerp(-0.12, dCurve.wristSnap, rightW);
+      out.lFingerCurl = THREE.MathUtils.lerp(0.15, 0.34, leftW);
+      out.rFingerCurl = THREE.MathUtils.lerp(0.15, 0.34, rightW);
       break;
     }
 
     case 'dribble-between-legs': {
-      // 零错相胯下急停变向：动态交替大弓箭步劈叉 + 骨盆侧移 + 胸腰双层平滑拧转 + C¹ 连续换手切球！
+      // 库里 ProPLAY 宽距深蹲胯下连续变向：超宽步幅（hipZ ±0.50）+ 深屈髋低背（spinePitch 0.50）腾出胯下球道 + 运动链延迟 + 松弛张指副手！
       const dStyle = motionPkg?.dribbleStyle;
       const dCurve = sampleDribbleMocapCurve(dribblePhase);
-      const side = Math.cos(dribblePhase * 0.5); // 随左右胯下真实交替前跨腿！
-      const rightW = smoothstep01(-0.28, 0.28, side);
+      const halfPh = dribblePhase * 0.5;
+      const sideHip = Math.cos(halfPh);
+      const sideSpine = Math.cos(halfPh - 0.18);
+      const sideChest = Math.cos(halfPh - 0.32);
+      const sideArm = Math.cos(halfPh - 0.42);
+      const rightW = smoothstep01(-0.26, 0.26, sideArm);
       const leftW = 1 - rightW;
       const poundLoad = Math.max(0, dCurve.armDrive);
-      out.pelvisX = side * 0.064;
-      out.pelvisY = -(dStyle?.crouchDepth ?? 0.24) - 0.05 + dCurve.bodyBobY * 1.2;
-      out.pelvisRoll = -side * 0.15;
-      out.spinePitch = 0.38 + poundLoad * 0.06;
-      out.chestPitch = 0.1;
-      out.spineYaw = side * 0.20;
-      out.chestYaw = side * 0.22;
-      out.chestRoll = -side * 0.18;
-      out.neckYaw = -side * 0.18;
-      out.headPitch = -0.26;
-      // 随 side 动态切换弓箭步前跨腿（彻底告别旧版静态劈叉冻腿！）
-      out.lHipX = -0.26 - side * 0.66;
-      out.rHipX = -0.26 + side * 0.66;
-      out.lHipZ = -0.24;
-      out.rHipZ = 0.24;
-      out.lKneeX = 0.92 + side * 0.26 + poundLoad * 0.1;
-      out.rKneeX = 0.92 - side * 0.26 + poundLoad * 0.1;
-      out.lAnkleX = -side * 0.26;
-      out.rAnkleX = side * 0.26;
-      out.lShoulderX = -0.86 - side * 0.32 + leftW * dCurve.shoulderPump;
-      out.rShoulderX = -0.86 + side * 0.32 + rightW * dCurve.shoulderPump;
-      out.lShoulderZ = THREE.MathUtils.lerp(-0.52, -0.22, leftW);
-      out.rShoulderZ = THREE.MathUtils.lerp(0.52, 0.22, rightW);
-      out.lElbowX = THREE.MathUtils.lerp(-1.24 + dCurve.armDrive * 0.16, -0.94 + dCurve.armDrive * 0.56, leftW);
-      out.rElbowX = THREE.MathUtils.lerp(-1.24 + dCurve.armDrive * 0.16, -0.94 + dCurve.armDrive * 0.56, rightW);
-      out.lWristX = THREE.MathUtils.lerp(-0.22, dCurve.wristSnap, leftW);
-      out.rWristX = THREE.MathUtils.lerp(-0.22, dCurve.wristSnap, rightW);
+      out.pelvisX = sideHip * 0.135;
+      out.pelvisY = -(dStyle?.crouchDepth ?? 0.26) - 0.08 + dCurve.bodyBobY * 1.15;
+      out.pelvisPitch = 0.20;
+      out.pelvisRoll = -sideHip * 0.14;
+      out.spinePitch = 0.48 + poundLoad * 0.06;
+      out.chestPitch = 0.10;
+      out.spineYaw = sideSpine * 0.18;
+      out.chestYaw = sideChest * 0.22;
+      out.chestRoll = -sideChest * 0.16;
+      out.neckYaw = -sideChest * 0.18;
+      out.headPitch = -0.34;
+      // 宽距弓步横跨（feet ~1.15m 间距，球道清晰敞开零穿大腿！）
+      out.lHipX = -0.56 - sideHip * 0.46;
+      out.rHipX = -0.56 + sideHip * 0.46;
+      out.lHipZ = -0.48 - Math.max(0, -sideHip) * 0.06;
+      out.rHipZ = 0.48 + Math.max(0, sideHip) * 0.06;
+      out.lKneeX = 1.02 + sideHip * 0.22 + poundLoad * 0.08;
+      out.rKneeX = 1.02 - sideHip * 0.22 + poundLoad * 0.08;
+      out.lAnkleX = -0.24 - sideHip * 0.18;
+      out.rAnkleX = -0.24 + sideHip * 0.18;
+      out.lAnkleZ = -sideHip * 0.24;
+      out.rAnkleZ = -sideHip * 0.24;
+      out.lClavicleZ = -sideChest * 0.12;
+      out.rClavicleZ = -sideChest * 0.12;
+      out.lShoulderX = -0.76 - sideArm * 0.26 + leftW * dCurve.shoulderPump;
+      out.rShoulderX = -0.76 + sideArm * 0.26 + rightW * dCurve.shoulderPump;
+      // 运球手贴大腿外侧探入胯下，副手如参考图库里般松弛舒展张指平衡
+      out.lShoulderZ = THREE.MathUtils.lerp(-0.56, -0.32, leftW);
+      out.rShoulderZ = THREE.MathUtils.lerp(0.56, 0.32, rightW);
+      out.lElbowX = THREE.MathUtils.lerp(-0.44 + dCurve.armDrive * 0.14, -0.84 + dCurve.armDrive * 0.52, leftW);
+      out.rElbowX = THREE.MathUtils.lerp(-0.44 + dCurve.armDrive * 0.14, -0.84 + dCurve.armDrive * 0.52, rightW);
+      out.lWristX = THREE.MathUtils.lerp(-0.08, dCurve.wristSnap, leftW);
+      out.rWristX = THREE.MathUtils.lerp(-0.08, dCurve.wristSnap, rightW);
+      out.lFingerCurl = THREE.MathUtils.lerp(0.12, 0.34, leftW);
+      out.rFingerCurl = THREE.MathUtils.lerp(0.12, 0.34, rightW);
       break;
     }
 
@@ -2752,7 +2853,7 @@ export function evaluateBasketballPose(inp: ActionEvalInput, out: RigPose): void
     inp.mocapClipId ?? preferredShotClip,
     slotIndex
   );
-  if (resolvedMocap) {
+  if (resolvedMocap && !inp.disableInternalMocap) {
     const { clip, blendWeight, mask } = resolvedMocap;
     const phaseOff = THREE.MathUtils.clamp(inp.mocapPhaseOffset ?? 0, 0, 0.25);
     const clipDurSec = Math.max(0.35, clip.frameCount / clip.fps);
@@ -2813,7 +2914,6 @@ export function evaluateBasketballPose(inp: ActionEvalInput, out: RigPose): void
   if (jumpY > 0.12 && out.pelvisY < 0) {
     out.pelvisY *= 0.25;
   }
-  // 解剖学防膝关节反屈（消除 Math.sin(PI) 浮点微负残差）
-  out.lKneeX = Math.max(0, out.lKneeX);
-  out.rKneeX = Math.max(0, out.rKneeX);
+  // 解剖学防自穿模护栏（防止前臂穿胸/穿腰臀、双大腿互穿、膝肘反折）
+  enforcePoseAntiClipping(out);
 }

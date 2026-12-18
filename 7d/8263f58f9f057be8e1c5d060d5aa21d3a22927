@@ -1,0 +1,16 @@
+src/features/simcast/__tests__/contactDrivenKinematics.test.ts
+  h_6984196a933a03 1-643
+src/features/simcast/contactDrivenKinematics.ts
+  h_6984196a933a03 1-1292
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "7d8263f58f9f057be8e1c5d060d5aa21d3a22927",
+  "prompts": {},
+  "humans": {
+    "h_6984196a933a03": {
+      "author": "qiyi <1724747604@qq.com>"
+    }
+  }
+}
